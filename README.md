@@ -1,10 +1,11 @@
-# FitRelay
+# 随练 AI · FitRelay
+
+> **Pick up where you are.** — An adaptive AI fitness coach built for irregular lifters.  
+> `Go` · `Flutter (Android-first)` · `SQLite` · `OpenAPI` · `GitHub Actions CI/CD`
 
 FitRelay（中文名：随练 AI）是一款面向非规律训练者的自适应健身助手。
 它不会要求用户追赶固定周计划，而是在用户真正准备训练时，根据训练历史、
 当天时间、身体状态和现场变化，生成一份可以立即执行的单日计划。
-
-> Pick up where you are.
 
 ## Repository layout
 
