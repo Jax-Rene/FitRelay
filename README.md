@@ -7,6 +7,42 @@ FitRelay（中文名：随练 AI）是一款面向非规律训练者的自适应
 它不会要求用户追赶固定周计划，而是在用户真正准备训练时，根据训练历史、
 当天时间、身体状态和现场变化，生成一份可以立即执行的单日计划。
 
+## Product Preview
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="demo/audit/01-home.png" alt="FitRelay Home — Voice Check-in" width="100%" /><br/>
+      <sub><b>1. Home · Voice Check-in</b> — 20 秒开口即练，无断签焦虑</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="demo/audit/02-plan.png" alt="FitRelay Adaptive Daily Plan" width="100%" /><br/>
+      <sub><b>2. Adaptive Daily Plan</b> — 按当下状态即时生成单日训练</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="demo/audit/03-workout.png" alt="FitRelay Live Set Tracker" width="100%" /><br/>
+      <sub><b>3. Live Set Tracker</b> — 一键记组、即时替换动作</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="demo/audit/04-summary.png" alt="FitRelay Recovery & Muscle Summary" width="100%" /><br/>
+      <sub><b>4. Session Summary</b> — 训练复盘与肌群覆盖可视化</sub>
+    </td>
+  </tr>
+</table>
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Mobile["Flutter App (mobile/)"] <-->|"OpenAPI Contract (contracts/)"| API["Go API Service (services/api/)"]
+    Mobile --> LocalDB["Client SQLite (schema/)"]
+    API --> ServerDB["Server SQLite (schema/)"]
+    Spec["PRODUCT_SPEC.md"] -.->|"Single Source of Truth"| Mobile
+    Spec -.->|"Single Source of Truth"| API
+```
+
 ## Repository layout
 
 - `mobile/`：Flutter 客户端，Android-first
