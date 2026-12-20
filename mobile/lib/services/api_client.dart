@@ -109,7 +109,7 @@ class ApiClient {
 
   Future<String> transcribeAudio(
     String audioBase64, {
-    String mimeType = 'audio/mp4',
+    String mimeType = 'audio/m4a',
   }) async {
     final token = await _token();
     http.Response response;

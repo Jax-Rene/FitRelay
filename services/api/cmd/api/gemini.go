@@ -70,6 +70,7 @@ type geminiInteractionRequest struct {
 	SystemInstruction string                `json:"system_instruction,omitempty"`
 	Input             any                   `json:"input"`
 	Store             bool                  `json:"store"`
+	GenerationConfig  map[string]any        `json:"generation_config,omitempty"`
 	ResponseFormat    *geminiResponseFormat `json:"response_format,omitempty"`
 }
 
@@ -82,10 +83,22 @@ type geminiInputItem struct {
 
 type geminiHTTPError struct {
 	StatusCode int
+	Detail     string
 }
 
 func (e *geminiHTTPError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("Gemini returned HTTP %d: %s", e.StatusCode, e.Detail)
+	}
 	return fmt.Sprintf("Gemini returned HTTP %d", e.StatusCode)
+}
+
+func safeGeminiErrorDetail(body []byte) string {
+	cleaned := strings.Join(strings.Fields(string(body)), " ")
+	if len(cleaned) > 300 {
+		cleaned = cleaned[:300]
+	}
+	return cleaned
 }
 
 type geminiContent struct {
@@ -178,7 +191,10 @@ func (c *geminiClient) completeJSON(ctx context.Context, operation string, input
 		return fmt.Errorf("read Gemini response: %w", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return &geminiHTTPError{StatusCode: response.StatusCode}
+		return &geminiHTTPError{
+			StatusCode: response.StatusCode,
+			Detail:     safeGeminiErrorDetail(body),
+		}
 	}
 
 	var interaction geminiInteractionResponse
@@ -291,21 +307,30 @@ func (t *geminiTranscriber) transcribeAudio(ctx context.Context, audioBase64 str
 }
 
 func (t *geminiTranscriber) callTranscribe(ctx context.Context, apiVersion, model, audioBase64, mimeType string) (string, error) {
+	normalizedMime := normalizeAudioMimeType(mimeType)
 	var input []geminiInputItem
+	var generationConfig map[string]any
 	if strings.Contains(strings.ToLower(model), "transcribe") {
 		input = []geminiInputItem{
-			{Type: "audio", Data: audioBase64, MimeType: mimeType},
+			{Type: "audio", Data: audioBase64, MimeType: normalizedMime},
+		}
+		generationConfig = map[string]any{
+			"transcription_config": map[string]any{
+				"mode":           "smart",
+				"language_codes": []string{"zh-CN"},
+			},
 		}
 	} else {
 		input = []geminiInputItem{
 			{Type: "text", Text: "请把这段健身用户的中文语音准确转写为简体中文纯文本。只输出转写后的句子，不要添加解释、引号或前缀。"},
-			{Type: "audio", Data: audioBase64, MimeType: mimeType},
+			{Type: "audio", Data: audioBase64, MimeType: normalizedMime},
 		}
 	}
 	payload, err := json.Marshal(geminiInteractionRequest{
-		Model: model,
-		Input: input,
-		Store: false,
+		Model:            model,
+		Input:            input,
+		Store:            false,
+		GenerationConfig: generationConfig,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal Gemini transcribe request: %w", err)
@@ -329,7 +354,10 @@ func (t *geminiTranscriber) callTranscribe(ctx context.Context, apiVersion, mode
 		return "", fmt.Errorf("read Gemini transcribe response: %w", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", &geminiHTTPError{StatusCode: response.StatusCode}
+		return "", &geminiHTTPError{
+			StatusCode: response.StatusCode,
+			Detail:     safeGeminiErrorDetail(body),
+		}
 	}
 
 	var interaction geminiInteractionResponse

@@ -653,14 +653,30 @@ func TestTranscribeEndpointGeminiSuccessAndFallback(t *testing.T) {
 	b64 := base64.StdEncoding.EncodeToString([]byte("fake-m4a-bytes"))
 
 	t.Run("primary gemini-transcribe-1 on v1beta", func(t *testing.T) {
-		var seenPath, seenModel string
+		var seenPath, seenModel, seenMime, seenMode string
+		var seenLanguages []string
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			seenPath = r.URL.Path
-			var req geminiInteractionRequest
+			var req struct {
+				Model            string            `json:"model"`
+				Store            bool              `json:"store"`
+				Input            []geminiInputItem `json:"input"`
+				GenerationConfig struct {
+					TranscriptionConfig struct {
+						Mode          string   `json:"mode"`
+						LanguageCodes []string `json:"language_codes"`
+					} `json:"transcription_config"`
+				} `json:"generation_config"`
+			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("decode request: %v", err)
 			}
 			seenModel = req.Model
+			if len(req.Input) > 0 {
+				seenMime = req.Input[0].MimeType
+			}
+			seenMode = req.GenerationConfig.TranscriptionConfig.Mode
+			seenLanguages = req.GenerationConfig.TranscriptionConfig.LanguageCodes
 			if req.Store {
 				t.Error("store must be false for audio transcription")
 			}
@@ -699,6 +715,12 @@ func TestTranscribeEndpointGeminiSuccessAndFallback(t *testing.T) {
 		}
 		if seenPath != "/v1beta/interactions" || seenModel != "gemini-transcribe-1" {
 			t.Fatalf("unexpected upstream call path=%s model=%s", seenPath, seenModel)
+		}
+		if seenMime != "audio/m4a" {
+			t.Fatalf("expected audio/mp4 to be normalized to audio/m4a, got %q", seenMime)
+		}
+		if seenMode != "smart" || len(seenLanguages) != 1 || seenLanguages[0] != "zh-CN" {
+			t.Fatalf("unexpected transcription_config mode=%q languages=%v", seenMode, seenLanguages)
 		}
 	})
 

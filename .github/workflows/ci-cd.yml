@@ -294,7 +294,35 @@ jobs:
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          if [ -n "${GEMINI_API_KEY:-}" ]; then
+            printf '%s' "$GEMINI_API_KEY" \
+              | ssh -i ~/.ssh/fitrelay "$DEPLOY_USER@$DEPLOY_HOST" \
+                'python3 -c "import os, sys, tempfile
+          key = sys.stdin.read().strip()
+          if not key:
+              sys.exit(0)
+          env_path = \"/opt/fitrelay/shared/.env\"
+          os.makedirs(os.path.dirname(env_path), exist_ok=True)
+          lines = []
+          if os.path.exists(env_path):
+              with open(env_path, \"r\", encoding=\"utf-8\") as f:
+                  lines = [l for l in f.read().splitlines() if not l.startswith(\"GEMINI_API_KEY=\")]
+          lines.append(f\"GEMINI_API_KEY={key}\")
+          fd, tmp = tempfile.mkstemp(dir=os.path.dirname(env_path), prefix=\".env.\")
+          try:
+              with os.fdopen(fd, \"w\", encoding=\"utf-8\") as f:
+                  f.write(\"\\n\".join(lines) + \"\\n\")
+              os.chmod(tmp, 0o600)
+              os.replace(tmp, env_path)
+          except Exception:
+              if os.path.exists(tmp):
+                  os.unlink(tmp)
+              raise
+          "'
+          fi
+
           ssh -i ~/.ssh/fitrelay "$DEPLOY_USER@$DEPLOY_HOST" \
             "FITRELAY_SHA='$GITHUB_SHA' bash -s" <<'REMOTE'
           set -Eeuo pipefail

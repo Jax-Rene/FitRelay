@@ -758,10 +758,12 @@ func (s *server) transcribe(w http.ResponseWriter, r *http.Request) {
 
 func normalizeAudioMimeType(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "audio/mp4", "audio/m4a", "audio/aac", "audio/mpeg", "audio/mp3", "audio/wav", "audio/ogg", "audio/webm":
+	case "audio/mp4", "audio/x-m4a", "audio/m4a":
+		return "audio/m4a"
+	case "audio/aac", "audio/mpeg", "audio/mp3", "audio/wav", "audio/ogg", "audio/webm", "audio/flac", "audio/opus":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
-		return "audio/mp4"
+		return "audio/m4a"
 	}
 }
 
