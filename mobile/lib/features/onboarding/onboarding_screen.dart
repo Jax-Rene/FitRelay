@@ -5,6 +5,7 @@ import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/brand_mark.dart';
 import '../../widgets/voice_record_sheet.dart';
 
 class OnboardingScreen extends StatefulWidget {
@@ -268,24 +269,7 @@ class _WelcomePage extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          width: 48,
-          height: 48,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: AppColors.text,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Text(
-            '随',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              height: 1,
-            ),
-          ),
-        ),
+        const BrandMark(size: 52),
         const Spacer(),
         const Text(
           '欢迎来到随练',

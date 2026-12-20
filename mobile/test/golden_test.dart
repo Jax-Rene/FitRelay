@@ -146,12 +146,6 @@ void main() {
         ),
       ),
     );
-    await tester.runAsync(() async {
-      await precacheImage(
-        const AssetImage('assets/branding/logo.webp'),
-        tester.element(find.byType(OnboardingScreen)),
-      );
-    });
     await captureCurrent(tester, '01_welcome');
     await tester.tap(find.text('开始设置  →'));
     await captureCurrent(tester, '02_gender');
