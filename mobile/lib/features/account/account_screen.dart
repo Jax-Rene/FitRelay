@@ -404,7 +404,7 @@ class _AccountScreenState extends State<AccountScreen> {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('导出本机 JSON 数据'),
+        title: const Text('导出训练数据'),
         content: SizedBox(
           width: double.maxFinite,
           height: 260,
@@ -427,10 +427,10 @@ class _AccountScreenState extends State<AccountScreen> {
               Navigator.pop(dialogContext);
               if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('JSON 数据已复制到剪贴板')),
+                const SnackBar(content: Text('训练数据已复制到剪贴板')),
               );
             },
-            child: const Text('复制 JSON'),
+            child: const Text('复制内容'),
           ),
         ],
       ),
@@ -441,7 +441,7 @@ class _AccountScreenState extends State<AccountScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('清空本机训练数据？'),
+        title: const Text('清空全部训练数据？'),
         content: const Text('将删除所有训练历史、动作能力、教练记忆和当前恢复进度，操作不可撤销。'),
         actions: [
           TextButton(
@@ -463,7 +463,7 @@ class _AccountScreenState extends State<AccountScreen> {
     await _load();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已清空本机训练数据')),
+      const SnackBar(content: Text('已清空训练数据')),
     );
   }
 
@@ -511,7 +511,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          '本机训练账户',
+                          '我的训练档案',
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
@@ -521,7 +521,7 @@ class _AccountScreenState extends State<AccountScreen> {
                         const SizedBox(height: 3),
                         Text(
                           profile == null
-                              ? '训练数据仅保存在当前设备'
+                              ? '完善身高体重与训练偏好，推荐更贴合你'
                               : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
                           style: const TextStyle(
                             color: AppColors.muted,
@@ -765,7 +765,7 @@ class _AccountScreenState extends State<AccountScreen> {
               child: Column(
                 children: [
                   _SettingsRow(
-                    title: '导出本机 JSON 数据',
+                    title: '导出训练数据',
                     subtitle: '包含资料、记忆、训练记录和动作能力',
                     trailing: const Icon(
                       Icons.chevron_right_rounded,
@@ -775,7 +775,7 @@ class _AccountScreenState extends State<AccountScreen> {
                   ),
                   const Divider(height: 1, color: AppColors.line),
                   _SettingsRow(
-                    title: '清空本机训练数据',
+                    title: '清空全部训练数据',
                     titleColor: AppColors.danger,
                     subtitle: '重置历史、记忆与恢复进度',
                     trailing: const Icon(

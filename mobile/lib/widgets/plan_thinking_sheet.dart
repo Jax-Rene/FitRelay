@@ -162,7 +162,7 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
         ? '今日步数 ${widget.healthSnapshot!.stepsToday}'
         : '未连接健康数据，按当前输入估算';
     final recordDetail = widget.recentWorkoutCount > 0
-        ? '结合本机 ${widget.recentWorkoutCount} 次历史记录校准负荷'
+        ? '结合近 ${widget.recentWorkoutCount} 次历史记录校准负荷'
         : '从保守可探索重量起点开始';
 
     final steps = [

@@ -578,7 +578,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (hasTodayRecord) ...[
               const SizedBox(height: 10),
               const Text(
-                '本次训练已保存到本机，随时可以再看复盘。',
+                '本次训练已记录，随时可以回看复盘。',
                 style: TextStyle(color: AppColors.muted, fontSize: 14),
               ),
             ],

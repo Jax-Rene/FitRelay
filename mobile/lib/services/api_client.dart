@@ -228,7 +228,7 @@ class ApiClient {
       memories: memories,
       capabilities: capabilities,
       muscleStates: muscleStates,
-      fallbackNotice: '离线或服务端暂不可用，已使用本机规则生成今日安排。',
+      fallbackNotice: '当前网络不可用，已切换离线模式生成今日安排。',
     );
 
     try {
@@ -275,7 +275,7 @@ class ApiClient {
       final plan = WorkoutPlan.fromEnvelope(body);
       if (plan.source != 'ai' && plan.source != 'repaired_ai') {
         final fallback = await _localPlanner.generate(planningContext);
-        onFallback?.call(const ApiException('生成结果未通过安全校验，已切换本机规则', 503));
+        onFallback?.call(const ApiException('生成结果未通过安全校验，已切换离线方案', 503));
         return fallback;
       }
       return WorkoutPlanResult(plan);

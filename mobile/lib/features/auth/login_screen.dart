@@ -106,7 +106,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         const SizedBox(height: 4),
                         const Text(
-                          '所有训练记录仅保存在本机',
+                          '输入密钥即可开始训练',
                           style: TextStyle(
                             color: AppColors.muted,
                             fontSize: 12,
@@ -177,7 +177,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   const SizedBox(height: 20),
                   const Center(
                     child: Text(
-                      '本机存储 · 可随时在个人中心更换密钥',
+                      '随时可在个人中心更换密钥',
                       style: TextStyle(color: AppColors.muted, fontSize: 12),
                     ),
                   ),
