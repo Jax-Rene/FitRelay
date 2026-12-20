@@ -43,9 +43,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
         appBar: AppBar(
           title: const Text('训练历史'),
           bottom: const TabBar(
-            indicatorColor: AppColors.lime,
-            labelColor: AppColors.lime,
+            indicatorColor: AppColors.text,
+            labelColor: AppColors.text,
             unselectedLabelColor: AppColors.muted,
+            dividerColor: AppColors.line,
             tabs: [
               Tab(text: '训练记录'),
               Tab(text: '动作能力'),
@@ -83,9 +84,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           side: const BorderSide(color: AppColors.line),
                         ),
                         leading: CircleAvatar(
-                          backgroundColor: const Color(0xFF25321C),
-                          foregroundColor: AppColors.lime,
-                          child: Text('${record.completedAt.day}'),
+                          backgroundColor: AppColors.panelSoft,
+                          foregroundColor: AppColors.text,
+                          child: Text(
+                            '${record.completedAt.day}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
                         ),
                         title: Text(
                           record.planTitle?.trim().isNotEmpty == true
@@ -141,9 +148,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         trailing: Text(
                           muscleForExercise(cap.exerciseSlug),
                           style: const TextStyle(
-                            color: AppColors.lime,
+                            color: AppColors.accent,
                             fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       );

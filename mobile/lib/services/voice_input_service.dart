@@ -1,23 +1,26 @@
 import 'package:flutter/services.dart';
 
-class VoiceRecognitionResult {
-  const VoiceRecognitionResult({
-    this.transcript,
-    this.unavailable = false,
-    this.cancelled = false,
-    this.errorMessage,
-  });
+class RecordedAudio {
+  const RecordedAudio({required this.audioBase64, required this.mimeType});
 
-  final String? transcript;
+  final String audioBase64;
+  final String mimeType;
+}
+
+class VoiceInputException implements Exception {
+  const VoiceInputException(this.message, {this.unavailable = false});
+
+  final String message;
   final bool unavailable;
-  final bool cancelled;
-  final String? errorMessage;
 
-  bool get hasText => transcript != null && transcript!.trim().isNotEmpty;
+  @override
+  String toString() => message;
 }
 
 abstract interface class VoiceInputService {
-  Future<VoiceRecognitionResult> listen({String prompt = '说说今天的时间和状态'});
+  Future<void> startRecording();
+  Future<RecordedAudio> stopRecording();
+  Future<void> cancelRecording();
 }
 
 class MethodChannelVoiceInputService implements VoiceInputService {
@@ -26,27 +29,48 @@ class MethodChannelVoiceInputService implements VoiceInputService {
   static const _channel = MethodChannel('ai.suilian.suilian_ai/voice');
 
   @override
-  Future<VoiceRecognitionResult> listen({
-    String prompt = '说说今天的时间和状态',
-  }) async {
+  Future<void> startRecording() async {
     try {
-      final text = await _channel.invokeMethod<String>('recognizeSpeech', {
-        'prompt': prompt,
-      });
-      if (text == null || text.trim().isEmpty) {
-        return const VoiceRecognitionResult(cancelled: true);
-      }
-      return VoiceRecognitionResult(transcript: text.trim());
+      await _channel.invokeMethod<bool>('startRecording');
     } on MissingPluginException {
-      return const VoiceRecognitionResult(
+      throw const VoiceInputException(
+        '当前环境不支持录音，请改用文字输入。',
         unavailable: true,
-        errorMessage: '当前环境暂不支持语音识别，已切换为文字与快捷选项。',
       );
     } on PlatformException catch (error) {
-      return VoiceRecognitionResult(
+      throw VoiceInputException(
+        error.message ?? '无法启动录音，请检查麦克风权限。',
         unavailable: error.code == 'UNAVAILABLE',
-        errorMessage: error.message ?? '语音识别暂时不可用，已切换为文字输入。',
       );
     }
+  }
+
+  @override
+  Future<RecordedAudio> stopRecording() async {
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>(
+        'stopRecording',
+      );
+      final base64 = (result?['audio_base64'] as String?)?.trim() ?? '';
+      final mimeType = (result?['mime_type'] as String?)?.trim() ?? 'audio/mp4';
+      if (base64.isEmpty) {
+        throw const VoiceInputException('没有录制到有效声音，请重试。');
+      }
+      return RecordedAudio(audioBase64: base64, mimeType: mimeType);
+    } on MissingPluginException {
+      throw const VoiceInputException(
+        '当前环境不支持录音，请改用文字输入。',
+        unavailable: true,
+      );
+    } on PlatformException catch (error) {
+      throw VoiceInputException(error.message ?? '录音结束失败，请重试。');
+    }
+  }
+
+  @override
+  Future<void> cancelRecording() async {
+    try {
+      await _channel.invokeMethod<void>('cancelRecording');
+    } catch (_) {}
   }
 }

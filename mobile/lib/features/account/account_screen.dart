@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/coach_memory.dart';
 import '../../models/user_profile.dart';
+import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 
@@ -20,6 +22,7 @@ class _AccountScreenState extends State<AccountScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   UserProfile? _profile;
   List<CoachMemory> _memories = const [];
+  String _maskedApiKey = '未设置';
 
   @override
   void initState() {
@@ -31,11 +34,20 @@ class _AccountScreenState extends State<AccountScreen> {
     final results = await Future.wait([
       _store.loadProfile(),
       _store.loadMemories(),
+      SharedPreferences.getInstance(),
     ]);
     if (!mounted) return;
+    final prefs = results[2] as SharedPreferences;
+    final rawKey = prefs.getString('saved_api_key')?.trim() ?? '';
+    final masked = rawKey.isEmpty
+        ? '未设置'
+        : rawKey.length <= 4
+        ? '••••'
+        : '••••${rawKey.substring(rawKey.length - 4)}';
     setState(() {
       _profile = results[0] as UserProfile;
       _memories = results[1] as List<CoachMemory>;
+      _maskedApiKey = masked;
     });
   }
 
@@ -370,10 +382,10 @@ class _AccountScreenState extends State<AccountScreen> {
               child: Row(
                 children: [
                   const CircleAvatar(
-                    radius: 28,
-                    backgroundColor: AppColors.lime,
-                    foregroundColor: Color(0xFF11130D),
-                    child: Icon(Icons.person_rounded),
+                    radius: 26,
+                    backgroundColor: AppColors.text,
+                    foregroundColor: Colors.white,
+                    child: Icon(Icons.person_outline_rounded),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -403,7 +415,7 @@ class _AccountScreenState extends State<AccountScreen> {
                   IconButton(
                     tooltip: '编辑基础资料',
                     onPressed: _editProfile,
-                    icon: const Icon(Icons.edit_outlined, color: AppColors.lime),
+                    icon: const Icon(Icons.edit_outlined, color: AppColors.text),
                   ),
                 ],
               ),
@@ -485,31 +497,90 @@ class _AccountScreenState extends State<AccountScreen> {
               ),
             const SizedBox(height: 20),
             const Text(
-              '数据与隐私',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+              '连接与密钥',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
+            Container(
+              decoration: BoxDecoration(
+                color: AppColors.panel,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(
+                      Icons.key_outlined,
+                      color: AppColors.text,
+                    ),
+                    title: const Text('当前 API Key'),
+                    subtitle: Text(
+                      _maskedApiKey,
+                      style: const TextStyle(
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1, color: AppColors.line),
+                  const ListTile(
+                    leading: Icon(
+                      Icons.dns_outlined,
+                      color: AppColors.muted,
+                    ),
+                    title: Text('服务端地址'),
+                    subtitle: Text(
+                      ApiClient.productionBaseUrl,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              '数据与隐私',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
             ListTile(
-              leading: const Icon(Icons.download_outlined, color: AppColors.sky),
+              tileColor: AppColors.panel,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: const BorderSide(color: AppColors.line),
+              ),
+              leading: const Icon(Icons.download_outlined, color: AppColors.text),
               title: const Text('导出本机 JSON 数据'),
               subtitle: const Text('包含资料、记忆、训练记录和动作能力'),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: _exportJson,
             ),
+            const SizedBox(height: 8),
             ListTile(
+              tileColor: AppColors.panel,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: const BorderSide(color: AppColors.line),
+              ),
               leading: const Icon(
                 Icons.delete_sweep_outlined,
-                color: AppColors.coral,
+                color: AppColors.danger,
               ),
               title: const Text('清空本机训练数据'),
               subtitle: const Text('重置历史、记忆与恢复进度'),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: _clearData,
             ),
-            const ListTile(
-              leading: Icon(Icons.shield_outlined, color: AppColors.lime),
-              title: Text('隐私与数据'),
-              subtitle: Text('位置仅用于获取本地天气，不会写入训练记录'),
+            const SizedBox(height: 8),
+            ListTile(
+              tileColor: AppColors.panel,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: const BorderSide(color: AppColors.line),
+              ),
+              leading: const Icon(Icons.shield_outlined, color: AppColors.sage),
+              title: const Text('隐私与数据'),
+              subtitle: const Text('位置仅用于获取本地天气；语音仅用于即时转写，不保存录音'),
             ),
             const SizedBox(height: 24),
             OutlinedButton.icon(
@@ -520,7 +591,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 }
               },
               icon: const Icon(Icons.logout_rounded),
-              label: const Text('退出本机账户'),
+              label: const Text('退出并更换 API Key'),
             ),
           ],
         ),

@@ -11,6 +11,7 @@ import '../../services/device_service.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/voice_record_sheet.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../summary/summary_screen.dart';
 
@@ -229,10 +230,11 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   void _showRest({required int seconds, int? endsAtMs}) {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppColors.panelSoft,
+      backgroundColor: AppColors.panel,
       builder: (context) => _RestCountdownSheet(
         seconds: seconds,
         restEndsAtMs: endsAtMs,
+        totalSeconds: seconds,
       ),
     ).whenComplete(() {
       if (!mounted) return;
@@ -347,7 +349,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                           _exercises.length,
                 minHeight: 3,
                 backgroundColor: AppColors.line,
-                color: AppColors.lime,
+                color: AppColors.text,
               ),
               const SizedBox(height: 18),
               Row(
@@ -380,26 +382,30 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 ),
                 child: Container(
                   key: ValueKey('${_exercise.slug}_$_exerciseIndex'),
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
                     color: AppColors.panel,
-                    borderRadius: BorderRadius.circular(22),
+                    borderRadius: BorderRadius.circular(18),
                     border: Border.all(color: AppColors.line),
                   ),
                   child: Row(
                     children: [
                       Hero(
                         tag: 'workout-${_exercise.slug}-$_exerciseIndex',
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: ColoredBox(
-                            color: const Color(0xFFE7E8E3),
-                            child: Image.asset(
-                              exerciseImageAsset(_exercise.slug),
-                              width: 92,
-                              height: 92,
-                              fit: BoxFit.cover,
-                            ),
+                        child: Container(
+                          width: 92,
+                          height: 92,
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.line),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Image.asset(
+                            exerciseImageAsset(_exercise.slug),
+                            width: 92,
+                            height: 92,
+                            fit: BoxFit.cover,
                           ),
                         ),
                       ),
@@ -419,9 +425,10 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                 '上次：${_fmtWeight(capability.lastLoadKg)} kg × ${capability.lastReps} 次'
                                 '${capability.typicalEffort != null ? ' · ${capability.typicalEffort!.label}' : ''}',
                                 style: const TextStyle(
-                                  color: AppColors.lime,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.accent,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: AppTextStyles.tabular,
                                 ),
                               ),
                             ],
@@ -445,18 +452,39 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 children: List.generate(_exercise.sets, (index) {
                   final number = index + 1;
                   final done = number < currentSet;
-                  return CircleAvatar(
-                    backgroundColor: number == currentSet
-                        ? AppColors.lime
-                        : done
-                        ? const Color(0xFF25321C)
-                        : AppColors.panelSoft,
-                    foregroundColor: number == currentSet
-                        ? const Color(0xFF11130D)
-                        : done
-                        ? AppColors.lime
-                        : AppColors.muted,
-                    child: Text(done ? '✓' : '$number'),
+                  final active = number == currentSet;
+                  return Container(
+                    width: 36,
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: active
+                          ? AppColors.text
+                          : done
+                          ? AppColors.sageSoft
+                          : AppColors.panel,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: active
+                            ? AppColors.text
+                            : done
+                            ? AppColors.sageBorder
+                            : AppColors.line,
+                      ),
+                    ),
+                    child: Text(
+                      done ? '✓' : '$number',
+                      style: TextStyle(
+                        color: active
+                            ? Colors.white
+                            : done
+                            ? AppColors.sage
+                            : AppColors.muted,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
                   );
                 }),
               ),
@@ -577,33 +605,34 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 10),
-              Padding(
-                padding: const EdgeInsets.only(right: 72),
-                child: OutlinedButton.icon(
-                  onPressed: _adjusting ? null : _showExerciseActions,
-                  icon: const Icon(Icons.tune_rounded, size: 19),
-                  label: const Text('调整本动作'),
-                ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _adjusting ? null : _showExerciseActions,
+                      icon: const Icon(Icons.tune_rounded, size: 18),
+                      label: const Text('调整本动作'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _adjusting ? null : _showCoach,
+                      icon: _adjusting
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.edit_note_rounded, size: 19),
+                      label: Text(_adjusting ? '重排中…' : '临时调整'),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 76),
+              const SizedBox(height: 24),
             ],
           ),
-        ),
-        floatingActionButton: FloatingActionButton(
-          tooltip: '问随练 AI',
-          onPressed: _adjusting ? null : _showCoach,
-          backgroundColor: AppColors.lime,
-          foregroundColor: const Color(0xFF11130D),
-          child: _adjusting
-              ? const SizedBox.square(
-                  dimension: 20,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Color(0xFF11130D),
-                  ),
-                )
-              : const Icon(Icons.graphic_eq_rounded),
         ),
       ),
     );
@@ -821,13 +850,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               children: [
                 const Row(
                   children: [
-                    Icon(Icons.graphic_eq_rounded, color: AppColors.lime),
+                    Icon(Icons.edit_note_rounded, color: AppColors.text),
                     SizedBox(width: 8),
                     Text(
                       '调整剩余训练',
                       style: TextStyle(
                         fontSize: 20,
-                        fontWeight: FontWeight.w900,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
                   ],
@@ -905,14 +934,17 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       tooltip: '语音输入',
                       style: IconButton.styleFrom(
                         backgroundColor: AppColors.panelSoft,
-                        foregroundColor: AppColors.lime,
+                        foregroundColor: AppColors.accent,
                       ),
                       onPressed: () async {
-                        final speech = await _voiceInputService.listen(
+                        final transcript = await showVoiceRecordSheet(
+                          sheetContext,
+                          apiClient: _apiClient,
+                          voiceService: _voiceInputService,
                           prompt: '说说你想怎么调整剩余训练',
                         );
-                        if (speech.hasText) {
-                          textController.text = speech.transcript!;
+                        if (transcript != null && transcript.trim().isNotEmpty) {
+                          textController.text = transcript.trim();
                         }
                       },
                       icon: const Icon(Icons.mic_none_rounded),
@@ -972,9 +1004,11 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 selected: idx == _exerciseIndex,
                 leading: CircleAvatar(
                   backgroundColor: doneSets >= ex.sets
-                      ? const Color(0xFF25321C)
-                      : null,
-                  foregroundColor: doneSets >= ex.sets ? AppColors.lime : null,
+                      ? AppColors.sageSoft
+                      : AppColors.panelSoft,
+                  foregroundColor: doneSets >= ex.sets
+                      ? AppColors.sage
+                      : AppColors.text,
                   child: Text(doneSets >= ex.sets ? '✓' : '${idx + 1}'),
                 ),
                 title: Text(ex.name),
@@ -1061,10 +1095,12 @@ class _RestCountdownSheet extends StatefulWidget {
   const _RestCountdownSheet({
     required this.seconds,
     this.restEndsAtMs,
+    this.totalSeconds,
   });
 
   final int seconds;
   final int? restEndsAtMs;
+  final int? totalSeconds;
 
   @override
   State<_RestCountdownSheet> createState() => _RestCountdownSheetState();
@@ -1142,31 +1178,49 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
   @override
   Widget build(BuildContext context) {
     final finished = _remainingSeconds == 0;
+    final total = (widget.totalSeconds ?? widget.seconds).clamp(1, 600);
+    final progress = (1 - _remainingSeconds / total).clamp(0.0, 1.0);
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.all(28),
+        padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
               finished ? '休息完成' : '休息中',
-              style: const TextStyle(color: AppColors.muted),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '$_remainingSeconds 秒',
-              style: const TextStyle(
-                color: AppColors.lime,
-                fontSize: 38,
-                fontWeight: FontWeight.w900,
+              style: TextStyle(
+                color: finished ? AppColors.sage : AppColors.muted,
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+                letterSpacing: 0.4,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
+            Text(
+              '$_remainingSeconds 秒',
+              style: TextStyle(
+                color: finished ? AppColors.sage : AppColors.text,
+                fontSize: 44,
+                fontWeight: FontWeight.w800,
+                fontFeatures: AppTextStyles.tabular,
+              ),
+            ),
+            const SizedBox(height: 14),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 4,
+                backgroundColor: AppColors.line,
+                color: finished ? AppColors.sage : AppColors.accent,
+              ),
+            ),
+            const SizedBox(height: 10),
             Text(
               finished ? '提示音已响，可以开始下一组' : '倒计时结束后会响铃提醒',
-              style: const TextStyle(color: AppColors.muted),
+              style: const TextStyle(color: AppColors.muted, fontSize: 13),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 20),
             FilledButton(
               onPressed: () => Navigator.pop(context),
               child: Text(finished ? '继续训练' : '跳过休息'),
@@ -1211,10 +1265,11 @@ class _Control extends StatelessWidget {
       ),
       const SizedBox(height: 6),
       Container(
-        height: 62,
+        height: 60,
         decoration: BoxDecoration(
           color: AppColors.panel,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.line),
         ),
         child: Row(
           children: [
@@ -1222,8 +1277,13 @@ class _Control extends StatelessWidget {
               onPressed: onMinus,
               icon: const Icon(Icons.remove),
               style: IconButton.styleFrom(
-                minimumSize: const Size(62, 62),
+                minimumSize: const Size(60, 60),
                 backgroundColor: AppColors.panelSoft,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.horizontal(
+                    left: Radius.circular(13),
+                  ),
+                ),
               ),
             ),
             Expanded(
@@ -1231,8 +1291,10 @@ class _Control extends StatelessWidget {
                 '$value  $unit',
                 textAlign: TextAlign.center,
                 style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w900,
+                  fontSize: 23,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.text,
+                  fontFeatures: AppTextStyles.tabular,
                 ),
               ),
             ),
@@ -1240,8 +1302,13 @@ class _Control extends StatelessWidget {
               onPressed: onPlus,
               icon: const Icon(Icons.add),
               style: IconButton.styleFrom(
-                minimumSize: const Size(62, 62),
+                minimumSize: const Size(60, 60),
                 backgroundColor: AppColors.panelSoft,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.horizontal(
+                    right: Radius.circular(13),
+                  ),
+                ),
               ),
             ),
           ],

@@ -27,7 +27,7 @@ void main() {
 
   testWidgets('bundles every cover and demonstration image', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(theme: AppTheme.dark, home: const SizedBox.shrink()),
+      MaterialApp(theme: AppTheme.light, home: const SizedBox.shrink()),
     );
 
     final failures = <String>[];
@@ -67,7 +67,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: Scaffold(body: AnimatedExercisePreview(entry: missingImageEntry)),
       ),
     );
@@ -81,7 +81,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: Scaffold(
           body: AnimatedExercisePreview(entry: exerciseCatalog.first),
         ),
@@ -109,7 +109,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: Scaffold(
           body: MediaQuery(
             data: const MediaQueryData(disableAnimations: true),
@@ -134,7 +134,7 @@ void main() {
         .where((entry) => entry.muscle == '腿部')
         .length;
     await tester.pumpWidget(
-      MaterialApp(theme: AppTheme.dark, home: const ExerciseLibraryScreen()),
+      MaterialApp(theme: AppTheme.light, home: const ExerciseLibraryScreen()),
     );
     await tester.pumpAndSettle();
 
@@ -166,7 +166,7 @@ void main() {
       ExerciseCatalogEntry? selection;
       await tester.pumpWidget(
         MaterialApp(
-          theme: AppTheme.dark,
+          theme: AppTheme.light,
           home: Builder(
             builder: (context) => Scaffold(
               body: Center(
@@ -215,7 +215,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: PlanScreen(plan: fallbackPlan(60)),
       ),
     );

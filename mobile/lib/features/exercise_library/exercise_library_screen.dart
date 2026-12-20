@@ -88,47 +88,15 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(18),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF2B341A), Color(0xFF171C20)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: const Color(0xFF455323)),
-                      ),
-                      child: const Row(
-                        children: [
-                          _MascotBadge(),
-                          SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '想练哪里？',
-                                  style: TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                                SizedBox(height: 4),
-                                Text(
-                                  '按肌群、训练类型和器械筛选，再看动作演示。',
-                                  style: TextStyle(
-                                    color: AppColors.muted,
-                                    height: 1.4,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
+                    Text(
+                      '${exerciseCatalog.length} 个标准动作 · 按肌群与器械检索',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 13,
+                        fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     TextField(
                       onChanged: (value) => setState(() => _query = value),
                       decoration: const InputDecoration(
@@ -169,7 +137,6 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                           Padding(
                             padding: const EdgeInsets.only(right: 8),
                             child: FilterChip(
-                              avatar: const Icon(Icons.auto_awesome_rounded),
                               label: const Text('全部'),
                               selected: _category == null,
                               onSelected: (_) =>
@@ -210,7 +177,6 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                           Padding(
                             padding: const EdgeInsets.only(right: 8),
                             child: FilterChip(
-                              avatar: const Icon(Icons.auto_awesome_rounded),
                               label: const Text('全部'),
                               selected: _equipment == null,
                               onSelected: (_) =>
@@ -351,17 +317,27 @@ class ExerciseDetailScreen extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: const Color(0xFF201C2C),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: const Color(0xFF493B67)),
+              color: AppColors.panelSoft,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.line),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.lightbulb_rounded, color: AppColors.violet),
+                const Icon(
+                  Icons.info_outline_rounded,
+                  color: AppColors.accent,
+                  size: 19,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(entry.cue, style: const TextStyle(height: 1.5)),
+                  child: Text(
+                    entry.cue,
+                    style: const TextStyle(
+                      color: AppColors.text,
+                      height: 1.5,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -520,8 +496,8 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
     child: Container(
       height: 260,
       decoration: BoxDecoration(
-        color: AppColors.backgroundRaised,
-        borderRadius: BorderRadius.circular(26),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: AppColors.line),
       ),
       clipBehavior: Clip.antiAlias,
@@ -569,7 +545,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
               right: 10,
               top: 10,
               child: Material(
-                color: const Color(0xD911130D),
+                color: AppColors.text.withValues(alpha: 0.85),
                 borderRadius: BorderRadius.circular(999),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -582,12 +558,14 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                           _pausedByUser
                               ? Icons.play_arrow_rounded
                               : Icons.pause_rounded,
-                          color: AppColors.lime,
+                          color: Colors.white,
                         ),
                       ),
                     IconButton(
                       tooltip: '显示起始姿势',
                       onPressed: _frame == 0 ? null : () => _showFrame(0),
+                      color: Colors.white,
+                      disabledColor: Colors.white38,
                       icon: const Icon(Icons.first_page_rounded),
                     ),
                     IconButton(
@@ -595,6 +573,8 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                       onPressed: _frame == widget.entry.images.length - 1
                           ? null
                           : () => _showFrame(widget.entry.images.length - 1),
+                      color: Colors.white,
+                      disabledColor: Colors.white38,
                       icon: const Icon(Icons.last_page_rounded),
                     ),
                   ],
@@ -606,10 +586,10 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
             right: 12,
             bottom: 12,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: const Color(0xD911130D),
-                borderRadius: BorderRadius.circular(14),
+                color: AppColors.text.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(12),
               ),
               child: Row(
                 children: [
@@ -617,8 +597,9 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                     child: Text(
                       _poseLabel,
                       style: const TextStyle(
+                        color: Colors.white,
                         fontSize: 12,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
@@ -633,9 +614,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                       height: 7,
                       margin: const EdgeInsets.only(left: 6),
                       decoration: BoxDecoration(
-                        color: index == _frame
-                            ? AppColors.lime
-                            : AppColors.muted.withValues(alpha: 0.45),
+                        color: index == _frame ? Colors.white : Colors.white38,
                         borderRadius: BorderRadius.circular(999),
                       ),
                     ),
@@ -644,9 +623,10 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                   Text(
                     '${_frame + 1}/${widget.entry.images.length}',
                     style: const TextStyle(
-                      color: AppColors.muted,
+                      color: Colors.white70,
                       fontSize: 11,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: AppTextStyles.tabular,
                     ),
                   ),
                 ],
@@ -780,19 +760,23 @@ class _PreviewBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
     decoration: BoxDecoration(
-      color: const Color(0xD911130D),
+      color: AppColors.text.withValues(alpha: 0.85),
       borderRadius: BorderRadius.circular(999),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 16, color: AppColors.lime),
-        const SizedBox(width: 5),
+        Icon(icon, size: 13, color: Colors.white),
+        const SizedBox(width: 4),
         Text(
           label,
-          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ],
     ),
@@ -817,46 +801,36 @@ class _ExerciseCard extends StatelessWidget {
     final thumbnailCacheWidth = (96 * MediaQuery.devicePixelRatioOf(context))
         .round();
     return Material(
-      color: selected ? const Color(0xFF252E1B) : AppColors.panel,
-      borderRadius: BorderRadius.circular(20),
+      color: selected ? AppColors.accentSoft : AppColors.panel,
+      borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(16),
         child: Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: selected ? AppColors.lime : AppColors.line,
+              color: selected ? AppColors.accent : AppColors.line,
             ),
           ),
           child: Row(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(15),
-                child: SizedBox(
-                  width: 96,
-                  height: 82,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      _ExerciseAssetImage(
-                        path: entry.images.first,
-                        semanticLabel: '${entry.name}起始姿势',
-                        cacheWidth: thumbnailCacheWidth,
-                        fit: BoxFit.cover,
-                        compact: true,
-                      ),
-                      Positioned(
-                        left: 6,
-                        bottom: 6,
-                        child: _PreviewBadge(
-                          icon: Icons.play_arrow_rounded,
-                          label: '${entry.images.length} 帧',
-                        ),
-                      ),
-                    ],
-                  ),
+              Container(
+                width: 92,
+                height: 76,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.line),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: _ExerciseAssetImage(
+                  path: entry.images.first,
+                  semanticLabel: '${entry.name}起始姿势',
+                  cacheWidth: thumbnailCacheWidth,
+                  fit: BoxFit.cover,
+                  compact: true,
                 ),
               ),
               const SizedBox(width: 12),
@@ -897,9 +871,10 @@ class _ExerciseCard extends StatelessWidget {
                     Text(
                       '${entry.repsMin}–${entry.repsMax} 次 · 休息 ${entry.restSeconds} 秒',
                       style: const TextStyle(
-                        color: AppColors.lime,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
+                        color: AppColors.accent,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
                   ],
@@ -924,42 +899,6 @@ class _ExerciseCard extends StatelessWidget {
   }
 }
 
-class _MascotBadge extends StatelessWidget {
-  const _MascotBadge();
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: 64,
-    height: 64,
-    decoration: BoxDecoration(
-      color: AppColors.lime,
-      borderRadius: BorderRadius.circular(22),
-      boxShadow: const [
-        BoxShadow(
-          color: Color(0x4DD8FF3E),
-          blurRadius: 18,
-          offset: Offset(0, 8),
-        ),
-      ],
-    ),
-    child: const Stack(
-      alignment: Alignment.center,
-      children: [
-        Icon(Icons.fitness_center_rounded, color: Color(0xFF11130D), size: 32),
-        Positioned(
-          right: 8,
-          top: 8,
-          child: Icon(
-            Icons.auto_awesome_rounded,
-            color: Color(0xFF11130D),
-            size: 14,
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
 class _FilterTitle extends StatelessWidget {
   const _FilterTitle({required this.icon, required this.label});
 
@@ -969,9 +908,16 @@ class _FilterTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Row(
     children: [
-      Icon(icon, size: 18, color: AppColors.lime),
-      const SizedBox(width: 7),
-      Text(label, style: const TextStyle(fontWeight: FontWeight.w900)),
+      Icon(icon, size: 16, color: AppColors.muted),
+      const SizedBox(width: 6),
+      Text(
+        label,
+        style: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: AppColors.text,
+        ),
+      ),
     ],
   );
 }
@@ -986,15 +932,23 @@ class _Tag extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     decoration: BoxDecoration(
-      color: AppColors.panelSoft,
+      color: AppColors.panel,
       borderRadius: BorderRadius.circular(999),
+      border: Border.all(color: AppColors.line),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, color: AppColors.sky, size: 16),
+        Icon(icon, color: AppColors.muted, size: 15),
         const SizedBox(width: 6),
-        Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+        Text(
+          label,
+          style: const TextStyle(
+            fontWeight: FontWeight.w600,
+            fontSize: 13,
+            color: AppColors.text,
+          ),
+        ),
       ],
     ),
   );
@@ -1013,18 +967,20 @@ class _Instruction extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Container(
-          width: 30,
-          height: 30,
+          width: 28,
+          height: 28,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: const Color(0xFF25321C),
-            borderRadius: BorderRadius.circular(10),
+            color: AppColors.panelSoft,
+            borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
             '$index',
             style: const TextStyle(
-              color: AppColors.lime,
-              fontWeight: FontWeight.w900,
+              color: AppColors.text,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              fontFeatures: AppTextStyles.tabular,
             ),
           ),
         ),
@@ -1056,18 +1012,4 @@ class _EmptyState extends StatelessWidget {
   );
 }
 
-Color _equipmentColor(ExerciseEquipment equipment) => switch (equipment) {
-  ExerciseEquipment.machine => AppColors.sky,
-  ExerciseEquipment.dumbbell => AppColors.coral,
-  ExerciseEquipment.barbell => AppColors.violet,
-  ExerciseEquipment.bodyweight => AppColors.lime,
-  ExerciseEquipment.cable => AppColors.orange,
-  ExerciseEquipment.cardio => AppColors.sky,
-  ExerciseEquipment.bands => AppColors.lime,
-  ExerciseEquipment.ezBar => AppColors.violet,
-  ExerciseEquipment.exerciseBall => AppColors.coral,
-  ExerciseEquipment.foamRoller => AppColors.sky,
-  ExerciseEquipment.kettlebell => AppColors.orange,
-  ExerciseEquipment.medicineBall => AppColors.coral,
-  ExerciseEquipment.other => AppColors.muted,
-};
+Color _equipmentColor(ExerciseEquipment equipment) => AppColors.muted;

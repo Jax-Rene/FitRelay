@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -440,7 +441,7 @@ func TestGeminiPlanIsValidatedAndReturned(t *testing.T) {
 		if !strings.Contains(req.SystemInstruction, "随练 AI") {
 			t.Error("missing system_instruction")
 		}
-		if !strings.Contains(req.Input, "今天用 Gemini 练") {
+		if rawInput, _ := req.Input.(string); !strings.Contains(rawInput, "今天用 Gemini 练") {
 			t.Error("raw check-in text missing from Gemini input")
 		}
 	})
@@ -575,6 +576,173 @@ func TestAIClientSelectionFromEnv(t *testing.T) {
 		t.Setenv("GEMINI_API_KEY", "gkey")
 		if client := newAIClientFromEnv(); client != nil {
 			t.Fatalf("expected nil client for rules mode, got %#v", client)
+		}
+	})
+}
+
+func TestInviteCodeHashSeeding(t *testing.T) {
+	customHash := tokenHash("CUSTOM-KEY-XYZ")
+	t.Setenv("INVITE_CODE_HASHES", customHash)
+	s, handler := testServer(t)
+
+	// Verify custom hash from env allows installation.
+	okReq := httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"CUSTOM-KEY-XYZ","platform":"android","app_version":"0.3.0"}`))
+	okResp := httptest.NewRecorder()
+	handler.ServeHTTP(okResp, okReq)
+	if okResp.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for hashed env key, got %d body=%s", okResp.Code, okResp.Body.String())
+	}
+
+	// Verify seeded personal key hash row is present in SQLite.
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM invite_codes WHERE code_hash=?`, "535fbbe70562ece8938093a0a498d45ca865f94255a35b1b77581f11742908f7").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected seeded personal key hash row, got count=%d", count)
+	}
+
+	// Verify wrong API key returns 400 with clear message.
+	badReq := httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"WRONG-KEY","platform":"android","app_version":"0.3.0"}`))
+	badResp := httptest.NewRecorder()
+	handler.ServeHTTP(badResp, badReq)
+	if badResp.Code != http.StatusBadRequest || !bytes.Contains(badResp.Body.Bytes(), []byte("API Key")) {
+		t.Fatalf("expected 400 API Key error, got %d body=%s", badResp.Code, badResp.Body.String())
+	}
+}
+
+func TestTranscribeEndpointUnconfigured(t *testing.T) {
+	_, handler := testServer(t)
+	token := installForTest(t, handler)
+	b64 := base64.StdEncoding.EncodeToString([]byte("fake-audio"))
+	req := httptest.NewRequest(http.MethodPost, "/v1/coach/transcribe", bytes.NewBufferString(`{"request_id":"req_tr_1","audio_base64":"`+b64+`","mime_type":"audio/mp4"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusServiceUnavailable || !bytes.Contains(resp.Body.Bytes(), []byte(`"voice_not_configured"`)) {
+		t.Fatalf("expected 503 voice_not_configured, got %d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestTranscribeEndpointValidation(t *testing.T) {
+	_, handler := testServer(t)
+	token := installForTest(t, handler)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"empty audio", `{"request_id":"req_tr_empty","audio_base64":"","mime_type":"audio/mp4"}`},
+		{"invalid base64", `{"request_id":"req_tr_bad","audio_base64":"!!!not-base64!!!","mime_type":"audio/mp4"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/coach/transcribe", bytes.NewBufferString(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("expected 422, got %d body=%s", resp.Code, resp.Body.String())
+			}
+		})
+	}
+}
+
+func TestTranscribeEndpointGeminiSuccessAndFallback(t *testing.T) {
+	b64 := base64.StdEncoding.EncodeToString([]byte("fake-m4a-bytes"))
+
+	t.Run("primary gemini-transcribe-1 on v1beta", func(t *testing.T) {
+		var seenPath, seenModel string
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenPath = r.URL.Path
+			var req geminiInteractionRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			seenModel = req.Model
+			if req.Store {
+				t.Error("store must be false for audio transcription")
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":     "int_tr_1",
+				"status": "completed",
+				"steps": []any{
+					map[string]any{
+						"type": "model_output",
+						"content": []any{
+							map[string]any{"type": "text", "text": "今天40分钟练上肢"},
+						},
+					},
+				},
+			})
+		}))
+		defer upstream.Close()
+
+		s, handler := testServer(t)
+		s.transcriber = &geminiTranscriber{
+			apiKey:          "test-key",
+			baseURL:         upstream.URL,
+			primaryVersion:  "v1beta",
+			primaryModel:    "gemini-transcribe-1",
+			fallbackVersion: "v1",
+			fallbackModel:   "gemini-4-hydrogen",
+			client:          &http.Client{Timeout: time.Second},
+		}
+		token := installForTest(t, handler)
+		req := httptest.NewRequest(http.MethodPost, "/v1/coach/transcribe", bytes.NewBufferString(`{"request_id":"req_tr_ok","audio_base64":"`+b64+`","mime_type":"audio/mp4"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK || !bytes.Contains(resp.Body.Bytes(), []byte("今天40分钟练上肢")) {
+			t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		if seenPath != "/v1beta/interactions" || seenModel != "gemini-transcribe-1" {
+			t.Fatalf("unexpected upstream call path=%s model=%s", seenPath, seenModel)
+		}
+	})
+
+	t.Run("fallback to gemini-4-hydrogen on v1 when v1beta returns 404", func(t *testing.T) {
+		var paths []string
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			if r.URL.Path == "/v1beta/interactions" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":     "int_tr_fb",
+				"status": "completed",
+				"steps": []any{
+					map[string]any{
+						"type": "model_output",
+						"content": []any{
+							map[string]any{"type": "text", "text": "腰有点酸今天想轻松一点"},
+						},
+					},
+				},
+			})
+		}))
+		defer upstream.Close()
+
+		s, handler := testServer(t)
+		s.transcriber = &geminiTranscriber{
+			apiKey:          "test-key",
+			baseURL:         upstream.URL,
+			primaryVersion:  "v1beta",
+			primaryModel:    "gemini-transcribe-1",
+			fallbackVersion: "v1",
+			fallbackModel:   "gemini-4-hydrogen",
+			client:          &http.Client{Timeout: time.Second},
+		}
+		token := installForTest(t, handler)
+		req := httptest.NewRequest(http.MethodPost, "/v1/coach/transcribe", bytes.NewBufferString(`{"request_id":"req_tr_fb","audio_base64":"`+b64+`","mime_type":"audio/mp4"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK || !bytes.Contains(resp.Body.Bytes(), []byte("腰有点酸今天想轻松一点")) {
+			t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		if len(paths) != 2 || paths[0] != "/v1beta/interactions" || paths[1] != "/v1/interactions" {
+			t.Fatalf("unexpected fallback paths=%v", paths)
 		}
 	})
 }

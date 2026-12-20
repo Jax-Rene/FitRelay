@@ -230,4 +230,93 @@ void main() {
     expect(result, isA<StopGuidanceResult>());
     expect((result as StopGuidanceResult).reasonCode, 'severe_pain_signal');
   });
+
+  test('loginWithApiKey saves token and surfaces server errors', () async {
+    SharedPreferences.setMockInitialValues({});
+    final okClient = MockClient((request) async {
+      expect(request.url.path, '/v1/installations');
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body['invite_code'], 'MY-TEST-KEY');
+      return http.Response(
+        jsonEncode({
+          'installation_id': 'ins_ok',
+          'access_token': 'tok_saved_123456789012345678901234',
+        }),
+        201,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    await ApiClient(
+      client: okClient,
+      baseUrl: 'https://api.test',
+    ).loginWithApiKey('  MY-TEST-KEY  ');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('saved_api_key'), 'MY-TEST-KEY');
+    expect(prefs.getBool('local_session_active'), isTrue);
+
+    final badClient = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'error': {'code': 'invalid_installation', 'message': 'API Key 无效'},
+        }),
+        400,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      ),
+    );
+    await expectLater(
+      ApiClient(
+        client: badClient,
+        baseUrl: 'https://api.test',
+      ).loginWithApiKey('WRONG'),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.statusCode, 'statusCode', 400)
+            .having((e) => e.message, 'message', 'API Key 无效'),
+      ),
+    );
+  });
+
+  test('transcribeAudio returns text and surfaces 503 message', () async {
+    SharedPreferences.setMockInitialValues({
+      'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
+      'access_token_origin': 'https://api.test',
+    });
+    final okClient = MockClient((request) async {
+      expect(request.url.path, '/v1/coach/transcribe');
+      return http.Response(
+        jsonEncode({'transcript': '今天40分钟练背'}),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    final text = await ApiClient(
+      client: okClient,
+      baseUrl: 'https://api.test',
+    ).transcribeAudio(base64Encode([1, 2, 3]));
+    expect(text, '今天40分钟练背');
+
+    final unconfClient = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'error': {
+            'code': 'voice_not_configured',
+            'message': '服务端尚未配置 Gemini 语音密钥（GEMINI_API_KEY）',
+          },
+        }),
+        503,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      ),
+    );
+    await expectLater(
+      ApiClient(
+        client: unconfClient,
+        baseUrl: 'https://api.test',
+      ).transcribeAudio(base64Encode([1, 2, 3])),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.statusCode, 'statusCode', 503)
+            .having((e) => e.message, 'message', contains('GEMINI_API_KEY')),
+      ),
+    );
+  });
 }

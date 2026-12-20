@@ -4,16 +4,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'features/auth/login_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
+import 'services/api_client.dart';
 import 'theme/app_theme.dart';
 
 class SuilianApp extends StatefulWidget {
-  const SuilianApp({super.key});
+  const SuilianApp({super.key, this.apiClient});
+
+  final ApiClient? apiClient;
 
   @override
   State<SuilianApp> createState() => _SuilianAppState();
 }
 
 class _SuilianAppState extends State<SuilianApp> {
+  late final ApiClient _apiClient = widget.apiClient ?? ApiClient();
   bool _loggedIn = false;
   bool _onboardingCompleted = false;
   bool _ready = false;
@@ -35,9 +39,8 @@ class _SuilianAppState extends State<SuilianApp> {
     });
   }
 
-  Future<void> _login() async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool('local_session_active', true);
+  Future<void> _loginWithKey(String apiKey) async {
+    await _apiClient.loginWithApiKey(apiKey);
     if (!mounted) return;
     setState(() => _loggedIn = true);
   }
@@ -45,6 +48,9 @@ class _SuilianAppState extends State<SuilianApp> {
   Future<void> _logout() async {
     final preferences = await SharedPreferences.getInstance();
     await preferences.setBool('local_session_active', false);
+    await preferences.remove('access_token');
+    await preferences.remove('access_token_origin');
+    await preferences.remove('saved_api_key');
     if (!mounted) return;
     setState(() => _loggedIn = false);
   }
@@ -59,16 +65,19 @@ class _SuilianAppState extends State<SuilianApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '随练 AI',
+      title: '随练',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.dark,
+      theme: AppTheme.light,
       home: !_ready
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : !_loggedIn
-          ? LoginScreen(onLogin: _login)
+          ? LoginScreen(onLogin: _loginWithKey)
           : _onboardingCompleted
-          ? HomeScreen(onLogout: _logout)
-          : OnboardingScreen(onCompleted: _completeOnboarding),
+          ? HomeScreen(onLogout: _logout, apiClient: _apiClient)
+          : OnboardingScreen(
+              onCompleted: _completeOnboarding,
+              apiClient: _apiClient,
+            ),
     );
   }
 }

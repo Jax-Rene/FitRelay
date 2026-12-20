@@ -59,12 +59,33 @@ type geminiResponseFormat struct {
 	Schema   map[string]any `json:"schema,omitempty"`
 }
 
+type audioTranscriber interface {
+	providerName() string
+	modelName() string
+	transcribeAudio(ctx context.Context, audioBase64 string, mimeType string) (string, error)
+}
+
 type geminiInteractionRequest struct {
 	Model             string                `json:"model"`
 	SystemInstruction string                `json:"system_instruction,omitempty"`
-	Input             string                `json:"input"`
+	Input             any                   `json:"input"`
 	Store             bool                  `json:"store"`
 	ResponseFormat    *geminiResponseFormat `json:"response_format,omitempty"`
+}
+
+type geminiInputItem struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+}
+
+type geminiHTTPError struct {
+	StatusCode int
+}
+
+func (e *geminiHTTPError) Error() string {
+	return fmt.Sprintf("Gemini returned HTTP %d", e.StatusCode)
 }
 
 type geminiContent struct {
@@ -157,7 +178,7 @@ func (c *geminiClient) completeJSON(ctx context.Context, operation string, input
 		return fmt.Errorf("read Gemini response: %w", err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("Gemini returned HTTP %d", response.StatusCode)
+		return &geminiHTTPError{StatusCode: response.StatusCode}
 	}
 
 	var interaction geminiInteractionResponse
@@ -197,6 +218,133 @@ func extractGeminiOutputText(steps []geminiStep) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(parts, ""))
+}
+
+type geminiTranscriber struct {
+	apiKey             string
+	baseURL            string
+	primaryVersion     string
+	primaryModel       string
+	fallbackVersion    string
+	fallbackModel      string
+	client             *http.Client
+}
+
+func newGeminiTranscriberFromEnv() audioTranscriber {
+	apiKey := strings.TrimSpace(env("GEMINI_API_KEY", env("GOOGLE_API_KEY", "")))
+	if apiKey == "" && strings.ToLower(strings.TrimSpace(env("LLM_PROVIDER", ""))) == "gemini" {
+		apiKey = strings.TrimSpace(env("LLM_API_KEY", ""))
+	}
+	if apiKey == "" {
+		return nil
+	}
+	baseURL := strings.TrimRight(env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"), "/")
+	primaryVersion := strings.Trim(env("GEMINI_TRANSCRIBE_API_VERSION", "v1beta"), "/")
+	if primaryVersion == "" {
+		primaryVersion = "v1beta"
+	}
+	primaryModel := strings.TrimSpace(env("GEMINI_TRANSCRIBE_MODEL", "gemini-transcribe-1"))
+	if primaryModel == "" {
+		primaryModel = "gemini-transcribe-1"
+	}
+	fallbackVersion := strings.Trim(env("GEMINI_API_VERSION", "v1"), "/")
+	if fallbackVersion == "" {
+		fallbackVersion = "v1"
+	}
+	fallbackModel := strings.TrimSpace(env("GEMINI_MODEL", "gemini-4-hydrogen"))
+	if fallbackModel == "" {
+		fallbackModel = "gemini-4-hydrogen"
+	}
+	timeout, err := time.ParseDuration(env("GEMINI_TRANSCRIBE_TIMEOUT", "30s"))
+	if err != nil || timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return &geminiTranscriber{
+		apiKey:          apiKey,
+		baseURL:         baseURL,
+		primaryVersion:  primaryVersion,
+		primaryModel:    primaryModel,
+		fallbackVersion: fallbackVersion,
+		fallbackModel:   fallbackModel,
+		client:          &http.Client{Timeout: timeout},
+	}
+}
+
+func (t *geminiTranscriber) providerName() string {
+	return "gemini"
+}
+
+func (t *geminiTranscriber) modelName() string {
+	return t.primaryModel
+}
+
+func (t *geminiTranscriber) transcribeAudio(ctx context.Context, audioBase64 string, mimeType string) (string, error) {
+	text, err := t.callTranscribe(ctx, t.primaryVersion, t.primaryModel, audioBase64, mimeType)
+	if err == nil {
+		return text, nil
+	}
+	var httpErr *geminiHTTPError
+	if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusBadRequest || httpErr.StatusCode == http.StatusNotFound) && t.fallbackModel != "" && (t.fallbackModel != t.primaryModel || t.fallbackVersion != t.primaryVersion) {
+		return t.callTranscribe(ctx, t.fallbackVersion, t.fallbackModel, audioBase64, mimeType)
+	}
+	return "", err
+}
+
+func (t *geminiTranscriber) callTranscribe(ctx context.Context, apiVersion, model, audioBase64, mimeType string) (string, error) {
+	var input []geminiInputItem
+	if strings.Contains(strings.ToLower(model), "transcribe") {
+		input = []geminiInputItem{
+			{Type: "audio", Data: audioBase64, MimeType: mimeType},
+		}
+	} else {
+		input = []geminiInputItem{
+			{Type: "text", Text: "请把这段健身用户的中文语音准确转写为简体中文纯文本。只输出转写后的句子，不要添加解释、引号或前缀。"},
+			{Type: "audio", Data: audioBase64, MimeType: mimeType},
+		}
+	}
+	payload, err := json.Marshal(geminiInteractionRequest{
+		Model: model,
+		Input: input,
+		Store: false,
+	})
+	if err != nil {
+		return "", fmt.Errorf("marshal Gemini transcribe request: %w", err)
+	}
+	endpoint := fmt.Sprintf("%s/%s/interactions", t.baseURL, apiVersion)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", fmt.Errorf("create Gemini transcribe request: %w", err)
+	}
+	req.Header.Set("x-goog-api-key", t.apiKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	response, err := t.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("call Gemini transcribe: %w", err)
+	}
+	defer response.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("read Gemini transcribe response: %w", err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", &geminiHTTPError{StatusCode: response.StatusCode}
+	}
+
+	var interaction geminiInteractionResponse
+	if err := json.Unmarshal(body, &interaction); err != nil {
+		return "", fmt.Errorf("decode Gemini transcribe envelope: %w", err)
+	}
+	if interaction.Status != "completed" {
+		return "", fmt.Errorf("Gemini transcribe status=%q", interaction.Status)
+	}
+
+	text := strings.TrimSpace(extractGeminiOutputText(interaction.Steps))
+	if text == "" {
+		return "", errors.New("Gemini transcribe returned empty text")
+	}
+	return text, nil
 }
 
 func geminiSchemaForOperation(operation string) map[string]any {

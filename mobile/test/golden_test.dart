@@ -16,36 +16,56 @@ import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-ThemeData get goldenTheme => AppTheme.dark.copyWith(
-  textTheme: AppTheme.dark.textTheme.apply(fontFamily: 'GoldenChinese'),
-  primaryTextTheme: AppTheme.dark.primaryTextTheme.apply(
+ThemeData get goldenTheme => AppTheme.light.copyWith(
+  textTheme: AppTheme.light.textTheme.apply(fontFamily: 'GoldenChinese'),
+  primaryTextTheme: AppTheme.light.primaryTextTheme.apply(
     fontFamily: 'GoldenChinese',
   ),
   filledButtonTheme: FilledButtonThemeData(
     style: FilledButton.styleFrom(
-      minimumSize: const Size.fromHeight(56),
+      backgroundColor: AppColors.text,
+      foregroundColor: Colors.white,
+      elevation: 0,
+      minimumSize: const Size.fromHeight(54),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       textStyle: const TextStyle(
         fontFamily: 'GoldenChinese',
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         fontSize: 15,
       ),
     ),
   ),
   outlinedButtonTheme: OutlinedButtonThemeData(
     style: OutlinedButton.styleFrom(
-      textStyle: const TextStyle(fontFamily: 'GoldenChinese'),
+      foregroundColor: AppColors.text,
+      backgroundColor: AppColors.panel,
+      side: const BorderSide(color: AppColors.lineStrong),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      textStyle: const TextStyle(
+        fontFamily: 'GoldenChinese',
+        fontWeight: FontWeight.w600,
+      ),
     ),
   ),
   textButtonTheme: TextButtonThemeData(
     style: TextButton.styleFrom(
-      textStyle: const TextStyle(fontFamily: 'GoldenChinese'),
+      foregroundColor: AppColors.text,
+      textStyle: const TextStyle(
+        fontFamily: 'GoldenChinese',
+        fontWeight: FontWeight.w600,
+      ),
     ),
   ),
-  chipTheme: AppTheme.dark.chipTheme.copyWith(
-    labelStyle: AppTheme.dark.chipTheme.labelStyle?.copyWith(
+  appBarTheme: AppTheme.light.appBarTheme.copyWith(
+    titleTextStyle: AppTheme.light.appBarTheme.titleTextStyle?.copyWith(
       fontFamily: 'GoldenChinese',
     ),
-    secondaryLabelStyle: AppTheme.dark.chipTheme.secondaryLabelStyle?.copyWith(
+  ),
+  chipTheme: AppTheme.light.chipTheme.copyWith(
+    labelStyle: AppTheme.light.chipTheme.labelStyle?.copyWith(
+      fontFamily: 'GoldenChinese',
+    ),
+    secondaryLabelStyle: AppTheme.light.chipTheme.secondaryLabelStyle?.copyWith(
       fontFamily: 'GoldenChinese',
     ),
   ),
@@ -108,7 +128,7 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets('login screenshot', (tester) async {
-    await renderScreen(tester, LoginScreen(onLogin: () async {}), '00_login');
+    await renderScreen(tester, LoginScreen(onLogin: (_) async {}), '00_login');
   });
 
   testWidgets('complete onboarding screenshots', (tester) async {
@@ -162,7 +182,12 @@ void main() {
   });
 
   testWidgets('plan screenshot', (tester) async {
-    await renderScreen(tester, PlanScreen(plan: fallbackPlan(60)), '11_plan');
+    await renderScreen(
+      tester,
+      PlanScreen(plan: fallbackPlan(60)),
+      '11_plan',
+      waitForAssets: true,
+    );
   });
 
   testWidgets('workout screenshot', (tester) async {
