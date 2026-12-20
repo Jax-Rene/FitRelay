@@ -3,23 +3,27 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 abstract final class AppColors {
-  // Warm Swiss / Editorial Athletic Light Palette
-  static const background = Color(0xFFF6F6F3);
-  static const backgroundRaised = Color(0xFFEFEFE9);
+  // Swiss Editorial Athletic / Precision Industrial Print Palette
+  static const background = Color(0xFFFAF9F6);
+  static const backgroundRaised = Color(0xFFF2F0EA);
   static const panel = Color(0xFFFFFFFF);
-  static const panelSoft = Color(0xFFF1F1EC);
-  static const line = Color(0xFFE5E5DF);
-  static const lineStrong = Color(0xFFD2D2CA);
+  static const panelSoft = Color(0xFFF3F2EC);
+  static const ink = Color(0xFF141413);
   static const text = Color(0xFF141413);
-  static const muted = Color(0xFF6E6E68);
+  static const obsidian = Color(0xFF141413);
+  static const obsidianSurface = Color(0xFF1F1F1D);
+  static const obsidianLine = Color(0xFF2D2D2A);
+  static const line = Color(0xFFE5E3DC);
+  static const lineStrong = Color(0xFFCECCC3);
+  static const muted = Color(0xFF6B6A64);
 
   // Restrained athletic accents
   static const accent = Color(0xFFD94F2A);
-  static const accentSoft = Color(0xFFFDEEE9);
-  static const accentBorder = Color(0xFFF1C6B9);
-  static const sage = Color(0xFF2A7B57);
-  static const sageSoft = Color(0xFFE9F5EF);
-  static const sageBorder = Color(0xFFBFE0CF);
+  static const accentSoft = Color(0xFFFDF0EB);
+  static const accentBorder = Color(0xFFF0C6B9);
+  static const sage = Color(0xFF236B4B);
+  static const sageSoft = Color(0xFFECF5F0);
+  static const sageBorder = Color(0xFFC2DFD0);
   static const danger = Color(0xFFC63F32);
   static const dangerSoft = Color(0xFFFDECEB);
   static const dangerBorder = Color(0xFFF0C2BE);
@@ -61,15 +65,15 @@ abstract final class AppTheme {
     textTheme: const TextTheme(
       displaySmall: TextStyle(
         color: AppColors.text,
-        fontSize: 32,
-        height: 1.15,
+        fontSize: 30,
+        height: 1.14,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.9,
       ),
       titleLarge: TextStyle(
         color: AppColors.text,
         fontSize: 22,
-        height: 1.25,
+        height: 1.24,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.5,
       ),
@@ -99,35 +103,35 @@ abstract final class AppTheme {
       systemOverlayStyle: SystemUiOverlayStyle.dark,
       titleTextStyle: TextStyle(
         color: AppColors.text,
-        fontSize: 18,
+        fontSize: 17,
         fontWeight: FontWeight.w700,
         letterSpacing: -0.3,
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: AppColors.panel,
+      fillColor: AppColors.panelSoft,
       hintStyle: const TextStyle(color: AppColors.muted, fontSize: 14),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: AppColors.line),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: AppColors.line),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: AppColors.text, width: 1.5),
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: AppColors.text, width: 1.4),
       ),
       errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(10),
         borderSide: const BorderSide(color: AppColors.danger),
       ),
       focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: AppColors.danger, width: 1.5),
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: AppColors.danger, width: 1.4),
       ),
     ),
     chipTheme: ChipThemeData(
@@ -135,7 +139,7 @@ abstract final class AppTheme {
       selectedColor: AppColors.text,
       disabledColor: AppColors.panelSoft,
       side: const BorderSide(color: AppColors.line),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       labelStyle: TextStyle(
         color: WidgetStateColor.resolveWith(
           (states) => states.contains(WidgetState.selected)
@@ -151,15 +155,15 @@ abstract final class AppTheme {
         fontSize: 13,
       ),
       checkmarkColor: Colors.white,
-      iconTheme: const IconThemeData(size: 16, color: AppColors.muted),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      iconTheme: const IconThemeData(size: 15, color: AppColors.muted),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
     ),
     bottomSheetTheme: const BottomSheetThemeData(
       backgroundColor: AppColors.panel,
       modalBackgroundColor: AppColors.panel,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       showDragHandle: true,
       dragHandleColor: AppColors.lineStrong,
@@ -167,7 +171,7 @@ abstract final class AppTheme {
     dialogTheme: DialogThemeData(
       backgroundColor: AppColors.panel,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       titleTextStyle: const TextStyle(
         color: AppColors.text,
         fontSize: 18,
@@ -186,8 +190,8 @@ abstract final class AppTheme {
         disabledBackgroundColor: AppColors.lineStrong,
         disabledForegroundColor: AppColors.muted,
         elevation: 0,
-        minimumSize: const Size.fromHeight(54),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        minimumSize: const Size.fromHeight(52),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
       ),
     ),
@@ -197,7 +201,7 @@ abstract final class AppTheme {
         backgroundColor: AppColors.panel,
         minimumSize: const Size(48, 48),
         side: const BorderSide(color: AppColors.lineStrong),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
       ),
     ),
@@ -217,7 +221,7 @@ abstract final class AppTheme {
     snackBarTheme: SnackBarThemeData(
       backgroundColor: AppColors.text,
       contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       behavior: SnackBarBehavior.floating,
     ),
     progressIndicatorTheme: const ProgressIndicatorThemeData(

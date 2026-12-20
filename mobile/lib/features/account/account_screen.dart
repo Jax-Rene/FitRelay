@@ -8,6 +8,8 @@ import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/brand_mark.dart';
+import '../../widgets/editorial_widgets.dart';
 import '../../widgets/update_dialog.dart';
 
 class AccountScreen extends StatefulWidget {
@@ -131,7 +133,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 children: [
                   const Text(
                     '编辑基础资料',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 14),
                   Wrap(
@@ -420,23 +422,19 @@ class _AccountScreenState extends State<AccountScreen> {
       body: SafeArea(
         top: false,
         child: ListView(
-          padding: const EdgeInsets.all(22),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
           children: [
+            // Editorial Profile Masthead
             Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: AppColors.panel,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.line),
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              decoration: const BoxDecoration(
+                border: Border.symmetric(
+                  horizontal: BorderSide(color: AppColors.line),
+                ),
               ),
               child: Row(
                 children: [
-                  const CircleAvatar(
-                    radius: 26,
-                    backgroundColor: AppColors.text,
-                    foregroundColor: Colors.white,
-                    child: Icon(Icons.person_outline_rounded),
-                  ),
+                  const BrandMark(size: 38, showTile: false),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -446,10 +444,11 @@ class _AccountScreenState extends State<AccountScreen> {
                           '本机训练账户',
                           style: TextStyle(
                             fontSize: 18,
-                            fontWeight: FontWeight.w900,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.text,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 3),
                         Text(
                           profile == null
                               ? '训练数据仅保存在当前设备'
@@ -457,217 +456,268 @@ class _AccountScreenState extends State<AccountScreen> {
                           style: const TextStyle(
                             color: AppColors.muted,
                             fontSize: 12,
+                            fontFeatures: AppTextStyles.tabular,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: '编辑基础资料',
+                  TextButton(
                     onPressed: _editProfile,
-                    icon: const Icon(Icons.edit_outlined, color: AppColors.text),
+                    child: const Text('编辑'),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 22),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  '教练记忆',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+            const SizedBox(height: 26),
+            EditorialSectionHeader(
+              title: '教练记忆',
+              trailing: TextButton(
+                onPressed: () => _addOrEditMemory(),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 34),
                 ),
-                TextButton.icon(
-                  onPressed: () => _addOrEditMemory(),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('添加'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            if (_memories.isEmpty)
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AppColors.panel,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.line),
-                ),
-                child: const Text(
-                  '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
-                  style: TextStyle(color: AppColors.muted, fontSize: 12),
-                ),
-              )
-            else
-              ..._memories.map(
-                (memory) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: ListTile(
-                    tileColor: AppColors.panel,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      side: const BorderSide(color: AppColors.line),
-                    ),
-                    leading: Chip(
-                      label: Text(
-                        memory.type.label,
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    title: Text(
-                      memory.content,
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: '编辑记忆',
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          onPressed: () => _addOrEditMemory(memory),
-                        ),
-                        IconButton(
-                          tooltip: '删除记忆',
-                          icon: const Icon(
-                            Icons.delete_outline_rounded,
-                            size: 18,
-                            color: AppColors.coral,
-                          ),
-                          onPressed: () async {
-                            await _store.deleteMemory(memory.id);
-                            await _load();
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                child: const Text('添加 +', style: TextStyle(fontSize: 13)),
               ),
-            const SizedBox(height: 20),
-            const Text(
-              '连接与密钥',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
             Container(
-              decoration: BoxDecoration(
-                color: AppColors.panel,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.line),
+              decoration: const BoxDecoration(
+                border: Border.symmetric(
+                  horizontal: BorderSide(color: AppColors.line),
+                ),
+              ),
+              child: _memories.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Text(
+                        '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
+                        style: TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 13,
+                          height: 1.5,
+                        ),
+                      ),
+                    )
+                  : Column(
+                      children: [
+                        for (var i = 0; i < _memories.length; i++) ...[
+                          if (i > 0)
+                            const Divider(height: 1, color: AppColors.line),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            child: Row(
+                              children: [
+                                Text(
+                                  _memories[i].type.label,
+                                  style: const TextStyle(
+                                    color: AppColors.accent,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _memories[i].content,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: AppColors.text,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '编辑记忆',
+                                  icon: const Icon(
+                                    Icons.edit_outlined,
+                                    size: 17,
+                                    color: AppColors.muted,
+                                  ),
+                                  onPressed: () =>
+                                      _addOrEditMemory(_memories[i]),
+                                ),
+                                IconButton(
+                                  tooltip: '删除记忆',
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 17,
+                                    color: AppColors.coral,
+                                  ),
+                                  onPressed: () async {
+                                    await _store.deleteMemory(_memories[i].id);
+                                    await _load();
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+            ),
+            const SizedBox(height: 26),
+            const EditorialSectionHeader(title: '连接与版本'),
+            const SizedBox(height: 8),
+            Container(
+              decoration: const BoxDecoration(
+                border: Border.symmetric(
+                  horizontal: BorderSide(color: AppColors.line),
+                ),
               ),
               child: Column(
                 children: [
-                  ListTile(
-                    leading: const Icon(
-                      Icons.key_outlined,
-                      color: AppColors.text,
-                    ),
-                    title: const Text('当前 API Key'),
-                    subtitle: Text(
-                      _maskedApiKey,
-                      style: const TextStyle(
-                        fontFeatures: AppTextStyles.tabular,
-                      ),
-                    ),
+                  _SettingsRow(
+                    title: '当前 API Key',
+                    value: _maskedApiKey,
                   ),
                   const Divider(height: 1, color: AppColors.line),
-                  const ListTile(
-                    leading: Icon(
-                      Icons.dns_outlined,
-                      color: AppColors.muted,
-                    ),
-                    title: Text('服务端地址'),
-                    subtitle: Text(
-                      ApiClient.productionBaseUrl,
-                      style: TextStyle(fontSize: 12),
-                    ),
+                  const _SettingsRow(
+                    title: '服务端地址',
+                    subtitle: ApiClient.productionBaseUrl,
                   ),
                   const Divider(height: 1, color: AppColors.line),
-                  ListTile(
-                    leading: const Icon(
-                      Icons.system_update_outlined,
-                      color: AppColors.text,
-                    ),
-                    title: const Text('检查更新'),
-                    subtitle: Text(
-                      _versionLabel,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontFeatures: AppTextStyles.tabular,
-                      ),
-                    ),
+                  _SettingsRow(
+                    title: '检查更新',
+                    subtitle: _versionLabel,
                     trailing: _checkingUpdate
                         ? const SizedBox.square(
-                            dimension: 18,
+                            dimension: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.chevron_right_rounded),
+                        : const Text(
+                            '→',
+                            style: TextStyle(color: AppColors.muted),
+                          ),
                     onTap: _checkingUpdate ? null : _checkForUpdate,
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
-            const Text(
-              '数据与隐私',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-            ),
+            const SizedBox(height: 26),
+            const EditorialSectionHeader(title: '数据与隐私'),
             const SizedBox(height: 8),
-            ListTile(
-              tileColor: AppColors.panel,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(color: AppColors.line),
+            Container(
+              decoration: const BoxDecoration(
+                border: Border.symmetric(
+                  horizontal: BorderSide(color: AppColors.line),
+                ),
               ),
-              leading: const Icon(Icons.download_outlined, color: AppColors.text),
-              title: const Text('导出本机 JSON 数据'),
-              subtitle: const Text('包含资料、记忆、训练记录和动作能力'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: _exportJson,
+              child: Column(
+                children: [
+                  _SettingsRow(
+                    title: '导出本机 JSON 数据',
+                    subtitle: '包含资料、记忆、训练记录和动作能力',
+                    trailing: const Text(
+                      '→',
+                      style: TextStyle(color: AppColors.muted),
+                    ),
+                    onTap: _exportJson,
+                  ),
+                  const Divider(height: 1, color: AppColors.line),
+                  _SettingsRow(
+                    title: '清空本机训练数据',
+                    titleColor: AppColors.danger,
+                    subtitle: '重置历史、记忆与恢复进度',
+                    trailing: const Text(
+                      '→',
+                      style: TextStyle(color: AppColors.danger),
+                    ),
+                    onTap: _clearData,
+                  ),
+                  const Divider(height: 1, color: AppColors.line),
+                  const _SettingsRow(
+                    title: '隐私说明',
+                    subtitle: '位置仅用于获取本地天气；语音仅用于即时转写，不保存录音',
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 8),
-            ListTile(
-              tileColor: AppColors.panel,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(color: AppColors.line),
-              ),
-              leading: const Icon(
-                Icons.delete_sweep_outlined,
-                color: AppColors.danger,
-              ),
-              title: const Text('清空本机训练数据'),
-              subtitle: const Text('重置历史、记忆与恢复进度'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: _clearData,
-            ),
-            const SizedBox(height: 8),
-            ListTile(
-              tileColor: AppColors.panel,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(color: AppColors.line),
-              ),
-              leading: const Icon(Icons.shield_outlined, color: AppColors.sage),
-              title: const Text('隐私与数据'),
-              subtitle: const Text('位置仅用于获取本地天气；语音仅用于即时转写，不保存录音'),
-            ),
-            const SizedBox(height: 24),
-            OutlinedButton.icon(
+            const SizedBox(height: 28),
+            OutlinedButton(
               onPressed: () async {
                 await widget.onLogout();
                 if (context.mounted) {
                   Navigator.of(context).popUntil((route) => route.isFirst);
                 }
               },
-              icon: const Icon(Icons.logout_rounded),
-              label: const Text('退出并更换 API Key'),
+              child: const Text('退出并更换 API Key'),
             ),
           ],
         ),
       ),
     );
+  }
+}
+
+class _SettingsRow extends StatelessWidget {
+  const _SettingsRow({
+    required this.title,
+    this.subtitle,
+    this.value,
+    this.titleColor = AppColors.text,
+    this.trailing,
+    this.onTap,
+  });
+
+  final String title;
+  final String? subtitle;
+  final String? value;
+  final Color titleColor;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: titleColor,
+                  ),
+                ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle!,
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 12,
+                      height: 1.4,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (value != null)
+            Text(
+              value!,
+              style: const TextStyle(
+                color: AppColors.muted,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                fontFeatures: AppTextStyles.tabular,
+              ),
+            ),
+          if (trailing != null) ...[
+            const SizedBox(width: 8),
+            trailing!,
+          ],
+        ],
+      ),
+    );
+    if (onTap == null) return content;
+    return InkWell(onTap: onTap, child: content);
   }
 }

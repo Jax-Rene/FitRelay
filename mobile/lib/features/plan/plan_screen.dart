@@ -4,6 +4,7 @@ import '../../models/exercise_catalog.dart';
 import '../../models/workout_plan.dart';
 import '../../services/api_client.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/editorial_widgets.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../workout/workout_screen.dart';
 
@@ -167,12 +168,12 @@ class _PlanScreenState extends State<PlanScreen> {
               children: [
                 const Text(
                   '调整今天的计划',
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 const Text(
                   '会保留核心动作并重新估算预计时长。',
-                  style: TextStyle(color: AppColors.muted),
+                  style: TextStyle(color: AppColors.muted, fontSize: 13),
                 ),
                 const SizedBox(height: 14),
                 ListTile(
@@ -252,6 +253,7 @@ class _PlanScreenState extends State<PlanScreen> {
     final cardioMinutes = _plan.exercises
         .where((item) => item.isCardio)
         .fold<int>(0, (sum, item) => sum + item.cardioMinutes);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('今日计划'),
@@ -263,109 +265,118 @@ class _PlanScreenState extends State<PlanScreen> {
           children: [
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(22, 12, 22, 120),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                 children: [
-                  Text(
-                    _adjusting
-                        ? '正在重新编排'
-                        : _plan.source == 'local_fallback'
-                        ? '本机安排'
-                        : '今日推荐',
-                    style: const TextStyle(
-                      color: AppColors.accent,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.4,
-                    ),
+                  Row(
+                    children: [
+                      const CadenceSlashBar(width: 4, height: 11),
+                      const SizedBox(width: 7),
+                      Text(
+                        _adjusting
+                            ? '正在重新编排'
+                            : _plan.source == 'local_fallback'
+                            ? '离线安排'
+                            : '今日推荐',
+                        style: const TextStyle(
+                          color: AppColors.accent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Text(
                     _plan.title,
-                    style: Theme.of(context).textTheme.displaySmall,
+                    style: const TextStyle(
+                      color: AppColors.text,
+                      fontSize: 30,
+                      height: 1.15,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.9,
+                    ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
                   Text(
                     _plan.goalSummary,
-                    style: const TextStyle(color: AppColors.muted, height: 1.5),
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 14,
+                      height: 1.5,
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _plan.coachMessage,
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
+                  if (_plan.coachMessage.trim().isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
+                      decoration: const BoxDecoration(
+                        border: Border(
+                          left: BorderSide(color: AppColors.accent, width: 2.5),
+                        ),
+                      ),
+                      child: Text(
+                        _plan.coachMessage,
+                        style: const TextStyle(
+                          color: AppColors.text,
+                          fontSize: 13,
+                          height: 1.5,
+                        ),
+                      ),
+                    ),
+                  ],
                   if (_plan.source == 'local_fallback' &&
                       _plan.fallbackNotice != null) ...[
                     const SizedBox(height: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
-                        vertical: 10,
+                        vertical: 9,
                       ),
-                      decoration: BoxDecoration(
+                      decoration: const BoxDecoration(
                         color: AppColors.amberSoft,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: AppColors.amber.withValues(alpha: .35),
+                        border: Border(
+                          left: BorderSide(color: AppColors.amber, width: 2.5),
                         ),
                       ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.offline_bolt_outlined,
-                            color: AppColors.amber,
-                            size: 16,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              _plan.fallbackNotice!,
-                              style: const TextStyle(
-                                color: AppColors.amber,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        _plan.fallbackNotice!,
+                        style: const TextStyle(
+                          color: AppColors.amber,
+                          fontSize: 12,
+                        ),
                       ),
                     ),
                   ],
-                  const SizedBox(height: 18),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.panel,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _Metric('${_plan.estimatedMinutes}', '预计分钟'),
-                        _Metric('$sets', '力量组'),
-                        _Metric('$cardioMinutes', '有氧分钟'),
-                      ],
-                    ),
-                  ),
                   const SizedBox(height: 22),
-                  ..._plan.exercises.indexed.map(
-                    (entry) => _ExerciseRow(
-                      index: entry.$1,
-                      exercise: entry.$2,
-                      onReplace: (replacement) =>
-                          _replaceExercise(entry.$1, replacement),
-                      onChange: (updated) =>
-                          _replaceExercise(entry.$1, updated, announce: false),
-                      onRemove: () => _removeExercise(entry.$1),
-                    ),
+                  HairlineMetricStrip(
+                    items: [
+                      (value: '${_plan.estimatedMinutes}', label: '预计分钟'),
+                      (value: '$sets', label: '力量组'),
+                      (value: '$cardioMinutes', label: '有氧分钟'),
+                    ],
                   ),
+                  const SizedBox(height: 20),
+                  const EditorialSectionHeader(title: '动作序列', showSlash: false),
+                  const SizedBox(height: 6),
+                  const Divider(height: 1, color: AppColors.line),
+                  for (var i = 0; i < _plan.exercises.length; i++) ...[
+                    _ExerciseRow(
+                      index: i,
+                      exercise: _plan.exercises[i],
+                      onReplace: (replacement) =>
+                          _replaceExercise(i, replacement),
+                      onChange: (updated) =>
+                          _replaceExercise(i, updated, announce: false),
+                      onRemove: () => _removeExercise(i),
+                    ),
+                    const Divider(height: 1, color: AppColors.line),
+                  ],
                 ],
               ),
             ),
             Container(
-              padding: const EdgeInsets.fromLTRB(22, 12, 22, 18),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
               decoration: const BoxDecoration(
                 color: AppColors.panel,
                 border: Border(top: BorderSide(color: AppColors.line)),
@@ -373,20 +384,18 @@ class _PlanScreenState extends State<PlanScreen> {
               child: Row(
                 children: [
                   Expanded(
+                    flex: 2,
                     child: OutlinedButton(
                       onPressed: _adjusting ? null : _showAdjustments,
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(54),
-                        side: const BorderSide(color: AppColors.lineStrong),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
+                        minimumSize: const Size.fromHeight(52),
                       ),
                       child: Text(_adjusting ? '调整中…' : '调整计划'),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
+                    flex: 3,
                     child: FilledButton(
                       onPressed: _adjusting
                           ? null
@@ -453,27 +462,6 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 }
 
-class _Metric extends StatelessWidget {
-  const _Metric(this.value, this.label);
-  final String value;
-  final String label;
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Text(
-        value,
-        style: const TextStyle(
-          fontSize: 24,
-          fontWeight: FontWeight.w800,
-          color: AppColors.text,
-          fontFeatures: AppTextStyles.tabular,
-        ),
-      ),
-      Text(label, style: const TextStyle(color: AppColors.muted, fontSize: 11)),
-    ],
-  );
-}
-
 class _ExerciseRow extends StatelessWidget {
   const _ExerciseRow({
     required this.index,
@@ -487,30 +475,38 @@ class _ExerciseRow extends StatelessWidget {
   final ValueChanged<WorkoutExercise> onReplace;
   final ValueChanged<WorkoutExercise> onChange;
   final VoidCallback onRemove;
+
   @override
-  Widget build(BuildContext context) => Container(
-    margin: const EdgeInsets.only(bottom: 10),
-    padding: const EdgeInsets.all(12),
-    decoration: BoxDecoration(
-      color: AppColors.panel,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(color: AppColors.line),
-    ),
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 14),
     child: Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
+        SizedBox(
+          width: 24,
+          child: Text(
+            '${index + 1}'.padLeft(2, '0'),
+            style: const TextStyle(
+              color: AppColors.muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              fontFeatures: AppTextStyles.tabular,
+            ),
+          ),
+        ),
         Container(
-          width: 66,
-          height: 66,
+          width: 64,
+          height: 64,
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(color: AppColors.line),
           ),
           clipBehavior: Clip.antiAlias,
           child: Image.asset(
             exerciseImageAsset(exercise.slug),
-            width: 66,
-            height: 66,
+            width: 64,
+            height: 64,
             fit: BoxFit.cover,
           ),
         ),
@@ -519,46 +515,22 @@ class _ExerciseRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 20,
-                    height: 20,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: AppColors.panelSoft,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      '${index + 1}',
-                      style: const TextStyle(
-                        color: AppColors.text,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: AppTextStyles.tabular,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      exercise.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 15,
-                        color: AppColors.text,
-                      ),
-                    ),
-                  ),
-                ],
+              Text(
+                exercise.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 16,
+                  color: AppColors.text,
+                  letterSpacing: -0.2,
+                ),
               ),
               const SizedBox(height: 4),
               Text(
                 exercise.isCardio
                     ? '${exercise.cardioMinutes} 分钟 · 可以说完整句子的强度'
-                    : '${exercise.sets} 组 × ${exercise.repsMin}–${exercise.repsMax} 次 · 休息 ${exercise.restSeconds} 秒',
+                    : '${exercise.sets} 组 × ${exercise.repsMin}–${exercise.repsMax} 次 · 休 ${exercise.restSeconds} 秒',
                 style: const TextStyle(
                   color: AppColors.muted,
                   fontSize: 12,
@@ -568,14 +540,14 @@ class _ExerciseRow extends StatelessWidget {
               const SizedBox(height: 3),
               Text(
                 exercise.isCardio
-                    ? '有氧阶段 · 保持稳定呼吸'
+                    ? '有氧阶段 · 稳定呼吸'
                     : exercise.loadKg > 0
                     ? '${_loadPrefix(exercise.loadBasis)} ${_formatWeight(exercise.loadKg)} kg'
                     : '从轻重量开始探索',
                 style: const TextStyle(
                   color: AppColors.accent,
                   fontSize: 12,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                   fontFeatures: AppTextStyles.tabular,
                 ),
               ),
@@ -606,7 +578,7 @@ class _ExerciseRow extends StatelessWidget {
                 Row(
                   children: [
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(8),
                       child: Image.asset(
                         exerciseImageAsset(exercise.slug),
                         width: 52,
@@ -623,14 +595,14 @@ class _ExerciseRow extends StatelessWidget {
                           style: const TextStyle(
                             color: AppColors.accent,
                             fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                         Text(
                           exercise.name,
                           style: const TextStyle(
                             fontSize: 20,
-                            fontWeight: FontWeight.w900,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
                       ],
@@ -641,7 +613,7 @@ class _ExerciseRow extends StatelessWidget {
                 ListTile(
                   leading: const Icon(
                     Icons.swap_horiz_rounded,
-                    color: AppColors.sky,
+                    color: AppColors.sage,
                   ),
                   title: const Text('替换动作'),
                   subtitle: const Text('按肌群、器械筛选并查看演示'),
@@ -649,7 +621,7 @@ class _ExerciseRow extends StatelessWidget {
                   onTap: () => _openLibrary(context, sheetContext),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.tune, color: AppColors.lime),
+                  leading: const Icon(Icons.tune, color: AppColors.accent),
                   title: const Text('调整重量或组数'),
                   subtitle: const Text('只修改这个动作'),
                   trailing: const Icon(Icons.chevron_right),
@@ -708,8 +680,8 @@ class _ExerciseRow extends StatelessWidget {
                 Text(
                   '调整${exercise.name}',
                   style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w900,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
                 const SizedBox(height: 18),
@@ -729,7 +701,7 @@ class _ExerciseRow extends StatelessWidget {
                       setSheetState(() => load = (load - step).clamp(0, 500)),
                   onPlus: () => setSheetState(() => load += step),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
                   children: [1.0, 2.5, 5.0].map((candidate) {
@@ -811,7 +783,8 @@ class _AdjustmentRow extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     decoration: BoxDecoration(
       color: AppColors.panelSoft,
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: AppColors.line),
     ),
     child: Row(
       children: [
@@ -822,7 +795,10 @@ class _AdjustmentRow extends StatelessWidget {
           child: Text(
             value,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontWeight: FontWeight.w900),
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontFeatures: AppTextStyles.tabular,
+            ),
           ),
         ),
         IconButton(onPressed: onPlus, icon: const Icon(Icons.add)),

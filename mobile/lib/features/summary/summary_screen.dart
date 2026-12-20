@@ -9,6 +9,8 @@ import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/brand_mark.dart';
+import '../../widgets/editorial_widgets.dart';
 
 class SummaryScreen extends StatefulWidget {
   const SummaryScreen({
@@ -215,92 +217,100 @@ class _SummaryScreenState extends State<SummaryScreen> {
   Widget build(BuildContext context) {
     final hasCompletedWork = widget.completedSets > 0;
     final muscleSets = _muscleSets(widget.completedSetsByExercise);
+
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(22, 30, 22, 18),
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
                 children: [
                   if (widget.reviewOnly) ...[
                     Align(
                       alignment: Alignment.centerLeft,
                       child: TextButton.icon(
                         onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.arrow_back_rounded),
+                        style: TextButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(0, 36),
+                        ),
+                        icon: const Icon(Icons.arrow_back_rounded, size: 18),
                         label: const Text('训练记录'),
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 12),
                   ],
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Container(
-                      width: 48,
-                      height: 48,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: AppColors.sageSoft,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppColors.sageBorder),
-                      ),
-                      child: const Icon(
-                        Icons.check_rounded,
-                        color: AppColors.sage,
-                        size: 26,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    widget.endedEarly ? '已为你保存' : '今天完成了',
-                    style: const TextStyle(
-                      color: AppColors.sage,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.3,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    hasCompletedWork ? _headline : '今天先到这里，没有虚构完成数据。',
-                    style: Theme.of(context).textTheme.displaySmall,
-                  ),
-                  const SizedBox(height: 24),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 16,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.panel,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _Stat(
-                          widget.durationSeconds < 60
-                              ? '<1'
-                              : '${widget.durationSeconds ~/ 60}',
-                          '分钟',
+                  // Receipt Masthead
+                  Row(
+                    children: [
+                      const BrandMark(size: 26, showTile: false),
+                      const SizedBox(width: 8),
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: AppColors.sage,
+                          shape: BoxShape.circle,
                         ),
-                        _Stat('${widget.completedSets}', '有效组'),
-                        _Stat('${widget.completedSetsByExercise.length}', '动作'),
-                        _Stat('${muscleSets.length}', '肌群'),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        widget.endedEarly ? '已为你保存' : '今天完成了',
+                        style: const TextStyle(
+                          color: AppColors.sage,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                      const Spacer(),
+                      const Text(
+                        'SESSION LOG',
+                        style: TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.4,
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 16),
+                  Text(
+                    hasCompletedWork ? _headline : '今天先到这里，没有虚构完成数据。',
+                    style: const TextStyle(
+                      color: AppColors.text,
+                      fontSize: 26,
+                      height: 1.24,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.7,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  HairlineMetricStrip(
+                    items: [
+                      (
+                        value: widget.durationSeconds < 60
+                            ? '<1'
+                            : '${widget.durationSeconds ~/ 60}',
+                        label: '分钟',
+                      ),
+                      (value: '${widget.completedSets}', label: '有效组'),
+                      (
+                        value: '${widget.completedSetsByExercise.length}',
+                        label: '动作',
+                      ),
+                      (value: '${muscleSets.length}', label: '肌群'),
+                    ],
+                  ),
+                  const SizedBox(height: 22),
                   Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      color: AppColors.panelSoft,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.line),
+                    padding: const EdgeInsets.only(left: 14, top: 2, bottom: 2),
+                    decoration: const BoxDecoration(
+                      border: Border(
+                        left: BorderSide(color: AppColors.accent, width: 3),
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -309,12 +319,12 @@ class _SummaryScreenState extends State<SummaryScreen> {
                           '本次记录',
                           style: TextStyle(
                             color: AppColors.muted,
-                            fontSize: 12,
+                            fontSize: 11,
                             fontWeight: FontWeight.w700,
-                            letterSpacing: 0.5,
+                            letterSpacing: 0.6,
                           ),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
                         Text(
                           hasCompletedWork
                               ? _factualMessage
@@ -329,70 +339,44 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     ),
                   ),
                   if (_memoryCandidates.isNotEmpty) ...[
-                    const SizedBox(height: 16),
-                    ..._memoryCandidates.map(
-                      (candidate) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: AppColors.panel,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppColors.line),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.lightbulb_outline_rounded,
-                                color: AppColors.lime,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  candidate.content,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                              TextButton(
-                                onPressed: () => setState(() {
-                                  _memoryCandidates = _memoryCandidates
-                                      .where((m) => m.id != candidate.id)
-                                      .toList();
-                                }),
-                                child: const Text(
-                                  '忽略',
-                                  style: TextStyle(color: AppColors.muted),
-                                ),
-                              ),
-                              TextButton(
-                                onPressed: () async {
-                                  await _store.saveMemory(
-                                    candidate.copyWith(status: 'confirmed'),
-                                  );
-                                  if (!mounted) return;
-                                  setState(() {
-                                    _memoryCandidates = _memoryCandidates
-                                        .where((m) => m.id != candidate.id)
-                                        .toList();
-                                  });
-                                },
-                                child: const Text('记住'),
-                              ),
-                            ],
-                          ),
+                    const SizedBox(height: 22),
+                    Container(
+                      decoration: const BoxDecoration(
+                        border: Border.symmetric(
+                          horizontal: BorderSide(color: AppColors.line),
                         ),
+                      ),
+                      child: Column(
+                        children: [
+                          for (var i = 0; i < _memoryCandidates.length; i++) ...[
+                            if (i > 0)
+                              const Divider(height: 1, color: AppColors.line),
+                            _MemoryCandidateRow(
+                              candidate: _memoryCandidates[i],
+                              onIgnore: () => setState(() {
+                                _memoryCandidates = _memoryCandidates
+                                    .where((m) => m.id != _memoryCandidates[i].id)
+                                    .toList();
+                              }),
+                              onConfirm: () async {
+                                final cand = _memoryCandidates[i];
+                                await _store.saveMemory(
+                                  cand.copyWith(status: 'confirmed'),
+                                );
+                                if (!mounted) return;
+                                setState(() {
+                                  _memoryCandidates = _memoryCandidates
+                                      .where((m) => m.id != cand.id)
+                                      .toList();
+                                });
+                              },
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],
-                  const SizedBox(height: 18),
-                  Text(
-                    hasCompletedWork
-                        ? '训练记录已优先保存在本机；教练总结会在后台更新，不会阻塞返回首页。'
-                        : '总结只统计真实完成的动作和组数。',
-                    style: const TextStyle(color: AppColors.muted, height: 1.6),
-                  ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 28),
                   if (muscleSets.isNotEmpty)
                     _BodyCoverage(muscleSets: muscleSets)
                   else if (hasCompletedWork)
@@ -401,14 +385,18 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       style: TextStyle(color: AppColors.muted),
                     ),
                   if (widget.setLogs.isNotEmpty) ...[
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 26),
                     _SetLogSection(logs: widget.setLogs),
                   ],
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 8, 22, 18),
+            Container(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              decoration: const BoxDecoration(
+                color: AppColors.panel,
+                border: Border(top: BorderSide(color: AppColors.line)),
+              ),
               child: FilledButton(
                 onPressed: widget.reviewOnly
                     ? () => Navigator.pop(context)
@@ -423,6 +411,51 @@ class _SummaryScreenState extends State<SummaryScreen> {
       ),
     );
   }
+}
+
+class _MemoryCandidateRow extends StatelessWidget {
+  const _MemoryCandidateRow({
+    required this.candidate,
+    required this.onIgnore,
+    required this.onConfirm,
+  });
+
+  final CoachMemory candidate;
+  final VoidCallback onIgnore;
+  final VoidCallback onConfirm;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 10),
+    child: Row(
+      children: [
+        const CadenceSlashBar(width: 4, height: 12),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            candidate.content,
+            style: const TextStyle(fontSize: 13, color: AppColors.text),
+          ),
+        ),
+        TextButton(
+          onPressed: onIgnore,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(44, 34),
+            foregroundColor: AppColors.muted,
+          ),
+          child: const Text('忽略', style: TextStyle(fontSize: 12)),
+        ),
+        TextButton(
+          onPressed: onConfirm,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(44, 34),
+            foregroundColor: AppColors.accent,
+          ),
+          child: const Text('记住', style: TextStyle(fontSize: 12)),
+        ),
+      ],
+    ),
+  );
 }
 
 Map<String, int> _muscleSets(Map<String, int> exerciseSets) {
@@ -454,67 +487,64 @@ class _SetLogSection extends StatelessWidget {
           : exerciseNameForSlug(log.exerciseSlug);
       grouped.putIfAbsent(key, () => []).add(log);
     }
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.panel,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.line),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            '组数明细',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
-          ),
-          const SizedBox(height: 10),
-          ...grouped.entries.map(
-            (entry) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    entry.key,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: entry.value.map((log) {
-                      final load = log.loadKg % 1 == 0
-                          ? log.loadKg.toStringAsFixed(0)
-                          : log.loadKg.toStringAsFixed(1);
-                      final effort = log.effort != null
-                          ? ' · ${log.effort!.label}'
-                          : '';
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.panelSoft,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          '$load kg × ${log.reps}$effort',
-                          style: const TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 11,
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ],
-              ),
+    final entries = grouped.entries.toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const EditorialSectionHeader(title: '组数明细'),
+        const SizedBox(height: 10),
+        Container(
+          decoration: const BoxDecoration(
+            border: Border.symmetric(
+              horizontal: BorderSide(color: AppColors.line),
             ),
           ),
-        ],
-      ),
+          child: Column(
+            children: [
+              for (var i = 0; i < entries.length; i++) ...[
+                if (i > 0) const Divider(height: 1, color: AppColors.line),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        entries[i].key,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14,
+                          color: AppColors.text,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: entries[i].value.map((log) {
+                          final load = log.loadKg % 1 == 0
+                              ? log.loadKg.toStringAsFixed(0)
+                              : log.loadKg.toStringAsFixed(1);
+                          final effort = log.effort != null
+                              ? ' · ${log.effort!.label}'
+                              : '';
+                          return Text(
+                            '$load kg × ${log.reps}$effort',
+                            style: const TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 12,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -525,35 +555,20 @@ class _BodyCoverage extends StatelessWidget {
   final Map<String, int> muscleSets;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      color: AppColors.panel,
-      border: Border.all(color: AppColors.line),
-      borderRadius: BorderRadius.circular(16),
-    ),
-    child: Column(
-      children: [
-        const Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              '肌群覆盖',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w800,
-                color: AppColors.text,
-              ),
-            ),
-            Text(
-              '颜色越深，刺激越多',
-              style: TextStyle(color: AppColors.muted, fontSize: 11),
-            ),
-          ],
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const EditorialSectionHeader(title: '肌群覆盖', meta: '颜色越深刺激越多'),
+      const SizedBox(height: 12),
+      Container(
+        padding: const EdgeInsets.symmetric(vertical: 18),
+        decoration: const BoxDecoration(
+          border: Border.symmetric(
+            horizontal: BorderSide(color: AppColors.line),
+          ),
         ),
-        const SizedBox(height: 16),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Expanded(
               child: _BodyFigure(front: true, muscles: muscleSets.keys.toSet()),
@@ -564,9 +579,10 @@ class _BodyCoverage extends StatelessWidget {
                 muscles: muscleSets.keys.toSet(),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 12),
             Expanded(
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: muscleSets.entries.map((entry) {
                   final percentage = (entry.value * 28).clamp(1, 100);
                   return _CoverageRow(
@@ -579,8 +595,8 @@ class _BodyCoverage extends StatelessWidget {
             ),
           ],
         ),
-      ],
-    ),
+      ),
+    ],
   );
 }
 
@@ -593,7 +609,7 @@ class _BodyFigure extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: [
       SizedBox(
-        height: 145,
+        height: 148,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -602,7 +618,7 @@ class _BodyFigure extends StatelessWidget {
                   ? 'assets/muscles/body_front.svg'
                   : 'assets/muscles/body_back.svg',
               colorFilter: const ColorFilter.mode(
-                Color(0xFFC8C8C0),
+                Color(0xFFD6D4CC),
                 BlendMode.srcIn,
               ),
             ),
@@ -635,6 +651,7 @@ class _BodyFigure extends StatelessWidget {
           ],
         ),
       ),
+      const SizedBox(height: 6),
       Text(
         front ? '正面' : '背面',
         style: const TextStyle(color: AppColors.muted, fontSize: 10),
@@ -644,68 +661,49 @@ class _BodyFigure extends StatelessWidget {
 }
 
 class _CoverageRow extends StatelessWidget {
-  const _CoverageRow(this.label, this.value, this.opacity);
+  const _CoverageRow(this.label, this.value, this.ratio);
   final String label;
   final String value;
-  final double opacity;
+  final double ratio;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: Row(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Opacity(
-          opacity: opacity,
-          child: Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: AppColors.accent,
-              borderRadius: BorderRadius.circular(3),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(
+                color: AppColors.text,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
+            Text(
+              value,
+              style: const TextStyle(
+                color: AppColors.muted,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                fontFeatures: AppTextStyles.tabular,
+              ),
+            ),
+          ],
         ),
-        const SizedBox(width: 7),
-        Expanded(
-          child: Text(
-            label,
-            style: const TextStyle(color: AppColors.muted, fontSize: 11),
+        const SizedBox(height: 4),
+        CadenceProgressBar(
+          value: ratio,
+          activeColor: AppColors.accent.withValues(
+            alpha: (0.4 + ratio * 0.6).clamp(0.4, 1.0),
           ),
-        ),
-        Text(
-          value,
-          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+          trackColor: AppColors.line,
+          height: 3,
         ),
       ],
     ),
   );
-}
-
-class _Stat extends StatelessWidget {
-  const _Stat(this.value, this.label);
-  final String value;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 26,
-            fontWeight: FontWeight.w800,
-            color: AppColors.text,
-            fontFeatures: AppTextStyles.tabular,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          label,
-          style: const TextStyle(color: AppColors.muted, fontSize: 12),
-        ),
-      ],
-    );
-  }
 }

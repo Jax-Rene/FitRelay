@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
 import '../../widgets/brand_mark.dart';
+import '../../widgets/editorial_widgets.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, required this.onLogin});
@@ -48,25 +49,25 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final minHeight =
+        MediaQuery.of(context).size.height -
+        MediaQuery.of(context).padding.vertical -
+        48;
+
     return Scaffold(
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
           child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight:
-                  MediaQuery.of(context).size.height -
-                  MediaQuery.of(context).padding.vertical -
-                  52,
-            ),
+            constraints: BoxConstraints(minHeight: minHeight > 0 ? minHeight : 0),
             child: IntrinsicHeight(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Row(
                     children: [
-                      BrandMark(size: 42),
-                      SizedBox(width: 12),
+                      BrandMark(size: 36, showTile: false),
+                      SizedBox(width: 10),
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -77,6 +78,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               fontWeight: FontWeight.w800,
                               color: AppColors.text,
                               letterSpacing: -0.2,
+                              height: 1.15,
                             ),
                           ),
                           Text(
@@ -85,14 +87,29 @@ class _LoginScreenState extends State<LoginScreen> {
                               fontSize: 10,
                               fontWeight: FontWeight.w600,
                               color: AppColors.muted,
-                              letterSpacing: 1.4,
+                              letterSpacing: 1.8,
+                              height: 1.3,
                             ),
                           ),
                         ],
                       ),
+                      Spacer(),
+                      Text(
+                        '训练日志',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.muted,
+                          letterSpacing: 1.0,
+                        ),
+                      ),
                     ],
                   ),
-                  const Spacer(),
+                  const SizedBox(height: 16),
+                  const Divider(height: 1, thickness: 1, color: AppColors.line),
+                  const Spacer(flex: 2),
+                  const CadenceSlashBar(width: 24, height: 5),
+                  const SizedBox(height: 18),
                   const Text(
                     '每次来，\n都知道怎么练。',
                     style: TextStyle(
@@ -100,108 +117,95 @@ class _LoginScreenState extends State<LoginScreen> {
                       height: 1.14,
                       fontWeight: FontWeight.w800,
                       color: AppColors.text,
-                      letterSpacing: -1.1,
+                      letterSpacing: -1.2,
                     ),
                   ),
                   const SizedBox(height: 14),
                   const Text(
-                    '输入你的个人 API Key 进入训练记录。所有记录默认保存在本机。',
+                    '输入个人访问密钥进入。所有训练记录仅保存在本机。',
                     style: TextStyle(
                       color: AppColors.muted,
                       fontSize: 15,
                       height: 1.55,
                     ),
                   ),
-                  const SizedBox(height: 32),
-                  Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: AppColors.panel,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: AppColors.line),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const Text(
-                          'API KEY',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.muted,
-                            letterSpacing: 1.1,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          key: const Key('api_key_input'),
-                          controller: _controller,
-                          obscureText: _obscure,
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          textInputAction: TextInputAction.done,
-                          onSubmitted: (_) => _submit(),
-                          onChanged: (_) {
-                            if (_error != null) setState(() => _error = null);
-                          },
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.text,
-                            fontFeatures: AppTextStyles.tabular,
-                            letterSpacing: 0.6,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: '输入你的访问密钥',
-                            filled: true,
-                            fillColor: AppColors.panelSoft,
-                            errorText: _error,
-                            suffixIcon: IconButton(
-                              tooltip: _obscure ? '显示密钥' : '隐藏密钥',
-                              onPressed: () =>
-                                  setState(() => _obscure = !_obscure),
-                              icon: Icon(
-                                _obscure
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
-                                size: 20,
-                                color: AppColors.muted,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        FilledButton(
-                          key: const Key('login_submit'),
-                          onPressed: _loading ? null : _submit,
-                          child: _loading
-                              ? const SizedBox.square(
-                                  dimension: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Text('进入'),
-                        ),
-                      ],
+                  const Spacer(flex: 1),
+                  const Divider(height: 1, thickness: 1, color: AppColors.line),
+                  const SizedBox(height: 22),
+                  const Text(
+                    'ACCESS KEY',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.muted,
+                      letterSpacing: 1.6,
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  const Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.lock_outline_rounded,
-                        size: 13,
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const Key('api_key_input'),
+                    controller: _controller,
+                    obscureText: _obscure,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _submit(),
+                    onChanged: (_) {
+                      if (_error != null) setState(() => _error = null);
+                    },
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.text,
+                      fontFeatures: AppTextStyles.tabular,
+                      letterSpacing: 0.8,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: '输入你的访问密钥',
+                      filled: true,
+                      fillColor: AppColors.panel,
+                      errorText: _error,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 15,
+                      ),
+                      suffixIcon: IconButton(
+                        tooltip: _obscure ? '显示密钥' : '隐藏密钥',
+                        onPressed: () => setState(() => _obscure = !_obscure),
+                        icon: Icon(
+                          _obscure
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 19,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton(
+                    key: const Key('login_submit'),
+                    onPressed: _loading ? null : _submit,
+                    child: _loading
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text('进入'),
+                  ),
+                  const SizedBox(height: 18),
+                  const Center(
+                    child: Text(
+                      '本机存储 · 可随时在个人中心更换密钥',
+                      style: TextStyle(
                         color: AppColors.muted,
+                        fontSize: 12,
+                        letterSpacing: 0.2,
                       ),
-                      SizedBox(width: 6),
-                      Text(
-                        '数据保存在本机 · 可在账户页更换密钥',
-                        style: TextStyle(color: AppColors.muted, fontSize: 12),
-                      ),
-                    ],
+                    ),
                   ),
                 ],
               ),

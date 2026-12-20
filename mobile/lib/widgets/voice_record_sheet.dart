@@ -165,12 +165,12 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
             ),
             const SizedBox(height: 28),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
               decoration: BoxDecoration(
                 color: _phase == _VoicePhase.recording
                     ? AppColors.accentSoft
                     : AppColors.panelSoft,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(10),
                 border: Border.all(
                   color: _phase == _VoicePhase.recording
                       ? AppColors.accentBorder
