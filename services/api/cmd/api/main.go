@@ -50,7 +50,8 @@ type planRequest struct {
 		TypicalEffort string  `json:"typical_effort"`
 		Confidence    float64 `json:"confidence"`
 	} `json:"exercise_capabilities"`
-	AvailableExerciseSlugs []string `json:"available_exercise_slugs"`
+	HealthContext          map[string]any `json:"health_context,omitempty"`
+	AvailableExerciseSlugs []string       `json:"available_exercise_slugs"`
 }
 
 type adjustRequest struct {
@@ -153,6 +154,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/coach/adjustments", s.withAuth(s.adjust))
 	mux.HandleFunc("POST /v1/coach/summaries", s.withAuth(s.summary))
 	mux.HandleFunc("POST /v1/coach/transcribe", s.withAuth(s.transcribe))
+	mux.HandleFunc("GET /v1/coach/transcribe/live", s.liveTranscribe)
 	return cors(mux)
 }
 
@@ -620,24 +622,35 @@ func deterministicPlan(minutes int) map[string]any {
 	return map[string]any{"plan_id": "plan_" + randomToken(10), "title": "恢复型全身力量 + 有氧", "session_type": "recovery_full_body", "goal_summary": "重新覆盖主要肌群，找回动作节奏，不做补偿性加量。", "coach_message": "今天把强度留在还有约 3 次余力，动作稳定优先。", "estimated_minutes": estimatedMinutes, "intensity_guidance": "每组保留约 3 次余力；动作稳定优先。", "exercises": all[:count]}
 }
 
+func (s *server) authenticateRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if strings.TrimSpace(token) == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if token == "" {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "缺少访问凭证。", "", false)
+		return "", false
+	}
+	var id string
+	if err := s.db.QueryRow(`SELECT id FROM installations WHERE token_hash=? AND status='active'`, tokenHash(token)).Scan(&id); err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "访问凭证无效。", "", false)
+		return "", false
+	}
+	now := time.Now().UnixMilli()
+	if !s.allowRateLimit(id, now) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "请求过于频繁，请稍后再试。", "", true)
+		return "", false
+	}
+	_, _ = s.db.Exec(`UPDATE installations SET last_seen_at_ms=? WHERE id=?`, now, id)
+	return id, true
+}
+
 func (s *server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if token == "" {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "缺少访问凭证。", "", false)
+		id, ok := s.authenticateRequest(w, r)
+		if !ok {
 			return
 		}
-		var id string
-		if err := s.db.QueryRow(`SELECT id FROM installations WHERE token_hash=? AND status='active'`, tokenHash(token)).Scan(&id); err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "访问凭证无效。", "", false)
-			return
-		}
-		now := time.Now().UnixMilli()
-		if !s.allowRateLimit(id, now) {
-			writeError(w, http.StatusTooManyRequests, "rate_limited", "请求过于频繁，请稍后再试。", "", true)
-			return
-		}
-		_, _ = s.db.Exec(`UPDATE installations SET last_seen_at_ms=? WHERE id=?`, now, id)
 		next(w, r.WithContext(context.WithValue(r.Context(), installationIDKey{}, id)))
 	}
 }

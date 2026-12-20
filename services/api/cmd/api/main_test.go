@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	_ "modernc.org/sqlite"
 )
 
@@ -769,6 +772,121 @@ func TestTranscribeEndpointGeminiSuccessAndFallback(t *testing.T) {
 			t.Fatalf("unexpected fallback paths=%v", paths)
 		}
 	})
+}
+
+func TestLiveTranscribeWebSocketBridge(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	seenSetupModel := ""
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var setup map[string]any
+		if err := conn.ReadJSON(&setup); err != nil {
+			t.Errorf("read setup: %v", err)
+			return
+		}
+		if s, ok := setup["setup"].(map[string]any); ok {
+			seenSetupModel, _ = s["model"].(string)
+		}
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+
+		var audioMsg map[string]any
+		if err := conn.ReadJSON(&audioMsg); err != nil {
+			t.Errorf("read audio: %v", err)
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"serverContent": map[string]any{
+				"interimInputTranscription": map[string]any{"text": "今天想练"},
+			},
+		})
+		var endMsg map[string]any
+		if err := conn.ReadJSON(&endMsg); err != nil {
+			t.Errorf("read end: %v", err)
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"serverContent": map[string]any{
+				"inputTranscription": map[string]any{"text": "今天想练上肢40分钟。"},
+				"turnComplete":       true,
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	wsUpstreamURL := "ws" + strings.TrimPrefix(upstream.URL, "http")
+	t.Setenv("GEMINI_API_KEY", "test-gemini-live-key")
+	t.Setenv("GEMINI_WS_URL", wsUpstreamURL)
+
+	_, handler := testServer(t)
+	apiServer := httptest.NewServer(handler)
+	defer apiServer.Close()
+
+	token := installForTest(t, handler)
+	clientURL := "ws" + strings.TrimPrefix(apiServer.URL, "http") + "/v1/coach/transcribe/live?token=" + token
+	conn, _, err := websocket.DefaultDialer.Dial(clientURL, nil)
+	if err != nil {
+		t.Fatalf("dial live ws: %v", err)
+	}
+	defer conn.Close()
+
+	var ready map[string]any
+	if err := conn.ReadJSON(&ready); err != nil || ready["type"] != "ready" {
+		t.Fatalf("expected ready, got %v err=%v", ready, err)
+	}
+	if err := conn.WriteJSON(map[string]any{"type": "audio", "data": base64.StdEncoding.EncodeToString([]byte("pcm"))}); err != nil {
+		t.Fatal(err)
+	}
+	var interim map[string]any
+	if err := conn.ReadJSON(&interim); err != nil || interim["type"] != "interim" || interim["text"] != "今天想练" {
+		t.Fatalf("expected interim, got %v err=%v", interim, err)
+	}
+	if err := conn.WriteJSON(map[string]any{"type": "end"}); err != nil {
+		t.Fatal(err)
+	}
+	var finalMsg, doneMsg map[string]any
+	if err := conn.ReadJSON(&finalMsg); err != nil || finalMsg["type"] != "final" || finalMsg["text"] != "今天想练上肢40分钟。" {
+		t.Fatalf("expected final, got %v err=%v", finalMsg, err)
+	}
+	if err := conn.ReadJSON(&doneMsg); err != nil || doneMsg["type"] != "done" {
+		t.Fatalf("expected done, got %v err=%v", doneMsg, err)
+	}
+	if seenSetupModel != "models/gemini-transcribe-live-1" {
+		t.Fatalf("expected models/gemini-transcribe-live-1, got %q", seenSetupModel)
+	}
+}
+
+type captureAIClient struct {
+	lastInput any
+}
+
+func (c *captureAIClient) providerName() string { return "capture" }
+func (c *captureAIClient) modelName() string    { return "capture-1" }
+func (c *captureAIClient) completeJSON(_ context.Context, _ string, input any, _ any) error {
+	c.lastInput = input
+	return errors.New("force fallback after capture")
+}
+
+func TestPlanAcceptsHealthContext(t *testing.T) {
+	s, handler := testServer(t)
+	cap := &captureAIClient{}
+	s.ai = cap
+	token := installForTest(t, handler)
+	body := `{"request_id":"req_hc_1","checkin":{"raw_text":"今天40分钟","available_minutes":40,"energy_level":3,"days_since_last_workout":2},"health_context":{"sleep_minutes":330,"steps_today":6400},"available_exercise_slugs":["leg_press"]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", bytes.NewBufferString(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
+	}
+	pr, ok := cap.lastInput.(planRequest)
+	if !ok || pr.HealthContext == nil || pr.HealthContext["sleep_minutes"] != float64(330) {
+		t.Fatalf("health_context not forwarded to AI client: %#v", cap.lastInput)
+	}
 }
 
 func TestAppVersionAndDownload(t *testing.T) {

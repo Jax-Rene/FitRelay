@@ -24,7 +24,8 @@ class BrandMark extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(size * 0.24),
-        border: Border.all(color: AppColors.line),
+        border: Border.all(color: const Color(0xFFECEEF2)),
+        boxShadow: AppShadows.soft,
       ),
       child: mark,
     );

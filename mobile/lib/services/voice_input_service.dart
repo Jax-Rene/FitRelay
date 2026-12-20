@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 class RecordedAudio {
@@ -5,6 +7,16 @@ class RecordedAudio {
 
   final String audioBase64;
   final String mimeType;
+}
+
+class VoiceAudioChunk {
+  const VoiceAudioChunk({required this.level, required this.pcmBase64});
+
+  /// Normalized mic amplitude in `[0.0, 1.0]`.
+  final double level;
+
+  /// Raw 16kHz mono 16-bit LE PCM chunk encoded as base64.
+  final String pcmBase64;
 }
 
 class VoiceInputException implements Exception {
@@ -18,6 +30,7 @@ class VoiceInputException implements Exception {
 }
 
 abstract interface class VoiceInputService {
+  Stream<VoiceAudioChunk> get audioStream;
   Future<void> startRecording();
   Future<RecordedAudio> stopRecording();
   Future<void> cancelRecording();
@@ -27,11 +40,27 @@ class MethodChannelVoiceInputService implements VoiceInputService {
   const MethodChannelVoiceInputService();
 
   static const _channel = MethodChannel('ai.suilian.suilian_ai/voice');
+  static const _events = EventChannel('ai.suilian.suilian_ai/voice_events');
+
+  @override
+  Stream<VoiceAudioChunk> get audioStream => _events
+      .receiveBroadcastStream()
+      .where((event) => event is Map)
+      .map((event) {
+        final map = Map<Object?, Object?>.from(event as Map);
+        final level = ((map['level'] as num?)?.toDouble() ?? 0.0).clamp(
+          0.0,
+          1.0,
+        );
+        final pcm = (map['pcm_base64'] as String?) ?? '';
+        return VoiceAudioChunk(level: level, pcmBase64: pcm);
+      })
+      .handleError((_) {});
 
   @override
   Future<void> startRecording() async {
     try {
-      await _channel.invokeMethod<bool>('startRecording');
+      await _channel.invokeMethod<bool>('startStreamingRecording');
     } on MissingPluginException {
       throw const VoiceInputException(
         '当前环境不支持录音，请改用文字输入。',
@@ -49,10 +78,10 @@ class MethodChannelVoiceInputService implements VoiceInputService {
   Future<RecordedAudio> stopRecording() async {
     try {
       final result = await _channel.invokeMapMethod<String, dynamic>(
-        'stopRecording',
+        'stopStreamingRecording',
       );
       final base64 = (result?['audio_base64'] as String?)?.trim() ?? '';
-      final mimeType = (result?['mime_type'] as String?)?.trim() ?? 'audio/m4a';
+      final mimeType = (result?['mime_type'] as String?)?.trim() ?? 'audio/wav';
       if (base64.isEmpty) {
         throw const VoiceInputException('没有录制到有效声音，请重试。');
       }
