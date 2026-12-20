@@ -462,8 +462,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     decoration: BoxDecoration(
                       color: context.colors.panel,
                       shape: BoxShape.circle,
-                      border: Border.all(color: context.colors.cardBorder),
-                      boxShadow: context.colors.softShadows,
+                      border: Border.all(color: context.colors.line),
                     ),
                     child: Material(
                       color: Colors.transparent,
@@ -479,8 +478,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         customBorder: const CircleBorder(),
                         child: SizedBox(
-                          width: 42,
-                          height: 42,
+                          width: 40,
+                          height: 40,
                           child: Icon(
                             Icons.person_outline_rounded,
                             size: 20,
@@ -493,24 +492,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
-            // Soft Weather Pill Strip
+            const SizedBox(height: 10),
+            // Inline Environment Metadata Row
             Align(
               alignment: Alignment.centerLeft,
               child: InkWell(
                 onTap: _refreshEnvironment,
-                borderRadius: BorderRadius.circular(999),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: context.colors.panel,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: context.colors.cardBorder),
-                    boxShadow: context.colors.softShadows,
-                  ),
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Wrap(
                     spacing: 6,
                     runSpacing: 2,
@@ -650,38 +640,47 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ],
-            const SizedBox(height: 16),
-            // 2-Column Soft Quick Actions
-            Row(
-              children: [
-                Expanded(
-                  child: _QuickActionCard(
-                    icon: Icons.menu_book_rounded,
-                    iconColor: context.colors.indigo,
-                    iconBg: context.colors.indigoSoft,
-                    title: '动作库',
-                    subtitle: '${exerciseCatalog.length} 个标准动作',
-                    onTap: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute(
-                        builder: (_) => const ExerciseLibraryScreen(),
+            const SizedBox(height: 20),
+            // Flat 2-Column Hairline Quick Actions
+            Container(
+              decoration: BoxDecoration(
+                border: Border.symmetric(
+                  horizontal: BorderSide(color: context.colors.line),
+                ),
+              ),
+              child: IntrinsicHeight(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _QuickActionCard(
+                        icon: Icons.menu_book_outlined,
+                        iconColor: context.colors.text,
+                        iconBg: Colors.transparent,
+                        title: '动作库',
+                        subtitle: '${exerciseCatalog.length} 个标准动作',
+                        onTap: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => const ExerciseLibraryScreen(),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                    Container(width: 1, color: context.colors.line),
+                    Expanded(
+                      child: _QuickActionCard(
+                        icon: hasTodayRecord
+                            ? Icons.refresh_rounded
+                            : Icons.bolt_rounded,
+                        iconColor: context.colors.accent,
+                        iconBg: Colors.transparent,
+                        title: hasTodayRecord ? '重新开练' : '快速开练',
+                        subtitle: hasTodayRecord ? '另生成一份安排' : '60 分钟 · 全身',
+                        onTap: () => _generate(minutesOverride: 60),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _QuickActionCard(
-                    icon: hasTodayRecord
-                        ? Icons.refresh_rounded
-                        : Icons.flash_on_rounded,
-                    iconColor: context.colors.accent,
-                    iconBg: context.colors.accentSoft,
-                    title: hasTodayRecord ? '重新开练' : '快速开练',
-                    subtitle: hasTodayRecord ? '另生成一份安排' : '60 分钟 · 全身',
-                    onTap: () => _generate(minutesOverride: 60),
-                  ),
-                ),
-              ],
+              ),
             ),
             const SizedBox(height: 26),
             EditorialSectionHeader(
@@ -730,25 +729,22 @@ class _HealthOverviewCard extends StatelessWidget {
     final sleepProgress = snapshot.sleep != null
         ? (snapshot.sleep!.totalMinutes / 480.0).clamp(0.0, 1.0)
         : 0.0;
-    return SoftCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 4, 0, 4),
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: context.colors.indigo, width: 2.5),
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: context.colors.indigoSoft,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(
-                  Icons.favorite_rounded,
-                  size: 16,
-                  color: context.colors.indigo,
-                ),
+              Icon(
+                Icons.favorite_outline_rounded,
+                size: 16,
+                color: context.colors.indigo,
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -763,7 +759,7 @@ class _HealthOverviewCard extends StatelessWidget {
               ),
               InkWell(
                 onTap: loading ? null : onRefresh,
-                borderRadius: BorderRadius.circular(999),
+                borderRadius: BorderRadius.circular(6),
                 child: Padding(
                   padding: const EdgeInsets.all(4),
                   child: loading
@@ -783,72 +779,80 @@ class _HealthOverviewCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _HealthMiniTile(
-                  icon: Icons.bedtime_rounded,
-                  iconColor: context.colors.indigo,
-                  label: '昨晚睡眠',
-                  value: snapshot.sleep != null
-                      ? snapshot.sleep!.formattedDuration
-                      : '暂无',
-                  barValue: snapshot.sleep != null ? sleepProgress : null,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _HealthMiniTile(
-                  icon: Icons.directions_run_rounded,
-                  iconColor: context.colors.accent,
-                  label: '近 7 天运动',
-                  value: '${snapshot.workoutsLast7DaysCount} 次 · ${snapshot.workoutsLast7DaysMinutes} 分',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: _HealthMiniTile(
-                  icon: Icons.directions_walk_rounded,
-                  iconColor: context.colors.sage,
-                  label: '今日步数',
-                  value: snapshot.stepsToday != null
-                      ? '${snapshot.stepsToday} 步'
-                      : '暂无',
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _HealthMiniTile(
-                  icon: Icons.monitor_heart_rounded,
-                  iconColor: context.colors.danger,
-                  label: '静息心率',
-                  value: snapshot.restingHeartRateBpm != null
-                      ? '${snapshot.restingHeartRateBpm} bpm'
-                      : '暂无',
-                ),
-              ),
-            ],
-          ),
           const SizedBox(height: 10),
           Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: context.colors.indigoSoft,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text(
-              snapshot.recoveryHint,
-              style: TextStyle(
-                fontSize: 12,
-                color: context.colors.text,
-                height: 1.4,
+              border: Border.symmetric(
+                horizontal: BorderSide(color: context.colors.line),
               ),
+            ),
+            child: Column(
+              children: [
+                IntrinsicHeight(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _HealthMiniTile(
+                          icon: Icons.bedtime_outlined,
+                          iconColor: context.colors.indigo,
+                          label: '昨晚睡眠',
+                          value: snapshot.sleep != null
+                              ? snapshot.sleep!.formattedDuration
+                              : '暂无',
+                          barValue: snapshot.sleep != null ? sleepProgress : null,
+                        ),
+                      ),
+                      Container(width: 1, color: context.colors.line),
+                      Expanded(
+                        child: _HealthMiniTile(
+                          icon: Icons.directions_run_rounded,
+                          iconColor: context.colors.accent,
+                          label: '近 7 天运动',
+                          value:
+                              '${snapshot.workoutsLast7DaysCount} 次 · ${snapshot.workoutsLast7DaysMinutes} 分',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: context.colors.line),
+                IntrinsicHeight(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _HealthMiniTile(
+                          icon: Icons.directions_walk_rounded,
+                          iconColor: context.colors.sage,
+                          label: '今日步数',
+                          value: snapshot.stepsToday != null
+                              ? '${snapshot.stepsToday} 步'
+                              : '暂无',
+                        ),
+                      ),
+                      Container(width: 1, color: context.colors.line),
+                      Expanded(
+                        child: _HealthMiniTile(
+                          icon: Icons.monitor_heart_outlined,
+                          iconColor: context.colors.danger,
+                          label: '静息心率',
+                          value: snapshot.restingHeartRateBpm != null
+                              ? '${snapshot.restingHeartRateBpm} bpm'
+                              : '暂无',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            snapshot.recoveryHint,
+            style: TextStyle(
+              fontSize: 12,
+              color: context.colors.muted,
+              height: 1.45,
             ),
           ),
         ],
@@ -873,12 +877,8 @@ class _HealthMiniTile extends StatelessWidget {
   final double? barValue;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-    decoration: BoxDecoration(
-      color: context.colors.panelSoft,
-      borderRadius: BorderRadius.circular(14),
-    ),
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -917,7 +917,7 @@ class _HealthMiniTile extends StatelessWidget {
             value: barValue!,
             activeColor: context.colors.indigo,
             trackColor: context.colors.indigoBorder.withValues(alpha: 0.5),
-            height: 4,
+            height: 3,
           ),
         ],
       ],
@@ -931,64 +931,65 @@ class _HealthConnectPromptCard extends StatelessWidget {
   final VoidCallback onConnect;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+  Widget build(BuildContext context) => InkWell(
     onTap: onConnect,
-    child: Row(
-      children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: context.colors.indigoSoft,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(
+    borderRadius: BorderRadius.circular(6),
+    child: Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 0, 10),
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: context.colors.indigo, width: 2.5),
+          bottom: BorderSide(color: context.colors.line),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
             Icons.favorite_outline_rounded,
-            size: 20,
+            size: 18,
             color: context.colors.indigo,
           ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '连接 Android 健康',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                  color: context.colors.text,
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '连接 Android 健康',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: context.colors.text,
+                  ),
                 ),
-              ),
-              SizedBox(height: 2),
-              Text(
-                '自动感知最近运动、睡眠与恢复状态',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: context.colors.muted),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            color: context.colors.indigo,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: const Text(
-            '授权',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
+                const SizedBox(height: 2),
+                Text(
+                  '自动感知最近运动、睡眠与恢复状态',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: context.colors.muted),
+                ),
+              ],
             ),
           ),
-        ),
-      ],
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: context.colors.indigo,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: const Text(
+              '授权',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -1011,8 +1012,11 @@ class _PlannerConsoleCard extends StatelessWidget {
   final VoidCallback onGenerate;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.only(top: 16, bottom: 4),
+    decoration: BoxDecoration(
+      border: Border(top: BorderSide(color: context.colors.line)),
+    ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1032,7 +1036,7 @@ class _PlannerConsoleCard extends StatelessWidget {
               onPressed: onKeyboard,
               style: TextButton.styleFrom(
                 foregroundColor: context.colors.muted,
-                padding: const EdgeInsets.symmetric(horizontal: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
                 minimumSize: const Size(0, 32),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
@@ -1041,24 +1045,28 @@ class _PlannerConsoleCard extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
-        // Apple-style Segmented Pill Duration Selector
+        // Crisp Hairline 3-Column Duration Selector
         Container(
-          padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
-            color: context.colors.panelSoft,
-            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: context.colors.line),
+            borderRadius: BorderRadius.circular(8),
           ),
-          child: Row(
-            children: [
-              for (final min in const [25, 40, 60])
-                Expanded(
-                  child: _DurationSegment(
-                    minutes: min,
-                    selected: selectedMinutes == min,
-                    onTap: () => onMinutesChanged(min),
+          clipBehavior: Clip.antiAlias,
+          child: IntrinsicHeight(
+            child: Row(
+              children: [
+                for (var i = 0; i < 3; i++) ...[
+                  if (i > 0) Container(width: 1, color: context.colors.line),
+                  Expanded(
+                    child: _DurationSegment(
+                      minutes: const [25, 40, 60][i],
+                      selected: selectedMinutes == const [25, 40, 60][i],
+                      onTap: () => onMinutesChanged(const [25, 40, 60][i]),
+                    ),
                   ),
-                ),
-            ],
+                ],
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 14),
@@ -1073,7 +1081,7 @@ class _PlannerConsoleCard extends StatelessWidget {
                   disabledBackgroundColor: context.colors.lineStrong,
                   minimumSize: const Size.fromHeight(52),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                 ),
                 child: loading
@@ -1094,17 +1102,24 @@ class _PlannerConsoleCard extends StatelessWidget {
               child: SizedBox(
                 width: 52,
                 height: 52,
-                child: Material(
-                  color: context.colors.accentSoft,
-                  borderRadius: BorderRadius.circular(14),
-                  child: InkWell(
-                    onTap: loading ? null : onVoice,
-                    borderRadius: BorderRadius.circular(14),
-                    child: Center(
-                      child: Icon(
-                        Icons.mic_rounded,
-                        size: 22,
-                        color: context.colors.accent,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: context.colors.panelSoft,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: context.colors.line),
+                  ),
+                  child: Material(
+                    color: Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                    child: InkWell(
+                      onTap: loading ? null : onVoice,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Center(
+                        child: Icon(
+                          Icons.mic_rounded,
+                          size: 22,
+                          color: context.colors.accent,
+                        ),
                       ),
                     ),
                   ),
@@ -1134,18 +1149,20 @@ class _DurationSegment extends StatelessWidget {
     duration: const Duration(milliseconds: 180),
     curve: Curves.easeOutCubic,
     decoration: BoxDecoration(
-      color: selected ? context.colors.panel : Colors.transparent,
-      borderRadius: BorderRadius.circular(11),
-      boxShadow: selected ? context.colors.softShadows : null,
+      color: selected ? context.colors.panelSoft : Colors.transparent,
+      border: Border(
+        bottom: BorderSide(
+          color: selected ? context.colors.accent : Colors.transparent,
+          width: 2,
+        ),
+      ),
     ),
     child: Material(
       color: Colors.transparent,
-      borderRadius: BorderRadius.circular(11),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(11),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 11),
+          padding: const EdgeInsets.symmetric(vertical: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1160,7 +1177,7 @@ class _DurationSegment extends StatelessWidget {
                   fontFeatures: AppTextStyles.tabular,
                 ),
               ),
-              const SizedBox(height: 1),
+              const SizedBox(height: 2),
               Text(
                 '分钟',
                 style: TextStyle(
@@ -1195,44 +1212,45 @@ class _QuickActionCard extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.all(16),
+  Widget build(BuildContext context) => InkWell(
     onTap: onTap,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: iconBg,
-            borderRadius: BorderRadius.circular(11),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: iconColor),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: context.colors.text,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: context.colors.muted,
+                    fontSize: 11,
+                    fontFeatures: AppTextStyles.tabular,
+                  ),
+                ),
+              ],
+            ),
           ),
-          child: Icon(icon, size: 20, color: iconColor),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w800,
-            color: context.colors.text,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          subtitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: context.colors.muted,
-            fontSize: 12,
-            fontFeatures: AppTextStyles.tabular,
-          ),
-        ),
-      ],
+        ],
+      ),
     ),
   );
 }
@@ -1270,8 +1288,13 @@ class _CheckInCard extends StatelessWidget {
   final VoidCallback onGenerate;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.all(18),
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 16),
+    decoration: BoxDecoration(
+      border: Border.symmetric(
+        horizontal: BorderSide(color: context.colors.line),
+      ),
+    ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1401,10 +1424,13 @@ class _ResumeSessionCard extends StatelessWidget {
   final VoidCallback onDiscard;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-    color: context.colors.accentSoft,
-    borderColor: context.colors.accentBorder,
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.fromLTRB(14, 10, 0, 12),
+    decoration: BoxDecoration(
+      border: Border(
+        left: BorderSide(color: context.colors.accent, width: 2.5),
+      ),
+    ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1470,9 +1496,11 @@ class _ReuseIntentStrip extends StatelessWidget {
   final VoidCallback onEdit;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-    borderRadius: 16,
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 10),
+    decoration: BoxDecoration(
+      border: Border(top: BorderSide(color: context.colors.line)),
+    ),
     child: Row(
       children: [
         Expanded(
@@ -1529,51 +1557,49 @@ class _TodayRecord extends StatelessWidget {
   final VoidCallback onOpen;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
+  Widget build(BuildContext context) => InkWell(
     key: const Key('today_record'),
-    color: context.colors.sageSoft,
-    borderColor: context.colors.sageBorder,
-    padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
     onTap: onOpen,
-    child: Row(
-      children: [
-        Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: context.colors.sage,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Icon(Icons.check_rounded, color: Colors.white, size: 22),
+    child: Container(
+      padding: const EdgeInsets.fromLTRB(14, 14, 0, 14),
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: context.colors.sage, width: 2.5),
+          bottom: BorderSide(color: context.colors.line),
         ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '今日训练已完成',
-                style: TextStyle(
-                  color: context.colors.sage,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 16,
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.check_circle_rounded, color: context.colors.sage, size: 22),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '今日训练已完成',
+                  style: TextStyle(
+                    color: context.colors.sage,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                '${_durationLabel(seconds)} · $sets 个有效组',
-                style: TextStyle(
-                  color: context.colors.text,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: AppTextStyles.tabular,
+                const SizedBox(height: 2),
+                Text(
+                  '${_durationLabel(seconds)} · $sets 个有效组',
+                  style: TextStyle(
+                    color: context.colors.text,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: AppTextStyles.tabular,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        Icon(Icons.chevron_right_rounded, color: context.colors.sage),
-      ],
+          Icon(Icons.chevron_right_rounded, color: context.colors.sage),
+        ],
+      ),
     ),
   );
 }
@@ -1587,8 +1613,11 @@ class _LastSession extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (record == null) {
-      return SoftCard(
-        padding: EdgeInsets.all(20),
+      return Container(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: context.colors.line)),
+        ),
         child: Text(
           '还没有训练记录。完成第一次训练后，这里会显示真实数据。',
           style: TextStyle(color: context.colors.muted, fontSize: 14, height: 1.5),
@@ -1606,76 +1635,79 @@ class _LastSession extends StatelessWidget {
         ? '覆盖：${muscles.take(4).join('、')}'
         : '点击查看本次训练复盘';
 
-    return SoftCard(
-      padding: const EdgeInsets.all(14),
+    return InkWell(
       onTap: onOpen,
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: context.colors.panelSoft,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  '${value.completedAt.day}',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: context.colors.text,
-                    fontFeatures: AppTextStyles.tabular,
-                    height: 1.05,
-                  ),
-                ),
-                Text(
-                  '${value.completedAt.month}月',
-                  style: TextStyle(
-                    color: context.colors.muted,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        decoration: BoxDecoration(
+          border: Border.symmetric(
+            horizontal: BorderSide(color: context.colors.line),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  value.planTitle ?? '训练记录',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 15,
-                    color: context.colors.text,
+        ),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 44,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    '${value.completedAt.day}',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      color: context.colors.text,
+                      fontFeatures: AppTextStyles.tabular,
+                      height: 1.05,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${_durationLabel(value.durationSeconds)} · ${value.completedSets} 组 · ${value.completedSetsByExercise.length} 个动作',
-                  style: TextStyle(
-                    color: context.colors.muted,
-                    fontSize: 12,
-                    fontFeatures: AppTextStyles.tabular,
+                  Text(
+                    '${value.completedAt.month}月',
+                    style: TextStyle(
+                      color: context.colors.muted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: context.colors.muted, fontSize: 12),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          Icon(Icons.chevron_right_rounded, color: context.colors.muted),
-        ],
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    value.planTitle ?? '训练记录',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
+                      color: context.colors.text,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${_durationLabel(value.durationSeconds)} · ${value.completedSets} 组 · ${value.completedSetsByExercise.length} 个动作',
+                    style: TextStyle(
+                      color: context.colors.muted,
+                      fontSize: 12,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: context.colors.muted, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, color: context.colors.muted),
+          ],
+        ),
       ),
     );
   }

@@ -402,29 +402,28 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    // Soft Elevated Exercise Card
+                    // Flat Exercise Header
                     AnimatedSwitcher(
                       duration: const Duration(milliseconds: 220),
                       switchInCurve: Curves.easeOutCubic,
                       switchOutCurve: Curves.easeInCubic,
-                      child: SoftCard(
+                      child: Padding(
                         key: ValueKey('${_exercise.slug}_$_exerciseIndex'),
-                        padding: const EdgeInsets.all(12),
-                        borderRadius: 18,
+                        padding: const EdgeInsets.symmetric(vertical: 6),
                         child: Row(
                           children: [
                             Hero(
                               tag: 'workout-${_exercise.slug}-$_exerciseIndex',
                               child: ClipRRect(
-                                borderRadius: BorderRadius.circular(14),
+                                borderRadius: BorderRadius.circular(6),
                                 child: Container(
-                                  width: 72,
-                                  height: 72,
+                                  width: 64,
+                                  height: 64,
                                   color: Colors.white,
                                   child: Image.asset(
                                     exerciseImageAsset(_exercise.slug),
-                                    width: 72,
-                                    height: 72,
+                                    width: 64,
+                                    height: 64,
                                     fit: BoxFit.cover,
                                   ),
                                 ),
@@ -440,7 +439,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 18,
+                                      fontSize: 19,
                                       height: 1.2,
                                       fontWeight: FontWeight.w800,
                                       color: context.colors.text,
@@ -457,7 +456,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         color: context.colors.accent,
-                                        fontSize: 11,
+                                        fontSize: 12,
                                         fontWeight: FontWeight.w700,
                                         fontFeatures: AppTextStyles.tabular,
                                       ),
@@ -481,19 +480,19 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    // Rounded Set Pills
+                    const SizedBox(height: 14),
+                    // Crisp Hairline Set Progress Segments
                     Row(
                       children: [
                         for (var i = 0; i < _exercise.sets; i++) ...[
                           Expanded(
                             child: Container(
-                              height: 7,
+                              height: 3,
                               margin: EdgeInsets.only(
                                 right: i == _exercise.sets - 1 ? 0 : 6,
                               ),
                               decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(999),
+                                borderRadius: BorderRadius.circular(1.5),
                                 color: (i + 1) < currentSet
                                     ? context.colors.sage
                                     : (i + 1) == currentSet
@@ -505,7 +504,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ],
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -530,86 +529,102 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    // Hevy-style 2-Column Soft Metric Cards
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _StepperMetricCard(
-                            label: '重量',
-                            value: _fmtWeight(currentLoad),
-                            unit: 'kg',
-                            badge: InkWell(
-                              onTap: _cycleWeightStep,
-                              borderRadius: BorderRadius.circular(999),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: context.colors.accentSoft,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  '±${_fmtWeight(_weightStep)}',
-                                  style: TextStyle(
-                                    color: context.colors.accent,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    fontFeatures: AppTextStyles.tabular,
+                    const SizedBox(height: 14),
+                    // Flat 2-Column Hairline Metric Strip
+                    Container(
+                      decoration: BoxDecoration(
+                        border: Border.symmetric(
+                          horizontal: BorderSide(color: context.colors.line),
+                        ),
+                      ),
+                      child: IntrinsicHeight(
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _StepperMetricCard(
+                                label: '重量',
+                                value: _fmtWeight(currentLoad),
+                                unit: 'kg',
+                                badge: InkWell(
+                                  onTap: _cycleWeightStep,
+                                  borderRadius: BorderRadius.circular(6),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      border: Border.all(
+                                        color: context.colors.accent.withValues(
+                                          alpha: 0.5,
+                                        ),
+                                      ),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      '±${_fmtWeight(_weightStep)}',
+                                      style: TextStyle(
+                                        color: context.colors.accent,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        fontFeatures: AppTextStyles.tabular,
+                                      ),
+                                    ),
                                   ),
                                 ),
+                                onMinus: () {
+                                  setState(
+                                    () => _loadByExercise[_exerciseIndex] =
+                                        (currentLoad - _weightStep).clamp(
+                                          0,
+                                          500,
+                                        ),
+                                  );
+                                  unawaited(_persistSession());
+                                },
+                                onPlus: () {
+                                  setState(
+                                    () => _loadByExercise[_exerciseIndex] =
+                                        currentLoad + _weightStep,
+                                  );
+                                  unawaited(_persistSession());
+                                },
                               ),
                             ),
-                            onMinus: () {
-                              setState(
-                                () => _loadByExercise[_exerciseIndex] =
-                                    (currentLoad - _weightStep).clamp(0, 500),
-                              );
-                              unawaited(_persistSession());
-                            },
-                            onPlus: () {
-                              setState(
-                                () => _loadByExercise[_exerciseIndex] =
-                                    currentLoad + _weightStep,
-                              );
-                              unawaited(_persistSession());
-                            },
-                          ),
+                            Container(width: 1, color: context.colors.line),
+                            Expanded(
+                              child: _StepperMetricCard(
+                                label: _exercise.isCardio ? '时长' : '次数',
+                                value: '$currentReps',
+                                unit: _exercise.isCardio ? '分钟' : '次',
+                                onMinus: () {
+                                  setState(
+                                    () => _repsByExercise[_exerciseIndex] =
+                                        (currentReps - 1).clamp(0, 180),
+                                  );
+                                  unawaited(_persistSession());
+                                },
+                                onPlus: () {
+                                  setState(
+                                    () => _repsByExercise[_exerciseIndex] =
+                                        currentReps + 1,
+                                  );
+                                  unawaited(_persistSession());
+                                },
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: _StepperMetricCard(
-                            label: _exercise.isCardio ? '时长' : '次数',
-                            value: '$currentReps',
-                            unit: _exercise.isCardio ? '分钟' : '次',
-                            onMinus: () {
-                              setState(
-                                () => _repsByExercise[_exerciseIndex] =
-                                    (currentReps - 1).clamp(0, 180),
-                              );
-                              unawaited(_persistSession());
-                            },
-                            onPlus: () {
-                              setState(
-                                () => _repsByExercise[_exerciseIndex] =
-                                    currentReps + 1,
-                              );
-                              unawaited(_persistSession());
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    // Soft Rest Strip
-                    SoftCard(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 6,
                       ),
-                      borderRadius: 16,
+                    ),
+                    // Flat Rest Row
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(color: context.colors.line),
+                        ),
+                      ),
                       child: Row(
                         children: [
                           Icon(
@@ -1161,9 +1176,8 @@ class _StepperMetricCard extends StatelessWidget {
   final Widget? badge;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-    borderRadius: 20,
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1238,16 +1252,23 @@ class _CircleStepButton extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: context.colors.panelSoft,
-    shape: const CircleBorder(),
-    child: InkWell(
-      onTap: onTap,
-      customBorder: const CircleBorder(),
-      child: SizedBox(
-        width: 42,
-        height: 42,
-        child: Icon(icon, size: 20, color: context.colors.text),
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: context.colors.panelSoft,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: context.colors.line),
+    ),
+    child: Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: SizedBox(
+          width: 44,
+          height: 40,
+          child: Icon(icon, size: 19, color: context.colors.text),
+        ),
       ),
     ),
   );

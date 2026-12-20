@@ -91,30 +91,28 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Pill Search Bar
+                    // Crisp Flat Search Bar
                     TextField(
                       onChanged: (value) => setState(() => _query = value),
                       decoration: InputDecoration(
                         hintText: '搜索动作、肌群或器械',
                         filled: true,
-                        fillColor: context.colors.panel,
+                        fillColor: context.colors.panelSoft,
                         prefixIcon: const Icon(Icons.search_rounded, size: 20),
                         contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
+                          horizontal: 14,
+                          vertical: 11,
                         ),
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(999),
+                          borderRadius: BorderRadius.circular(8),
                           borderSide: BorderSide(color: context.colors.line),
                         ),
                         enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(999),
-                          borderSide: BorderSide(
-                            color: context.colors.cardBorder,
-                          ),
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide(color: context.colors.line),
                         ),
                         focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(999),
+                          borderRadius: BorderRadius.circular(8),
                           borderSide: BorderSide(
                             color: context.colors.accent,
                             width: 1.5,
@@ -274,7 +272,8 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
                 sliver: SliverList.separated(
                   itemCount: results.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  separatorBuilder: (_, _) =>
+                      Divider(height: 1, color: context.colors.line),
                   itemBuilder: (context, index) => _ExerciseCard(
                     entry: results[index],
                     selected: results[index].slug == widget.currentSlug,
@@ -327,44 +326,15 @@ class ExerciseDetailScreen extends StatelessWidget {
         children: [
           AnimatedExercisePreview(entry: entry),
           const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: MetricPill(
-                  value: entry.muscle,
-                  label: '目标肌群',
-                  tint: context.colors.panel,
-                  valueFontSize: 15,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: MetricPill(
-                  value: entry.category.label,
-                  label: '类型',
-                  tint: context.colors.panel,
-                  valueFontSize: 15,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: MetricPill(
-                  value: entry.equipment.label,
-                  label: '器械',
-                  tint: context.colors.panel,
-                  valueFontSize: 15,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: MetricPill(
-                  value: entry.level,
-                  label: '难度',
-                  tint: context.colors.panel,
-                  valueFontSize: 15,
-                ),
-              ),
+          HairlineMetricStrip(
+            items: [
+              (value: entry.muscle, label: '目标肌群'),
+              (value: entry.category.label, label: '类型'),
+              (value: entry.equipment.label, label: '器械'),
+              (value: entry.level, label: '难度'),
             ],
+            valueFontSize: 14,
+            verticalPadding: 10,
           ),
           const SizedBox(height: 22),
           const EditorialSectionHeader(
@@ -375,23 +345,21 @@ class ExerciseDetailScreen extends StatelessWidget {
           ExerciseMuscleMapCard(entry: entry),
           const SizedBox(height: 22),
           const EditorialSectionHeader(title: '动作步骤'),
-          const SizedBox(height: 10),
-          SoftCard(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              children: [
-                for (var i = 0; i < entry.instructions.length; i++) ...[
-                  if (i > 0) Divider(height: 1, color: context.colors.line),
-                  _Instruction(index: i + 1, text: entry.instructions[i]),
-                ],
-              ],
+          const SizedBox(height: 8),
+          Divider(height: 1, color: context.colors.line),
+          for (var i = 0; i < entry.instructions.length; i++) ...[
+            if (i > 0) Divider(height: 1, color: context.colors.line),
+            _Instruction(index: i + 1, text: entry.instructions[i]),
+          ],
+          Divider(height: 1, color: context.colors.line),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(color: context.colors.accent, width: 2.5),
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
-          SoftCard(
-            color: context.colors.accentSoft,
-            borderColor: context.colors.accentBorder,
-            padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -427,14 +395,8 @@ class ExerciseDetailScreen extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
         decoration: BoxDecoration(
-          color: context.colors.panel,
-          boxShadow: [
-            BoxShadow(
-              color: context.colors.barShadowColor,
-              blurRadius: 16,
-              offset: const Offset(0, -4),
-            ),
-          ],
+          color: context.colors.background,
+          border: Border(top: BorderSide(color: context.colors.line)),
         ),
         child: FilledButton(
           onPressed: isCurrent
@@ -572,9 +534,8 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
       height: 256,
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(8),
         border: Border.all(color: context.colors.cardBorder),
-        boxShadow: context.colors.cardShadows,
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -619,7 +580,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
               top: 10,
               child: Material(
                 color: const Color(0xCC111827),
-                borderRadius: BorderRadius.circular(999),
+                borderRadius: BorderRadius.circular(6),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -663,7 +624,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
               decoration: BoxDecoration(
                 color: const Color(0xCC111827),
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(6),
               ),
               child: Row(
                 children: [
@@ -838,7 +799,7 @@ class _PreviewBadge extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
     decoration: BoxDecoration(
       color: const Color(0xCC111827),
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(6),
     ),
     child: Text(
       label,
@@ -868,29 +829,33 @@ class _ExerciseCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final thumbnailCacheWidth = (96 * MediaQuery.devicePixelRatioOf(context))
         .round();
-    return SoftCard(
-      color: selected ? context.colors.accentSoft : context.colors.panel,
-      borderColor: selected ? context.colors.accentBorder : null,
-      padding: const EdgeInsets.all(12),
-      borderRadius: 18,
+    return InkWell(
       onTap: onTap,
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: Container(
-              width: 80,
-              height: 66,
-              color: context.colors.panelSoft,
-              child: _ExerciseAssetImage(
-                path: entry.images.first,
-                semanticLabel: '${entry.name}起始姿势',
-                cacheWidth: thumbnailCacheWidth,
-                fit: BoxFit.cover,
-                compact: true,
+      child: Container(
+        padding: EdgeInsets.fromLTRB(selected ? 10 : 0, 12, 0, 12),
+        decoration: BoxDecoration(
+          color: selected ? context.colors.accentSoft : Colors.transparent,
+          border: selected
+              ? Border(left: BorderSide(color: context.colors.accent, width: 3))
+              : null,
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Container(
+                width: 76,
+                height: 60,
+                color: context.colors.panelSoft,
+                child: _ExerciseAssetImage(
+                  path: entry.images.first,
+                  semanticLabel: '${entry.name}起始姿势',
+                  cacheWidth: thumbnailCacheWidth,
+                  fit: BoxFit.cover,
+                  compact: true,
+                ),
               ),
             ),
-          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -943,7 +908,8 @@ class _ExerciseCard extends StatelessWidget {
             )
           else
             Icon(Icons.chevron_right_rounded, color: context.colors.muted),
-        ],
+          ],
+        ),
       ),
     );
   }

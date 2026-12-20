@@ -5,8 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Backward-compatible light palette constants (prefer `context.colors` in widgets).
 abstract final class AppColors {
-  static const background = Color(0xFFF3F4F6);
-  static const backgroundRaised = Color(0xFFECEEF2);
+  static const background = Color(0xFFFFFFFF);
+  static const backgroundRaised = Color(0xFFF3F4F6);
   static const panel = Color(0xFFFFFFFF);
   static const panelSoft = Color(0xFFF6F7F9);
   static const ink = Color(0xFF111827);
@@ -14,7 +14,7 @@ abstract final class AppColors {
   static const obsidian = Color(0xFF111827);
   static const obsidianSurface = Color(0xFF1F2937);
   static const obsidianLine = Color(0xFF374151);
-  static const line = Color(0xFFE5E7EB);
+  static const line = Color(0xFFECEEF2);
   static const lineStrong = Color(0xFFD1D5DB);
   static const muted = Color(0xFF6B7280);
 
@@ -45,42 +45,10 @@ abstract final class AppColors {
 }
 
 abstract final class AppShadows {
-  static const List<BoxShadow> card = [
-    BoxShadow(
-      color: Color(0x0B0F172A),
-      blurRadius: 18,
-      offset: Offset(0, 6),
-    ),
-    BoxShadow(
-      color: Color(0x050F172A),
-      blurRadius: 4,
-      offset: Offset(0, 1),
-    ),
-  ];
-
-  static const List<BoxShadow> soft = [
-    BoxShadow(
-      color: Color(0x080F172A),
-      blurRadius: 10,
-      offset: Offset(0, 3),
-    ),
-  ];
-
-  static const List<BoxShadow> darkCard = [
-    BoxShadow(
-      color: Color(0x38000000),
-      blurRadius: 16,
-      offset: Offset(0, 6),
-    ),
-  ];
-
-  static const List<BoxShadow> darkSoft = [
-    BoxShadow(
-      color: Color(0x28000000),
-      blurRadius: 10,
-      offset: Offset(0, 3),
-    ),
-  ];
+  static const List<BoxShadow> card = [];
+  static const List<BoxShadow> soft = [];
+  static const List<BoxShadow> darkCard = [];
+  static const List<BoxShadow> darkSoft = [];
 }
 
 abstract final class AppTextStyles {
@@ -152,14 +120,14 @@ class AppPalette extends ThemeExtension<AppPalette> {
       isDark ? const Color(0x55000000) : const Color(0x0F0F172A);
 
   static const light = AppPalette(
-    background: Color(0xFFF3F4F6),
-    backgroundRaised: Color(0xFFECEEF2),
+    background: Color(0xFFFFFFFF),
+    backgroundRaised: Color(0xFFF3F4F6),
     panel: Color(0xFFFFFFFF),
     panelSoft: Color(0xFFF6F7F9),
-    cardBorder: Color(0xFFECEEF2),
+    cardBorder: Color(0xFFE5E7EB),
     text: Color(0xFF111827),
     muted: Color(0xFF6B7280),
-    line: Color(0xFFE5E7EB),
+    line: Color(0xFFECEEF2),
     lineStrong: Color(0xFFD1D5DB),
     accent: Color(0xFFE85028),
     accentSoft: Color(0xFFFFF1EC),
@@ -176,20 +144,20 @@ class AppPalette extends ThemeExtension<AppPalette> {
     amber: Color(0xFFD97706),
     amberSoft: Color(0xFFFEF5E7),
     bodySilhouette: Color(0xFFDDE1E7),
-    cardShadows: AppShadows.card,
-    softShadows: AppShadows.soft,
+    cardShadows: [],
+    softShadows: [],
     isDark: false,
   );
 
   static const dark = AppPalette(
-    background: Color(0xFF0B0D12),
-    backgroundRaised: Color(0xFF1C2029),
-    panel: Color(0xFF151821),
-    panelSoft: Color(0xFF1D212D),
-    cardBorder: Color(0xFF262B38),
+    background: Color(0xFF0B0C0F),
+    backgroundRaised: Color(0xFF1A1D26),
+    panel: Color(0xFF0B0C0F),
+    panelSoft: Color(0xFF151821),
+    cardBorder: Color(0xFF222633),
     text: Color(0xFFF3F4F6),
     muted: Color(0xFF9CA3AF),
-    line: Color(0xFF262B38),
+    line: Color(0xFF1E222D),
     lineStrong: Color(0xFF374151),
     accent: Color(0xFFF0643E),
     accentSoft: Color(0xFF2E1B16),
@@ -206,8 +174,8 @@ class AppPalette extends ThemeExtension<AppPalette> {
     amber: Color(0xFFFBBF24),
     amberSoft: Color(0xFF2B2112),
     bodySilhouette: Color(0xFF343A4A),
-    cardShadows: AppShadows.darkCard,
-    softShadows: AppShadows.darkSoft,
+    cardShadows: [],
+    softShadows: [],
     isDark: true,
   );
 
@@ -425,23 +393,23 @@ abstract final class AppTheme {
             vertical: 14,
           ),
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
             borderSide: BorderSide(color: p.line),
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
             borderSide: BorderSide(color: p.line),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
             borderSide: BorderSide(color: p.accent, width: 1.5),
           ),
           errorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
             borderSide: BorderSide(color: p.danger),
           ),
           focusedErrorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
             borderSide: BorderSide(color: p.danger, width: 1.5),
           ),
         ),
@@ -451,7 +419,7 @@ abstract final class AppTheme {
           disabledColor: p.panelSoft,
           side: BorderSide(color: p.line),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(6),
           ),
           labelStyle: TextStyle(
             color: WidgetStateColor.resolveWith(
@@ -469,14 +437,14 @@ abstract final class AppTheme {
           ),
           checkmarkColor: p.onText,
           iconTheme: IconThemeData(size: 15, color: p.muted),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
         ),
         bottomSheetTheme: BottomSheetThemeData(
           backgroundColor: p.panel,
           modalBackgroundColor: p.panel,
           surfaceTintColor: Colors.transparent,
           shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
           ),
           showDragHandle: true,
           dragHandleColor: p.lineStrong,
@@ -485,7 +453,7 @@ abstract final class AppTheme {
           backgroundColor: p.panel,
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(12),
           ),
           titleTextStyle: TextStyle(
             color: p.text,
@@ -503,7 +471,7 @@ abstract final class AppTheme {
             elevation: 0,
             minimumSize: const Size.fromHeight(52),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(8),
             ),
             textStyle: const TextStyle(
               fontWeight: FontWeight.w700,
@@ -518,7 +486,7 @@ abstract final class AppTheme {
             minimumSize: const Size(48, 48),
             side: BorderSide(color: p.line),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(8),
             ),
             textStyle: const TextStyle(
               fontWeight: FontWeight.w600,
@@ -546,7 +514,7 @@ abstract final class AppTheme {
           backgroundColor: p.isDark ? const Color(0xFF232836) : p.text,
           contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
           ),
           behavior: SnackBarBehavior.floating,
         ),

@@ -3,7 +3,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../models/exercise_catalog.dart';
 import '../theme/app_theme.dart';
-import 'editorial_widgets.dart';
 
 /// Canonical anatomical SVG region keys mapped to front/back overlay assets.
 abstract final class MuscleRegions {
@@ -361,8 +360,11 @@ class ExerciseMuscleMapCard extends StatelessWidget {
     final c = context.colors;
     final focus = ExerciseMuscleFocus.forEntry(entry);
 
-    return SoftCard(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      decoration: BoxDecoration(
+        border: Border.symmetric(horizontal: BorderSide(color: c.line)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -397,17 +399,17 @@ class ExerciseMuscleMapCard extends StatelessWidget {
             dotColor: c.accent,
             title: '主要发力',
             labels: focus.primaryLabels,
-            pillBg: c.accentSoft,
-            pillText: c.accent,
+            textColor: c.text,
+            textWeight: FontWeight.w700,
           ),
           if (focus.secondaryLabels.isNotEmpty) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             _MuscleLegendRow(
               dotColor: c.accent.withValues(alpha: 0.4),
               title: '协同参与',
               labels: focus.secondaryLabels,
-              pillBg: c.panelSoft,
-              pillText: c.muted,
+              textColor: c.muted,
+              textWeight: FontWeight.w500,
             ),
           ],
         ],
@@ -421,15 +423,15 @@ class _MuscleLegendRow extends StatelessWidget {
     required this.dotColor,
     required this.title,
     required this.labels,
-    required this.pillBg,
-    required this.pillText,
+    required this.textColor,
+    required this.textWeight,
   });
 
   final Color dotColor;
   final String title;
   final List<String> labels;
-  final Color pillBg;
-  final Color pillText;
+  final Color textColor;
+  final FontWeight textWeight;
 
   @override
   Widget build(BuildContext context) {
@@ -438,46 +440,28 @@ class _MuscleLegendRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Container(
-          width: 8,
-          height: 8,
+          width: 7,
+          height: 7,
           decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
         ),
-        const SizedBox(width: 6),
+        const SizedBox(width: 8),
         Text(
           title,
           style: TextStyle(
             color: c.muted,
             fontSize: 12,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w500,
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 12),
         Expanded(
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: labels
-                .map(
-                  (label) => Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: pillBg,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        color: pillText,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                )
-                .toList(),
+          child: Text(
+            labels.join(' · '),
+            style: TextStyle(
+              color: textColor,
+              fontSize: 13,
+              fontWeight: textWeight,
+            ),
           ),
         ),
       ],
