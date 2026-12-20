@@ -9,6 +9,7 @@ import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/motion_widgets.dart';
 import '../../widgets/muscle_body_map.dart';
 
 class SummaryScreen extends StatefulWidget {
@@ -296,124 +297,188 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     const SizedBox(height: 10),
                   ],
                   // Flat Editorial Completion Header
-                  Row(
-                    children: [
-                      Icon(
-                        hasCompletedWork
-                            ? Icons.check_circle_rounded
-                            : Icons.pause_circle_outline_rounded,
-                        color: hasCompletedWork
-                            ? context.colors.sage
-                            : context.colors.muted,
-                        size: 20,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        widget.endedEarly ? '已为你保存' : '今天完成了',
-                        style: TextStyle(
-                          color: hasCompletedWork
-                              ? context.colors.sage
-                              : context.colors.muted,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
+                  StaggeredEntrance(
+                    index: 0,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            CompletionSparkBurst(
+                              playOnMount:
+                                  !widget.reviewOnly && hasCompletedWork,
+                              size: 42,
+                              color: context.colors.sage,
+                              secondaryColor: context.colors.accent,
+                              child: Icon(
+                                hasCompletedWork
+                                    ? Icons.check_circle_rounded
+                                    : Icons.pause_circle_outline_rounded,
+                                color: hasCompletedWork
+                                    ? context.colors.sage
+                                    : context.colors.muted,
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              widget.endedEarly ? '已为你保存' : '今天完成了',
+                              style: TextStyle(
+                                color: hasCompletedWork
+                                    ? context.colors.sage
+                                    : context.colors.muted,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    hasCompletedWork
-                        ? _headline
-                        : '今天先到这里，没有虚构完成数据。',
-                    style: TextStyle(
-                      color: context.colors.text,
-                      fontSize: 24,
-                      height: 1.25,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.5,
+                        const SizedBox(height: 8),
+                        SmoothReveal(
+                          child: Text(
+                            hasCompletedWork
+                                ? _headline
+                                : '今天先到这里，没有虚构完成数据。',
+                            key: ValueKey(_headline),
+                            style: TextStyle(
+                              color: context.colors.text,
+                              fontSize: 24,
+                              height: 1.25,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.5,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 18),
                   // Flat 4-Column Hairline Metric Strip
-                  HairlineMetricStrip(
-                    items: [
-                      (
-                        value: widget.durationSeconds < 60
-                            ? '<1'
-                            : '${widget.durationSeconds ~/ 60}',
-                        label: '分钟',
-                      ),
-                      (value: '${widget.completedSets}', label: '有效组'),
-                      (
-                        value: '${widget.completedSetsByExercise.length}',
-                        label: '动作',
-                      ),
-                      (value: '${muscleSets.length}', label: '肌群'),
-                    ],
-                    valueColors: [null, context.colors.accent, null, null],
-                    valueFontSize: 22,
-                    verticalPadding: 12,
+                  StaggeredEntrance(
+                    index: 1,
+                    child: HairlineMetricStrip(
+                      items: [
+                        (
+                          value: widget.durationSeconds < 60
+                              ? '<1'
+                              : '${widget.durationSeconds ~/ 60}',
+                          label: '分钟',
+                        ),
+                        (value: '${widget.completedSets}', label: '有效组'),
+                        (
+                          value: '${widget.completedSetsByExercise.length}',
+                          label: '动作',
+                        ),
+                        (value: '${muscleSets.length}', label: '肌群'),
+                      ],
+                      valueColors: [null, context.colors.accent, null, null],
+                      valueFontSize: 22,
+                      verticalPadding: 12,
+                      animateValues: true,
+                    ),
                   ),
                   const SizedBox(height: 18),
                   // Editorial Review Note
-                  Text(
-                    '本次复盘',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: context.colors.muted,
+                  StaggeredEntrance(
+                    index: 2,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '本次复盘',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: context.colors.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        SmoothReveal(
+                          child: Text(
+                            hasCompletedWork
+                                ? _factualMessage
+                                : '本次没有完成有效组，因此不会写入训练记录。',
+                            key: ValueKey(_factualMessage),
+                            style: TextStyle(
+                              color: context.colors.text,
+                              fontSize: 15,
+                              height: 1.55,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    hasCompletedWork
-                        ? _factualMessage
-                        : '本次没有完成有效组，因此不会写入训练记录。',
-                    style: TextStyle(
-                      color: context.colors.text,
-                      fontSize: 15,
-                      height: 1.55,
-                    ),
+                  SmoothReveal(
+                    child: _memoryCandidates.isNotEmpty
+                        ? Padding(
+                            key: ValueKey(
+                              'cands_${_memoryCandidates.map((e) => e.id).join('_')}',
+                            ),
+                            padding: const EdgeInsets.only(top: 14),
+                            child: Column(
+                              children: [
+                                Divider(height: 1, color: context.colors.line),
+                                for (
+                                  var i = 0;
+                                  i < _memoryCandidates.length;
+                                  i++
+                                ) ...[
+                                  if (i > 0)
+                                    Divider(
+                                      height: 1,
+                                      color: context.colors.line,
+                                    ),
+                                  _MemoryCandidateRow(
+                                    candidate: _memoryCandidates[i],
+                                    onIgnore: () => setState(() {
+                                      _memoryCandidates = _memoryCandidates
+                                          .where(
+                                            (m) =>
+                                                m.id != _memoryCandidates[i].id,
+                                          )
+                                          .toList();
+                                    }),
+                                    onConfirm: () async {
+                                      final cand = _memoryCandidates[i];
+                                      await _store.saveMemory(
+                                        cand.copyWith(status: 'confirmed'),
+                                      );
+                                      if (!mounted) return;
+                                      setState(() {
+                                        _memoryCandidates = _memoryCandidates
+                                            .where((m) => m.id != cand.id)
+                                            .toList();
+                                      });
+                                    },
+                                  ),
+                                ],
+                                Divider(height: 1, color: context.colors.line),
+                              ],
+                            ),
+                          )
+                        : const SizedBox.shrink(key: ValueKey('no_cands')),
                   ),
-                  if (_memoryCandidates.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Divider(height: 1, color: context.colors.line),
-                    for (var i = 0; i < _memoryCandidates.length; i++) ...[
-                      if (i > 0) Divider(height: 1, color: context.colors.line),
-                      _MemoryCandidateRow(
-                        candidate: _memoryCandidates[i],
-                        onIgnore: () => setState(() {
-                          _memoryCandidates = _memoryCandidates
-                              .where((m) => m.id != _memoryCandidates[i].id)
-                              .toList();
-                        }),
-                        onConfirm: () async {
-                          final cand = _memoryCandidates[i];
-                          await _store.saveMemory(
-                            cand.copyWith(status: 'confirmed'),
-                          );
-                          if (!mounted) return;
-                          setState(() {
-                            _memoryCandidates = _memoryCandidates
-                                .where((m) => m.id != cand.id)
-                                .toList();
-                          });
-                        },
-                      ),
-                    ],
-                    Divider(height: 1, color: context.colors.line),
-                  ],
                   const SizedBox(height: 22),
                   if (muscleSets.isNotEmpty)
-                    _BodyCoverage(muscleSets: muscleSets)
+                    StaggeredEntrance(
+                      index: 3,
+                      child: _BodyCoverage(muscleSets: muscleSets),
+                    )
                   else if (hasCompletedWork)
-                    Text(
-                      '本次缺少动作明细，不生成肌群覆盖估算。',
-                      style: TextStyle(color: context.colors.muted),
+                    StaggeredEntrance(
+                      index: 3,
+                      child: Text(
+                        '本次缺少动作明细，不生成肌群覆盖估算。',
+                        style: TextStyle(color: context.colors.muted),
+                      ),
                     ),
                   if (widget.setLogs.isNotEmpty) ...[
                     const SizedBox(height: 22),
-                    _SetLogSection(logs: widget.setLogs),
+                    StaggeredEntrance(
+                      index: 4,
+                      child: _SetLogSection(logs: widget.setLogs),
+                    ),
                   ],
                 ],
               ),
@@ -430,17 +495,20 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   ),
                 ],
               ),
-              child: FilledButton(
-                onPressed: widget.reviewOnly
-                    ? () => Navigator.pop(context)
-                    : () => Navigator.of(
-                        context,
-                      ).popUntil((route) => route.isFirst),
-                style: FilledButton.styleFrom(
-                  backgroundColor: context.colors.accent,
-                        foregroundColor: Colors.white,
+              child: TactilePress(
+                haptic: true,
+                child: FilledButton(
+                  onPressed: widget.reviewOnly
+                      ? () => Navigator.pop(context)
+                      : () => Navigator.of(
+                          context,
+                        ).popUntil((route) => route.isFirst),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: context.colors.accent,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
                 ),
-                child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
               ),
             ),
           ],

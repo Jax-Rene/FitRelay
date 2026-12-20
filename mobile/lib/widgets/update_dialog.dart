@@ -29,15 +29,51 @@ class _UpdateDialog extends StatefulWidget {
   State<_UpdateDialog> createState() => _UpdateDialogState();
 }
 
-class _UpdateDialogState extends State<_UpdateDialog> {
+class _UpdateDialogState extends State<_UpdateDialog>
+    with WidgetsBindingObserver {
   _UpdatePhase _phase = _UpdatePhase.idle;
   int _received = 0;
   int _total = 0;
   bool _cancelled = false;
+  bool _resumingInstall = false;
   String? _cachedApkPath;
   String? _error;
 
   AppUpdateRelease get _release => widget.result.latest;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _phase == _UpdatePhase.permissionRequired &&
+        !_resumingInstall) {
+      _maybeResumeInstall();
+    }
+  }
+
+  Future<void> _maybeResumeInstall() async {
+    _resumingInstall = true;
+    try {
+      final allowed = await widget.updateService.canInstallPackages();
+      if (!mounted || !allowed || _phase != _UpdatePhase.permissionRequired) {
+        return;
+      }
+      await _retryInstallCached();
+    } finally {
+      _resumingInstall = false;
+    }
+  }
 
   Future<void> _startDownload() async {
     _cancelled = false;

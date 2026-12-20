@@ -5,27 +5,65 @@ import 'features/auth/login_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'services/api_client.dart';
+import 'services/update_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/update_dialog.dart';
 
 class SuilianApp extends StatefulWidget {
-  const SuilianApp({super.key, this.apiClient});
+  const SuilianApp({
+    super.key,
+    this.apiClient,
+    this.updateService,
+    this.autoCheckUpdate = true,
+    this.autoUpdateCooldown = const Duration(seconds: 60),
+  });
 
   final ApiClient? apiClient;
+  final UpdateService? updateService;
+  final bool autoCheckUpdate;
+  final Duration autoUpdateCooldown;
 
   @override
   State<SuilianApp> createState() => _SuilianAppState();
 }
 
-class _SuilianAppState extends State<SuilianApp> {
+class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
+  final _navigatorKey = GlobalKey<NavigatorState>();
   late final ApiClient _apiClient = widget.apiClient ?? ApiClient();
+  late final UpdateService _updateService =
+      widget.updateService ?? UpdateService(baseUrl: _apiClient.baseUrl);
   bool _loggedIn = false;
   bool _onboardingCompleted = false;
   bool _ready = false;
+  bool _wasPaused = false;
+  bool _checkingAutoUpdate = false;
+  bool _updateDialogVisible = false;
+  DateTime? _lastUpdateCheckAt;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _restore();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _wasPaused = true;
+    } else if (state == AppLifecycleState.resumed &&
+        widget.autoCheckUpdate &&
+        _ready &&
+        _wasPaused) {
+      _wasPaused = false;
+      _checkForUpdateSilently(fromResume: true);
+    }
   }
 
   Future<void> _restore() async {
@@ -41,6 +79,47 @@ class _SuilianAppState extends State<SuilianApp> {
           preferences.getBool('onboarding_completed') ?? false;
       _ready = true;
     });
+    if (widget.autoCheckUpdate) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _checkForUpdateSilently();
+        }
+      });
+    }
+  }
+
+  Future<void> _checkForUpdateSilently({bool fromResume = false}) async {
+    if (_checkingAutoUpdate || _updateDialogVisible) return;
+    final lastCheck = _lastUpdateCheckAt;
+    if (fromResume &&
+        lastCheck != null &&
+        DateTime.now().difference(lastCheck) < widget.autoUpdateCooldown) {
+      return;
+    }
+    _checkingAutoUpdate = true;
+    try {
+      final result = await _updateService.checkForUpdate();
+      if (result != null) {
+        _lastUpdateCheckAt = DateTime.now();
+      }
+      if (!mounted || result == null || !result.hasUpdate) return;
+      final navContext = _navigatorKey.currentContext;
+      if (navContext == null || !navContext.mounted) return;
+      _updateDialogVisible = true;
+      try {
+        await showUpdateDialog(
+          navContext,
+          result: result,
+          updateService: _updateService,
+        );
+      } finally {
+        _updateDialogVisible = false;
+      }
+    } catch (_) {
+      // Silent background check: ignore offline/transient failures and allow retry.
+    } finally {
+      _checkingAutoUpdate = false;
+    }
   }
 
   Future<void> _loginWithKey(String apiKey) async {
@@ -71,6 +150,7 @@ class _SuilianAppState extends State<SuilianApp> {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: AppThemeController.mode,
       builder: (context, themeMode, _) => MaterialApp(
+        navigatorKey: _navigatorKey,
         title: '随练',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light,
@@ -81,7 +161,12 @@ class _SuilianAppState extends State<SuilianApp> {
             : !_loggedIn
             ? LoginScreen(onLogin: _loginWithKey)
             : _onboardingCompleted
-            ? HomeScreen(onLogout: _logout, apiClient: _apiClient)
+            ? HomeScreen(
+                onLogout: _logout,
+                apiClient: _apiClient,
+                updateService: _updateService,
+                autoCheckUpdate: false,
+              )
             : OnboardingScreen(
                 onCompleted: _completeOnboarding,
                 apiClient: _apiClient,

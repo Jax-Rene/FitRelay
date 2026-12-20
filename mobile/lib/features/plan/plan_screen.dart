@@ -5,6 +5,7 @@ import '../../models/workout_plan.dart';
 import '../../services/api_client.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/motion_widgets.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../workout/workout_screen.dart';
 
@@ -268,88 +269,109 @@ class _PlanScreenState extends State<PlanScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
                 children: [
                   // Flat Editorial Overview
-                  Row(
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: _plan.source == 'local_fallback'
-                              ? context.colors.amber
-                              : context.colors.accent,
-                          shape: BoxShape.circle,
+                  StaggeredEntrance(
+                    index: 0,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: _plan.source == 'local_fallback'
+                                    ? context.colors.amber
+                                    : context.colors.accent,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              _adjusting
+                                  ? '正在重新编排'
+                                  : _plan.source == 'local_fallback'
+                                  ? '离线安排'
+                                  : '今日推荐',
+                              style: TextStyle(
+                                color: _plan.source == 'local_fallback'
+                                    ? context.colors.amber
+                                    : context.colors.accent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _adjusting
-                            ? '正在重新编排'
-                            : _plan.source == 'local_fallback'
-                            ? '离线安排'
-                            : '今日推荐',
-                        style: TextStyle(
-                          color: _plan.source == 'local_fallback'
-                              ? context.colors.amber
-                              : context.colors.accent,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
+                        const SizedBox(height: 8),
+                        Text(
+                          _plan.title,
+                          style: TextStyle(
+                            color: context.colors.text,
+                            fontSize: 24,
+                            height: 1.2,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.5,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _plan.title,
-                    style: TextStyle(
-                      color: context.colors.text,
-                      fontSize: 24,
-                      height: 1.2,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _plan.goalSummary,
-                    style: TextStyle(
-                      color: context.colors.muted,
-                      fontSize: 13,
-                      height: 1.4,
+                        const SizedBox(height: 4),
+                        Text(
+                          _plan.goalSummary,
+                          style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 13,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 14),
-                  HairlineMetricStrip(
-                    items: [
-                      (value: '${_plan.estimatedMinutes}', label: '预计分钟'),
-                      (value: '$sets', label: '力量组'),
-                      (value: '$cardioMinutes', label: '有氧分钟'),
-                    ],
-                    accentFirst: context.colors.accent,
-                    valueFontSize: 22,
-                    verticalPadding: 10,
-                  ),
-                  if (_plan.coachMessage.trim().isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
-                      decoration: BoxDecoration(
-                        border: Border(
-                          left: BorderSide(
-                            color: context.colors.accent,
-                            width: 2.5,
-                          ),
-                        ),
-                      ),
-                      child: Text(
-                        _plan.coachMessage,
-                        style: TextStyle(
-                          color: context.colors.text,
-                          fontSize: 13,
-                          height: 1.45,
-                        ),
-                      ),
+                  StaggeredEntrance(
+                    index: 1,
+                    child: HairlineMetricStrip(
+                      items: [
+                        (value: '${_plan.estimatedMinutes}', label: '预计分钟'),
+                        (value: '$sets', label: '力量组'),
+                        (value: '$cardioMinutes', label: '有氧分钟'),
+                      ],
+                      accentFirst: context.colors.accent,
+                      valueFontSize: 22,
+                      verticalPadding: 10,
+                      animateValues: true,
                     ),
-                  ],
+                  ),
+                  SmoothReveal(
+                    child: _plan.coachMessage.trim().isNotEmpty
+                        ? Padding(
+                            key: ValueKey(_plan.coachMessage),
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Container(
+                              padding: const EdgeInsets.only(
+                                left: 12,
+                                top: 2,
+                                bottom: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  left: BorderSide(
+                                    color: context.colors.accent,
+                                    width: 2.5,
+                                  ),
+                                ),
+                              ),
+                              child: Text(
+                                _plan.coachMessage,
+                                style: TextStyle(
+                                  color: context.colors.text,
+                                  fontSize: 13,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(key: ValueKey('no_coach_msg')),
+                  ),
                   if (_plan.source == 'local_fallback' &&
                       _plan.fallbackNotice != null) ...[
                     const SizedBox(height: 8),
@@ -374,22 +396,36 @@ class _PlanScreenState extends State<PlanScreen> {
                     ),
                   ],
                   const SizedBox(height: 20),
-                  EditorialSectionHeader(
-                    title: '动作安排',
-                    meta: '${_plan.exercises.length} 个动作',
+                  StaggeredEntrance(
+                    index: 2,
+                    child: EditorialSectionHeader(
+                      title: '动作安排',
+                      meta: '${_plan.exercises.length} 个动作',
+                    ),
                   ),
                   const SizedBox(height: 8),
                   Divider(height: 1, color: context.colors.line),
                   for (var i = 0; i < _plan.exercises.length; i++) ...[
                     if (i > 0) Divider(height: 1, color: context.colors.line),
-                    _ExerciseCard(
-                      index: i,
-                      exercise: _plan.exercises[i],
-                      onReplace: (replacement) =>
-                          _replaceExercise(i, replacement),
-                      onChange: (updated) =>
-                          _replaceExercise(i, updated, announce: false),
-                      onRemove: () => _removeExercise(i),
+                    StaggeredEntrance(
+                      index: i + 3,
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 240),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        child: _ExerciseCard(
+                          key: ValueKey(
+                            '${_plan.exercises[i].slug}_${_plan.exercises[i].sets}_${_plan.exercises[i].loadKg}_${_plan.exercises[i].cardioMinutes}',
+                          ),
+                          index: i,
+                          exercise: _plan.exercises[i],
+                          onReplace: (replacement) =>
+                              _replaceExercise(i, replacement),
+                          onChange: (updated) =>
+                              _replaceExercise(i, updated, announce: false),
+                          onRemove: () => _removeExercise(i),
+                        ),
+                      ),
                     ),
                   ],
                   Divider(height: 1, color: context.colors.line),
@@ -406,30 +442,38 @@ class _PlanScreenState extends State<PlanScreen> {
                 children: [
                   Expanded(
                     flex: 2,
-                    child: OutlinedButton(
-                      onPressed: _adjusting ? null : _showAdjustments,
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52),
+                    child: TactilePress(
+                      haptic: true,
+                      enabled: !_adjusting,
+                      child: OutlinedButton(
+                        onPressed: _adjusting ? null : _showAdjustments,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(52),
+                        ),
+                        child: Text(_adjusting ? '调整中…' : '调整计划'),
                       ),
-                      child: Text(_adjusting ? '调整中…' : '调整计划'),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     flex: 3,
-                    child: FilledButton(
-                      onPressed: _adjusting
-                          ? null
-                          : () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => WorkoutScreen(plan: _plan),
+                    child: TactilePress(
+                      haptic: true,
+                      enabled: !_adjusting,
+                      child: FilledButton(
+                        onPressed: _adjusting
+                            ? null
+                            : () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => WorkoutScreen(plan: _plan),
+                                ),
                               ),
-                            ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: context.colors.accent,
-                        foregroundColor: Colors.white,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: context.colors.accent,
+                          foregroundColor: Colors.white,
+                        ),
+                        child: const Text('开始训练  →'),
                       ),
-                      child: const Text('开始训练  →'),
                     ),
                   ),
                 ],
@@ -489,6 +533,7 @@ class _PlanScreenState extends State<PlanScreen> {
 
 class _ExerciseCard extends StatelessWidget {
   const _ExerciseCard({
+    super.key,
     required this.index,
     required this.exercise,
     required this.onReplace,

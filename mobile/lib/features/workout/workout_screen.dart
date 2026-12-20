@@ -12,6 +12,7 @@ import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/motion_widgets.dart';
 import '../../widgets/voice_record_sheet.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../summary/summary_screen.dart';
@@ -61,6 +62,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   int? _restEndsAtMs;
   Timer? _elapsedTimer;
   int _elapsedSeconds = 0;
+  int _setBurstCount = 0;
   bool _finishing = false;
   bool _adjusting = false;
   bool _allowPop = false;
@@ -202,6 +204,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     );
 
     setState(() {
+      _setBurstCount++;
       _completedSetLogs.add(log);
       _selectedEffort = null;
     });
@@ -404,9 +407,19 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                     const SizedBox(height: 6),
                     // Flat Exercise Header
                     AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
+                      duration: const Duration(milliseconds: 260),
                       switchInCurve: Curves.easeOutCubic,
                       switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) => FadeTransition(
+                        opacity: animation,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0.06, 0),
+                            end: Offset.zero,
+                          ).animate(animation),
+                          child: child,
+                        ),
+                      ),
                       child: Padding(
                         key: ValueKey('${_exercise.slug}_$_exerciseIndex'),
                         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -486,7 +499,9 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       children: [
                         for (var i = 0; i < _exercise.sets; i++) ...[
                           Expanded(
-                            child: Container(
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 280),
+                              curve: Curves.easeOutCubic,
                               height: 3,
                               margin: EdgeInsets.only(
                                 right: i == _exercise.sets - 1 ? 0 : 6,
@@ -508,13 +523,19 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          '第 $currentSet 组，共 ${_exercise.sets} 组',
-                          style: TextStyle(
-                            color: context.colors.text,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: AppTextStyles.tabular,
+                        CompletionSparkBurst(
+                          triggerKey: _setBurstCount,
+                          size: 34,
+                          color: context.colors.sage,
+                          secondaryColor: context.colors.accent,
+                          child: AnimatedValueText(
+                            '第 $currentSet 组，共 ${_exercise.sets} 组',
+                            style: TextStyle(
+                              color: context.colors.text,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
                           ),
                         ),
                         Text(
@@ -659,9 +680,10 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                           ),
                           SizedBox(
                             width: 56,
-                            child: Text(
+                            child: AnimatedValueText(
                               '$currentRest 秒',
                               textAlign: TextAlign.center,
+                              slideOffset: 4.0,
                               style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 14,
@@ -726,14 +748,19 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       ],
                     ),
                     const SizedBox(height: 18),
-                    FilledButton(
-                      onPressed: _adjusting ? null : _completeSet,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: context.colors.accent,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size.fromHeight(54),
+                    TactilePress(
+                      haptic: true,
+                      enabled: !_adjusting,
+                      pressedScale: 0.97,
+                      child: FilledButton(
+                        onPressed: _adjusting ? null : _completeSet,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: context.colors.accent,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size.fromHeight(54),
+                        ),
+                        child: const Text('完成本组'),
                       ),
-                      child: const Text('完成本组'),
                     ),
                     const SizedBox(height: 10),
                     Row(
@@ -1207,7 +1234,7 @@ class _StepperMetricCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              Text(
+              AnimatedValueText(
                 value,
                 maxLines: 1,
                 style: TextStyle(
@@ -1252,22 +1279,26 @@ class _CircleStepButton extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: context.colors.panelSoft,
-      borderRadius: BorderRadius.circular(8),
-      border: Border.all(color: context.colors.line),
-    ),
-    child: Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        onTap: onTap,
+  Widget build(BuildContext context) => TactilePress(
+    haptic: true,
+    pressedScale: 0.9,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: context.colors.panelSoft,
         borderRadius: BorderRadius.circular(8),
-        child: SizedBox(
-          width: 44,
-          height: 40,
-          child: Icon(icon, size: 19, color: context.colors.text),
+        border: Border.all(color: context.colors.line),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: SizedBox(
+            width: 44,
+            height: 40,
+            child: Icon(icon, size: 19, color: context.colors.text),
+          ),
         ),
       ),
     ),
@@ -1378,17 +1409,25 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              finished ? '休息完成' : '休息中',
-              style: TextStyle(
-                color: finished ? context.colors.sage : context.colors.muted,
-                fontWeight: FontWeight.w700,
-                fontSize: 13,
+            CompletionSparkBurst(
+              triggerKey: finished ? 1 : 0,
+              size: 36,
+              color: context.colors.sage,
+              secondaryColor: context.colors.accent,
+              child: Text(
+                finished ? '休息完成' : '休息中',
+                style: TextStyle(
+                  color: finished ? context.colors.sage : context.colors.muted,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
               ),
             ),
             const SizedBox(height: 10),
-            Text(
+            AnimatedValueText(
               '$_remainingSeconds 秒',
+              slideOffset: 5.0,
+              duration: const Duration(milliseconds: 160),
               style: TextStyle(
                 color: finished ? context.colors.sage : context.colors.text,
                 fontSize: 48,
@@ -1404,14 +1443,27 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
               height: 6,
             ),
             const SizedBox(height: 10),
-            Text(
-              finished ? '提示音已响，可以开始下一组' : '倒计时结束后会响铃提醒',
-              style: TextStyle(color: context.colors.muted, fontSize: 13),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              child: Text(
+                finished ? '提示音已响，可以开始下一组' : '倒计时结束后会响铃提醒',
+                key: ValueKey(finished),
+                style: TextStyle(color: context.colors.muted, fontSize: 13),
+              ),
             ),
             const SizedBox(height: 22),
-            FilledButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(finished ? '继续训练' : '跳过休息'),
+            TactilePress(
+              haptic: true,
+              child: FilledButton(
+                onPressed: () => Navigator.pop(context),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  child: Text(
+                    finished ? '继续训练' : '跳过休息',
+                    key: ValueKey(finished),
+                  ),
+                ),
+              ),
             ),
           ],
         ),

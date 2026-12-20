@@ -11,6 +11,7 @@ import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/motion_widgets.dart';
 import '../../widgets/update_dialog.dart';
 
 class AccountScreen extends StatefulWidget {
@@ -31,7 +32,8 @@ class AccountScreen extends StatefulWidget {
   State<AccountScreen> createState() => _AccountScreenState();
 }
 
-class _AccountScreenState extends State<AccountScreen> {
+class _AccountScreenState extends State<AccountScreen>
+    with WidgetsBindingObserver {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late final UpdateService _updateService =
       widget.updateService ?? UpdateService();
@@ -50,7 +52,35 @@ class _AccountScreenState extends State<AccountScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshHealthOnResume();
+    }
+  }
+
+  Future<void> _refreshHealthOnResume() async {
+    final wasGranted = _healthStatus.granted;
+    final status = await _healthService.getStatus();
+    if (!mounted) return;
+    setState(() => _healthStatus = status);
+    if (status.isAvailable && status.granted && (!wasGranted || _healthSnapshot == null)) {
+      final snapshot = await _healthService.readRecentSummary();
+      if (!mounted) return;
+      if (snapshot != null) {
+        setState(() => _healthSnapshot = snapshot);
+      }
+    }
   }
 
   Future<void> _load() async {
@@ -84,15 +114,20 @@ class _AccountScreenState extends State<AccountScreen> {
   Future<void> _authorizeHealth() async {
     final granted = await _healthService.requestPermissions();
     if (!mounted) return;
-    if (granted) {
+    await _load();
+    if (!mounted) return;
+    if (granted || _healthStatus.granted) {
       await _syncHealthNow();
     } else {
-      await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('未授予健康数据读取权限')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('尚未开启健康数据读取权限'),
+          action: SnackBarAction(
+            label: '去授权',
+            onPressed: _healthService.openSettings,
+          ),
+        ),
+      );
     }
   }
 
@@ -500,378 +535,433 @@ class _AccountScreenState extends State<AccountScreen> {
           padding: const EdgeInsets.fromLTRB(20, 10, 20, 32),
           children: [
             // Flat Profile Header
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(
-                children: [
-                  const BrandMark(size: 42, showTile: true),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '我的训练档案',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: context.colors.text,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          profile == null
-                              ? '完善身高体重与训练偏好，推荐更贴合你'
-                              : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 12,
-                            fontFeatures: AppTextStyles.tabular,
-                          ),
-                        ),
-                      ],
+            StaggeredEntrance(
+              index: 0,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    const BrandMark(
+                      size: 42,
+                      showTile: true,
+                      animateEntrance: true,
                     ),
-                  ),
-                  TextButton(
-                    onPressed: _editProfile,
-                    child: const Text('编辑'),
-                  ),
-                ],
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '我的训练档案',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: context.colors.text,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            profile == null
+                                ? '完善身高体重与训练偏好，推荐更贴合你'
+                                : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
+                            style: TextStyle(
+                              color: context.colors.muted,
+                              fontSize: 12,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _editProfile,
+                      child: const Text('编辑'),
+                    ),
+                  ],
+                ),
               ),
             ),
             Divider(height: 1, color: context.colors.line),
             const SizedBox(height: 22),
             // Android Health Connect Section
-            const EditorialSectionHeader(title: '健康数据同步'),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              decoration: BoxDecoration(
-                border: Border.symmetric(
-                  horizontal: BorderSide(color: context.colors.line),
-                ),
-              ),
+            StaggeredEntrance(
+              index: 1,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.favorite_outline_rounded,
-                        size: 20,
-                        color: context.colors.indigo,
+                  const EditorialSectionHeader(title: '健康数据同步'),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    decoration: BoxDecoration(
+                      border: Border.symmetric(
+                        horizontal: BorderSide(color: context.colors.line),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
                           children: [
-                            Text(
-                              'Android Health Connect',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                                color: context.colors.text,
-                              ),
+                            Icon(
+                              Icons.favorite_outline_rounded,
+                              size: 20,
+                              color: context.colors.indigo,
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _healthSubtitle(),
-                              style: TextStyle(
-                                color: context.colors.muted,
-                                fontSize: 12,
-                                height: 1.4,
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Android Health Connect',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w800,
+                                      color: context.colors.text,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _healthSubtitle(),
+                                    style: TextStyle(
+                                      color: context.colors.muted,
+                                      fontSize: 12,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      if (_healthStatus.isAvailable && _healthStatus.granted)
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: _syncingHealth ? null : _syncHealthNow,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: context.colors.indigo,
-                              foregroundColor: Colors.white,
-                              minimumSize: const Size.fromHeight(44),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            if (_healthStatus.isAvailable &&
+                                _healthStatus.granted)
+                              Expanded(
+                                child: TactilePress(
+                                  haptic: true,
+                                  enabled: !_syncingHealth,
+                                  child: FilledButton(
+                                    onPressed: _syncingHealth
+                                        ? null
+                                        : _syncHealthNow,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: context.colors.indigo,
+                                      foregroundColor: Colors.white,
+                                      minimumSize: const Size.fromHeight(44),
+                                    ),
+                                    child: Text(
+                                      _syncingHealth ? '同步中…' : '立即同步',
+                                    ),
+                                  ),
+                                ),
+                              )
+                            else if (_healthStatus.isAvailable)
+                              Expanded(
+                                child: TactilePress(
+                                  haptic: true,
+                                  child: FilledButton(
+                                    onPressed: _authorizeHealth,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: context.colors.indigo,
+                                      foregroundColor: Colors.white,
+                                      minimumSize: const Size.fromHeight(44),
+                                    ),
+                                    child: const Text('授权读取健康数据'),
+                                  ),
+                                ),
+                              ),
+                            if (_healthStatus.isAvailable)
+                              const SizedBox(width: 10),
+                            Expanded(
+                              child: TactilePress(
+                                haptic: true,
+                                child: OutlinedButton(
+                                  onPressed: _healthService.openSettings,
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size.fromHeight(44),
+                                  ),
+                                  child: const Text('健康管理设置'),
+                                ),
+                              ),
                             ),
-                            child: Text(_syncingHealth ? '同步中…' : '立即同步'),
-                          ),
-                        )
-                      else if (_healthStatus.isAvailable)
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: _authorizeHealth,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: context.colors.indigo,
-                              foregroundColor: Colors.white,
-                              minimumSize: const Size.fromHeight(44),
-                            ),
-                            child: const Text('授权读取健康数据'),
-                          ),
+                          ],
                         ),
-                      if (_healthStatus.isAvailable) const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: _healthService.openSettings,
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size.fromHeight(44),
-                          ),
-                          child: const Text('健康管理设置'),
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 22),
-            EditorialSectionHeader(
-              title: '教练记忆',
-              trailing: TextButton(
-                onPressed: () => _addOrEditMemory(),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  minimumSize: const Size(0, 34),
-                ),
-                child: const Text('添加 +', style: TextStyle(fontSize: 13)),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Divider(height: 1, color: context.colors.line),
-            _memories.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    child: Text(
-                      '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
-                      style: TextStyle(
-                        color: context.colors.muted,
-                        fontSize: 13,
-                        height: 1.5,
+            StaggeredEntrance(
+              index: 2,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  EditorialSectionHeader(
+                    title: '教练记忆',
+                    trailing: TextButton(
+                      onPressed: () => _addOrEditMemory(),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: const Size(0, 34),
                       ),
+                      child: const Text('添加 +', style: TextStyle(fontSize: 13)),
                     ),
-                  )
-                : Column(
-                    children: [
-                      for (var i = 0; i < _memories.length; i++) ...[
-                        if (i > 0)
-                          Divider(height: 1, color: context.colors.line),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          child: Row(
-                            children: [
-                              Text(
-                                _memories[i].type.label,
-                                style: TextStyle(
-                                  color: context.colors.accent,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  _memories[i].content,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: context.colors.text,
-                                  ),
-                                ),
-                              ),
-                              IconButton(
-                                tooltip: '编辑记忆',
-                                icon: Icon(
-                                  Icons.edit_outlined,
-                                  size: 17,
-                                  color: context.colors.muted,
-                                ),
-                                onPressed: () =>
-                                    _addOrEditMemory(_memories[i]),
-                              ),
-                              IconButton(
-                                tooltip: '删除记忆',
-                                icon: Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 17,
-                                  color: context.colors.danger,
-                                ),
-                                onPressed: () async {
-                                  await _store.deleteMemory(_memories[i].id);
-                                  await _load();
-                                },
-                              ),
-                            ],
+                  ),
+                  const SizedBox(height: 8),
+                  Divider(height: 1, color: context.colors.line),
+                  _memories.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          child: Text(
+                            '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
+                            style: TextStyle(
+                              color: context.colors.muted,
+                              fontSize: 13,
+                              height: 1.5,
+                            ),
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
-            Divider(height: 1, color: context.colors.line),
-            const SizedBox(height: 22),
-            const EditorialSectionHeader(title: '外观与连接'),
-            const SizedBox(height: 8),
-            Divider(height: 1, color: context.colors.line),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 10),
-                  child: Text(
-                    '外观模式',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: context.colors.text,
-                    ),
-                  ),
-                ),
-                ValueListenableBuilder<ThemeMode>(
-                  valueListenable: AppThemeController.mode,
-                  builder: (context, currentMode, _) => Padding(
-                    padding: const EdgeInsets.only(bottom: 14),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        border: Border.all(color: context.colors.line),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: IntrinsicHeight(
-                        child: Row(
+                        )
+                      : Column(
                           children: [
-                            for (var i = 0; i < 3; i++) ...[
+                            for (var i = 0; i < _memories.length; i++) ...[
                               if (i > 0)
-                                Container(width: 1, color: context.colors.line),
-                              Expanded(
-                                child: Builder(
-                                  builder: (context) {
-                                    final option = const [
-                                      (mode: ThemeMode.system, label: '跟随系统'),
-                                      (mode: ThemeMode.light, label: '浅色'),
-                                      (mode: ThemeMode.dark, label: '深色'),
-                                    ][i];
-                                    final active = currentMode == option.mode;
-                                    return AnimatedContainer(
-                                      duration: const Duration(
-                                        milliseconds: 180,
+                                Divider(height: 1, color: context.colors.line),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 10,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Text(
+                                      _memories[i].type.label,
+                                      style: TextStyle(
+                                        color: context.colors.accent,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
                                       ),
-                                      decoration: BoxDecoration(
-                                        color: active
-                                            ? context.colors.panelSoft
-                                            : Colors.transparent,
-                                        border: Border(
-                                          bottom: BorderSide(
-                                            color: active
-                                                ? context.colors.accent
-                                                : Colors.transparent,
-                                            width: 2,
-                                          ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        _memories[i].content,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: context.colors.text,
                                         ),
                                       ),
-                                      child: Material(
-                                        color: Colors.transparent,
-                                        child: InkWell(
-                                          onTap: () =>
-                                              AppThemeController.setMode(
-                                                option.mode,
-                                              ),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              vertical: 10,
-                                            ),
-                                            child: Text(
-                                              option.label,
-                                              textAlign: TextAlign.center,
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                fontWeight: active
-                                                    ? FontWeight.w700
-                                                    : FontWeight.w500,
-                                                color: active
-                                                    ? context.colors.text
-                                                    : context.colors.muted,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
+                                    ),
+                                    IconButton(
+                                      tooltip: '编辑记忆',
+                                      icon: Icon(
+                                        Icons.edit_outlined,
+                                        size: 17,
+                                        color: context.colors.muted,
                                       ),
-                                    );
-                                  },
+                                      onPressed: () =>
+                                          _addOrEditMemory(_memories[i]),
+                                    ),
+                                    IconButton(
+                                      tooltip: '删除记忆',
+                                      icon: Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 17,
+                                        color: context.colors.danger,
+                                      ),
+                                      onPressed: () async {
+                                        await _store.deleteMemory(
+                                          _memories[i].id,
+                                        );
+                                        await _load();
+                                      },
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
                           ],
                         ),
+                  Divider(height: 1, color: context.colors.line),
+                ],
+              ),
+            ),
+            const SizedBox(height: 22),
+            StaggeredEntrance(
+              index: 3,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const EditorialSectionHeader(title: '外观与连接'),
+                  const SizedBox(height: 8),
+                  Divider(height: 1, color: context.colors.line),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12, bottom: 10),
+                    child: Text(
+                      '外观模式',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.text,
                       ),
                     ),
                   ),
-                ),
-                Divider(height: 1, color: context.colors.line),
-                _SettingsRow(
-                  title: '当前 API Key',
-                  value: _maskedApiKey,
-                ),
-                Divider(height: 1, color: context.colors.line),
-                const _SettingsRow(
-                  title: '服务端地址',
-                  subtitle: ApiClient.productionBaseUrl,
-                ),
-                Divider(height: 1, color: context.colors.line),
-                _SettingsRow(
-                  title: '检查更新',
-                  subtitle: _versionLabel,
-                  trailing: _checkingUpdate
-                      ? const SizedBox.square(
-                          dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Icon(
-                          Icons.chevron_right_rounded,
-                          color: context.colors.muted,
+                  ValueListenableBuilder<ThemeMode>(
+                    valueListenable: AppThemeController.mode,
+                    builder: (context, currentMode, _) => Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: context.colors.line),
+                          borderRadius: BorderRadius.circular(8),
                         ),
-                  onTap: _checkingUpdate ? null : _checkForUpdate,
-                ),
-              ],
+                        clipBehavior: Clip.antiAlias,
+                        child: IntrinsicHeight(
+                          child: Row(
+                            children: [
+                              for (var i = 0; i < 3; i++) ...[
+                                if (i > 0)
+                                  Container(
+                                    width: 1,
+                                    color: context.colors.line,
+                                  ),
+                                Expanded(
+                                  child: Builder(
+                                    builder: (context) {
+                                      final option = const [
+                                        (mode: ThemeMode.system, label: '跟随系统'),
+                                        (mode: ThemeMode.light, label: '浅色'),
+                                        (mode: ThemeMode.dark, label: '深色'),
+                                      ][i];
+                                      final active = currentMode == option.mode;
+                                      return TactilePress(
+                                        haptic: true,
+                                        pressedScale: 0.97,
+                                        child: AnimatedContainer(
+                                          duration: const Duration(
+                                            milliseconds: 180,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: active
+                                                ? context.colors.panelSoft
+                                                : Colors.transparent,
+                                            border: Border(
+                                              bottom: BorderSide(
+                                                color: active
+                                                    ? context.colors.accent
+                                                    : Colors.transparent,
+                                                width: 2,
+                                              ),
+                                            ),
+                                          ),
+                                          child: Material(
+                                            color: Colors.transparent,
+                                            child: InkWell(
+                                              onTap: () =>
+                                                  AppThemeController.setMode(
+                                                    option.mode,
+                                                  ),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      vertical: 10,
+                                                    ),
+                                                child: Text(
+                                                  option.label,
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: active
+                                                        ? FontWeight.w700
+                                                        : FontWeight.w500,
+                                                    color: active
+                                                        ? context.colors.text
+                                                        : context.colors.muted,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Divider(height: 1, color: context.colors.line),
+                  _SettingsRow(title: '当前 API Key', value: _maskedApiKey),
+                  Divider(height: 1, color: context.colors.line),
+                  const _SettingsRow(
+                    title: '服务端地址',
+                    subtitle: ApiClient.productionBaseUrl,
+                  ),
+                  Divider(height: 1, color: context.colors.line),
+                  _SettingsRow(
+                    title: '检查更新',
+                    subtitle: _versionLabel,
+                    trailing: _checkingUpdate
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            Icons.chevron_right_rounded,
+                            color: context.colors.muted,
+                          ),
+                    onTap: _checkingUpdate ? null : _checkForUpdate,
+                  ),
+                  Divider(height: 1, color: context.colors.line),
+                ],
+              ),
             ),
-            Divider(height: 1, color: context.colors.line),
             const SizedBox(height: 22),
-            const EditorialSectionHeader(title: '数据与隐私'),
-            const SizedBox(height: 8),
-            Divider(height: 1, color: context.colors.line),
-            Column(
-              children: [
-                _SettingsRow(
-                  title: '导出训练数据',
-                  subtitle: '包含资料、记忆、训练记录和动作能力',
-                  trailing: Icon(
-                    Icons.chevron_right_rounded,
-                    color: context.colors.muted,
+            StaggeredEntrance(
+              index: 4,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const EditorialSectionHeader(title: '数据与隐私'),
+                  const SizedBox(height: 8),
+                  Divider(height: 1, color: context.colors.line),
+                  _SettingsRow(
+                    title: '导出训练数据',
+                    subtitle: '包含资料、记忆、训练记录和动作能力',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: context.colors.muted,
+                    ),
+                    onTap: _exportJson,
                   ),
-                  onTap: _exportJson,
-                ),
-                Divider(height: 1, color: context.colors.line),
-                _SettingsRow(
-                  title: '清空全部训练数据',
-                  titleColor: context.colors.danger,
-                  subtitle: '重置历史、记忆与恢复进度',
-                  trailing: Icon(
-                    Icons.chevron_right_rounded,
-                    color: context.colors.danger,
+                  Divider(height: 1, color: context.colors.line),
+                  _SettingsRow(
+                    title: '清空全部训练数据',
+                    titleColor: context.colors.danger,
+                    subtitle: '重置历史、记忆与恢复进度',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: context.colors.danger,
+                    ),
+                    onTap: _clearData,
                   ),
-                  onTap: _clearData,
-                ),
-                Divider(height: 1, color: context.colors.line),
-                const _SettingsRow(
-                  title: '隐私说明',
-                  subtitle: '位置仅用于获取本地天气；健康数据仅只读用于调整建议；语音仅用于即时转写，不保存录音',
-                ),
-              ],
+                  Divider(height: 1, color: context.colors.line),
+                  const _SettingsRow(
+                    title: '隐私说明',
+                    subtitle: '位置仅用于获取本地天气；健康数据仅只读用于调整建议；语音仅用于即时转写，不保存录音',
+                  ),
+                  Divider(height: 1, color: context.colors.line),
+                ],
+              ),
             ),
-            Divider(height: 1, color: context.colors.line),
             const SizedBox(height: 24),
             OutlinedButton(
               onPressed: () async {

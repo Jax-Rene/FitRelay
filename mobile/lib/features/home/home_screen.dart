@@ -17,6 +17,7 @@ import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/motion_widgets.dart';
 import '../../widgets/plan_thinking_sheet.dart';
 import '../../widgets/update_dialog.dart';
 import '../../widgets/voice_record_sheet.dart';
@@ -39,6 +40,7 @@ class HomeScreen extends StatefulWidget {
     this.voiceInputService,
     this.updateService,
     this.autoCheckUpdate = true,
+    this.autoUpdateCooldown = const Duration(seconds: 60),
     this.store,
   });
 
@@ -51,13 +53,14 @@ class HomeScreen extends StatefulWidget {
   final VoiceInputService? voiceInputService;
   final UpdateService? updateService;
   final bool autoCheckUpdate;
+  final Duration autoUpdateCooldown;
   final FitRelayStore? store;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _controller = TextEditingController();
   bool _keyboard = false;
   bool _loading = false;
@@ -85,11 +88,15 @@ class _HomeScreenState extends State<HomeScreen> {
       widget.voiceInputService ?? const MethodChannelVoiceInputService();
   late final UpdateService _updateService =
       widget.updateService ?? UpdateService(baseUrl: _apiClient.baseUrl);
-  bool _updateChecked = false;
+  bool _wasPaused = false;
+  bool _checkingAutoUpdate = false;
+  bool _updateDialogVisible = false;
+  DateTime? _lastUpdateCheckAt;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.initialHealthSnapshot != null) {
       _healthSnapshot = widget.initialHealthSnapshot;
       _healthStatus = const HealthConnectStatus(
@@ -102,25 +109,55 @@ class _HomeScreenState extends State<HomeScreen> {
     _restore();
     if (widget.autoCheckUpdate) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_updateChecked) {
-          _updateChecked = true;
+        if (mounted) {
           _checkForUpdateSilently();
         }
       });
     }
   }
 
-  Future<void> _checkForUpdateSilently() async {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _wasPaused = true;
+    } else if (state == AppLifecycleState.resumed) {
+      _loadHealthData();
+      if (widget.autoCheckUpdate && _wasPaused) {
+        _wasPaused = false;
+        _checkForUpdateSilently(fromResume: true);
+      }
+    }
+  }
+
+  Future<void> _checkForUpdateSilently({bool fromResume = false}) async {
+    if (_checkingAutoUpdate || _updateDialogVisible) return;
+    final lastCheck = _lastUpdateCheckAt;
+    if (fromResume &&
+        lastCheck != null &&
+        DateTime.now().difference(lastCheck) < widget.autoUpdateCooldown) {
+      return;
+    }
+    _checkingAutoUpdate = true;
     try {
       final result = await _updateService.checkForUpdate();
+      if (result != null) {
+        _lastUpdateCheckAt = DateTime.now();
+      }
       if (!mounted || result == null || !result.hasUpdate) return;
-      await showUpdateDialog(
-        context,
-        result: result,
-        updateService: _updateService,
-      );
+      _updateDialogVisible = true;
+      try {
+        await showUpdateDialog(
+          context,
+          result: result,
+          updateService: _updateService,
+        );
+      } finally {
+        _updateDialogVisible = false;
+      }
     } catch (_) {
-      // Silent background check: ignore offline/transient failures.
+      // Silent background check: ignore offline/transient failures and allow retry.
+    } finally {
+      _checkingAutoUpdate = false;
     }
   }
 
@@ -131,6 +168,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     FitRelayStore.revision.removeListener(_onStoreChanged);
     _controller.dispose();
     super.dispose();
@@ -169,16 +207,21 @@ class _HomeScreenState extends State<HomeScreen> {
     HapticFeedback.selectionClick();
     final granted = await _healthService.requestPermissions();
     if (!mounted) return;
-    if (granted) {
-      await _loadHealthData(forceRead: true);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已连接 Android 健康，正在同步最近数据')),
-        );
-      }
+    await _loadHealthData(forceRead: true);
+    if (!mounted) return;
+    if (granted || _healthStatus.granted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已连接 Android 健康，正在同步最近数据')),
+      );
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('未授予健康数据权限，你也可以稍后在个人中心开启')),
+        SnackBar(
+          content: const Text('尚未开启健康数据读取权限'),
+          action: SnackBarAction(
+            label: '去授权',
+            onPressed: _healthService.openSettings,
+          ),
+        ),
       );
     }
   }
@@ -419,84 +462,119 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 34),
           children: [
             // Clean Consumer Header
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                const BrandMark(size: 28, showTile: true),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        dateLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: context.colors.muted,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                      Text(
-                        hasTodayRecord ? '今天练完了。' : '今天怎么练？',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: context.colors.text,
-                          fontSize: 22,
-                          height: 1.18,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                    ],
+            StaggeredEntrance(
+              index: 0,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  const BrandMark(
+                    size: 28,
+                    showTile: true,
+                    animateEntrance: true,
                   ),
-                ),
-                const SizedBox(width: 8),
-                Semantics(
-                  button: true,
-                  label: '个人中心',
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: context.colors.panel,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: context.colors.line),
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      shape: const CircleBorder(),
-                      child: InkWell(
-                        onTap: () => Navigator.of(context).push<void>(
-                          MaterialPageRoute(
-                            builder: (_) => AccountScreen(
-                              onLogout: widget.onLogout ?? () async {},
-                              healthService: _healthService,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          dateLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 260),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          layoutBuilder: (currentChild, previousChildren) =>
+                              Stack(
+                                alignment: Alignment.centerLeft,
+                                children: [
+                                  ...previousChildren,
+                                  ?currentChild,
+                                ],
+                              ),
+                          child: Text(
+                            hasTodayRecord ? '今天练完了。' : '今天怎么练？',
+                            key: ValueKey(hasTodayRecord),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: context.colors.text,
+                              fontSize: 22,
+                              height: 1.18,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.5,
                             ),
                           ),
                         ),
-                        customBorder: const CircleBorder(),
-                        child: SizedBox(
-                          width: 40,
-                          height: 40,
-                          child: Icon(
-                            Icons.person_outline_rounded,
-                            size: 20,
-                            color: context.colors.text,
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TactilePress(
+                    haptic: true,
+                    pressedScale: 0.92,
+                    child: Semantics(
+                      button: true,
+                      label: '个人中心',
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: context.colors.panel,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: context.colors.line),
+                        ),
+                        child: Material(
+                          color: Colors.transparent,
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            onTap: () async {
+                              await Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => AccountScreen(
+                                    onLogout: widget.onLogout ?? () async {},
+                                    healthService: _healthService,
+                                    updateService: _updateService,
+                                  ),
+                                ),
+                              );
+                              if (mounted) {
+                                await _loadHealthData();
+                              }
+                            },
+                            customBorder: const CircleBorder(),
+                            child: SizedBox(
+                              width: 40,
+                              height: 40,
+                              child: Icon(
+                                Icons.person_outline_rounded,
+                                size: 20,
+                                color: context.colors.text,
+                              ),
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             const SizedBox(height: 10),
             // Inline Environment Metadata Row
-            Align(
-              alignment: Alignment.centerLeft,
-              child: InkWell(
+            StaggeredEntrance(
+              index: 1,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TactilePress(
+                  pressedScale: 0.97,
+                  child: InkWell(
                 onTap: _refreshEnvironment,
                 borderRadius: BorderRadius.circular(6),
                 child: Padding(
@@ -554,6 +632,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
+                ),
+              ),
             ),
             if (_environmentError != null) ...[
               const SizedBox(height: 6),
@@ -574,137 +654,214 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
             const SizedBox(height: 18),
             // Health Connect Overview Card (visible when available or seeded)
-            if (_healthStatus.isAvailable && _healthStatus.granted && _healthSnapshot != null && _healthSnapshot!.hasAnyData) ...[
-              _HealthOverviewCard(
-                snapshot: _healthSnapshot!,
-                loading: _healthLoading,
-                onRefresh: () => _loadHealthData(forceRead: true),
+            StaggeredEntrance(
+              index: 2,
+              child: SmoothReveal(
+                child: (_healthStatus.isAvailable &&
+                        _healthStatus.granted &&
+                        _healthSnapshot != null &&
+                        _healthSnapshot!.hasAnyData)
+                    ? Padding(
+                        key: const ValueKey('health_overview'),
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: _HealthOverviewCard(
+                          snapshot: _healthSnapshot!,
+                          loading: _healthLoading,
+                          onRefresh: () => _loadHealthData(forceRead: true),
+                        ),
+                      )
+                    : (_healthStatus.isAvailable && !_healthStatus.granted)
+                    ? Padding(
+                        key: const ValueKey('health_prompt'),
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: TactilePress(
+                          haptic: true,
+                          child: _HealthConnectPromptCard(
+                            onConnect: _connectHealthData,
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(key: ValueKey('health_empty')),
               ),
-              const SizedBox(height: 14),
-            ] else if (_healthStatus.isAvailable && !_healthStatus.granted) ...[
-              _HealthConnectPromptCard(onConnect: _connectHealthData),
-              const SizedBox(height: 14),
-            ],
-            if (_activeSession != null) ...[
-              _ResumeSessionCard(
-                session: _activeSession!,
-                onResume: _resumeActiveSession,
-                onDiscard: _discardActiveSession,
+            ),
+            SmoothReveal(
+              child: _activeSession != null
+                  ? Padding(
+                      key: const ValueKey('resume_session'),
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: TactilePress(
+                        haptic: true,
+                        child: _ResumeSessionCard(
+                          session: _activeSession!,
+                          onResume: _resumeActiveSession,
+                          onDiscard: _discardActiveSession,
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(key: ValueKey('no_resume_session')),
+            ),
+            StaggeredEntrance(
+              index: 3,
+              child: SmoothReveal(
+                child: hasTodayRecord
+                    ? TactilePress(
+                        key: const ValueKey('today_record_wrap'),
+                        haptic: true,
+                        child: _TodayRecord(
+                          sets: todayRecord.completedSets,
+                          seconds: todayRecord.durationSeconds,
+                          onOpen: () => _openRecord(todayRecord),
+                        ),
+                      )
+                    : _keyboard
+                    ? KeyedSubtree(
+                        key: const ValueKey('checkin_card'),
+                        child: _CheckInCard(
+                          controller: _controller,
+                          loading: _loading,
+                          selectedMinutes: _selectedMinutes,
+                          selectedEnergy: _selectedEnergy,
+                          avoidedFocus: _avoidedFocus,
+                          onMinutesChanged: (minutes) =>
+                              setState(() => _selectedMinutes = minutes),
+                          onEnergyChanged: (energy) =>
+                              setState(() => _selectedEnergy = energy),
+                          onToggleAvoid: (code) => setState(() {
+                            if (!_avoidedFocus.add(code)) {
+                              _avoidedFocus.remove(code);
+                            }
+                          }),
+                          onVoice: _startVoiceCheckIn,
+                          onClose: () => setState(() => _keyboard = false),
+                          onGenerate: _generate,
+                        ),
+                      )
+                    : Column(
+                        key: const ValueKey('planner_console'),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _PlannerConsoleCard(
+                            loading: _loading,
+                            selectedMinutes: _selectedMinutes ?? 40,
+                            onMinutesChanged: (m) =>
+                                setState(() => _selectedMinutes = m),
+                            onVoice: _startVoiceCheckIn,
+                            onKeyboard: () => setState(() => _keyboard = true),
+                            onGenerate: () => _generate(
+                              minutesOverride: _selectedMinutes ?? 40,
+                            ),
+                          ),
+                          if (_lastIntent != null) ...[
+                            const SizedBox(height: 12),
+                            TactilePress(
+                              haptic: true,
+                              child: _ReuseIntentStrip(
+                                intent: _lastIntent!,
+                                loading: _loading,
+                                onReuse: () => _generate(
+                                  rawTextOverride: _lastIntent!.rawText,
+                                  minutesOverride:
+                                      _lastIntent!.availableMinutes,
+                                ),
+                                onEdit: () => setState(() => _keyboard = true),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
               ),
-              const SizedBox(height: 14),
-            ],
-            if (hasTodayRecord)
-              _TodayRecord(
-                sets: todayRecord.completedSets,
-                seconds: todayRecord.durationSeconds,
-                onOpen: () => _openRecord(todayRecord),
-              )
-            else if (_keyboard)
-              _CheckInCard(
-                controller: _controller,
-                loading: _loading,
-                selectedMinutes: _selectedMinutes,
-                selectedEnergy: _selectedEnergy,
-                avoidedFocus: _avoidedFocus,
-                onMinutesChanged: (minutes) =>
-                    setState(() => _selectedMinutes = minutes),
-                onEnergyChanged: (energy) =>
-                    setState(() => _selectedEnergy = energy),
-                onToggleAvoid: (code) => setState(() {
-                  if (!_avoidedFocus.add(code)) _avoidedFocus.remove(code);
-                }),
-                onVoice: _startVoiceCheckIn,
-                onClose: () => setState(() => _keyboard = false),
-                onGenerate: _generate,
-              )
-            else ...[
-              _PlannerConsoleCard(
-                loading: _loading,
-                selectedMinutes: _selectedMinutes ?? 40,
-                onMinutesChanged: (m) => setState(() => _selectedMinutes = m),
-                onVoice: _startVoiceCheckIn,
-                onKeyboard: () => setState(() => _keyboard = true),
-                onGenerate: () =>
-                    _generate(minutesOverride: _selectedMinutes ?? 40),
-              ),
-              if (_lastIntent != null) ...[
-                const SizedBox(height: 12),
-                _ReuseIntentStrip(
-                  intent: _lastIntent!,
-                  loading: _loading,
-                  onReuse: () => _generate(
-                    rawTextOverride: _lastIntent!.rawText,
-                    minutesOverride: _lastIntent!.availableMinutes,
-                  ),
-                  onEdit: () => setState(() => _keyboard = true),
-                ),
-              ],
-            ],
+            ),
             const SizedBox(height: 20),
             // Flat 2-Column Hairline Quick Actions
-            Container(
-              decoration: BoxDecoration(
-                border: Border.symmetric(
-                  horizontal: BorderSide(color: context.colors.line),
+            StaggeredEntrance(
+              index: 4,
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border.symmetric(
+                    horizontal: BorderSide(color: context.colors.line),
+                  ),
                 ),
-              ),
-              child: IntrinsicHeight(
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _QuickActionCard(
-                        icon: Icons.menu_book_outlined,
-                        iconColor: context.colors.text,
-                        iconBg: Colors.transparent,
-                        title: '动作库',
-                        subtitle: '${exerciseCatalog.length} 个标准动作',
-                        onTap: () => Navigator.of(context).push<void>(
-                          MaterialPageRoute(
-                            builder: (_) => const ExerciseLibraryScreen(),
+                child: IntrinsicHeight(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TactilePress(
+                          haptic: true,
+                          child: _QuickActionCard(
+                            icon: Icons.menu_book_outlined,
+                            iconColor: context.colors.text,
+                            iconBg: Colors.transparent,
+                            title: '动作库',
+                            subtitle: '${exerciseCatalog.length} 个标准动作',
+                            onTap: () => Navigator.of(context).push<void>(
+                              MaterialPageRoute(
+                                builder: (_) => const ExerciseLibraryScreen(),
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    Container(width: 1, color: context.colors.line),
-                    Expanded(
-                      child: _QuickActionCard(
-                        icon: hasTodayRecord
-                            ? Icons.refresh_rounded
-                            : Icons.bolt_rounded,
-                        iconColor: context.colors.accent,
-                        iconBg: Colors.transparent,
-                        title: hasTodayRecord ? '重新开练' : '快速开练',
-                        subtitle: hasTodayRecord ? '另生成一份安排' : '60 分钟 · 全身',
-                        onTap: () => _generate(minutesOverride: 60),
+                      Container(width: 1, color: context.colors.line),
+                      Expanded(
+                        child: TactilePress(
+                          haptic: true,
+                          child: _QuickActionCard(
+                            icon: hasTodayRecord
+                                ? Icons.refresh_rounded
+                                : Icons.bolt_rounded,
+                            iconColor: context.colors.accent,
+                            iconBg: Colors.transparent,
+                            title: hasTodayRecord ? '重新开练' : '快速开练',
+                            subtitle: hasTodayRecord ? '另生成一份安排' : '60 分钟 · 全身',
+                            onTap: () => _generate(minutesOverride: 60),
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
             const SizedBox(height: 26),
-            EditorialSectionHeader(
-              title: '最近训练',
-              trailing: TextButton(
-                onPressed: _records.isEmpty
-                    ? null
-                    : () => Navigator.of(context).push<void>(
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              HistoryScreen(records: _records, store: _store),
-                        ),
+            StaggeredEntrance(
+              index: 5,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  EditorialSectionHeader(
+                    title: '最近训练',
+                    trailing: TextButton(
+                      onPressed: _records.isEmpty
+                          ? null
+                          : () => Navigator.of(context).push<void>(
+                              MaterialPageRoute(
+                                builder: (_) => HistoryScreen(
+                                  records: _records,
+                                  store: _store,
+                                ),
+                              ),
+                            ),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        minimumSize: const Size(0, 36),
                       ),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  minimumSize: const Size(0, 36),
-                ),
-                child: const Text('查看全部  →', style: TextStyle(fontSize: 13)),
+                      child: const Text(
+                        '查看全部  →',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TactilePress(
+                    enabled: latest != null,
+                    haptic: true,
+                    child: _LastSession(
+                      record: latest,
+                      onOpen: latest == null ? null : () => _openRecord(latest),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(height: 10),
-            _LastSession(
-              record: latest,
-              onOpen: latest == null ? null : () => _openRecord(latest),
             ),
           ],
         ),
@@ -913,11 +1070,16 @@ class _HealthMiniTile extends StatelessWidget {
         ),
         if (barValue != null) ...[
           const SizedBox(height: 6),
-          CadenceProgressBar(
-            value: barValue!,
-            activeColor: context.colors.indigo,
-            trackColor: context.colors.indigoBorder.withValues(alpha: 0.5),
-            height: 3,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(1.5),
+            child: LinearProgressIndicator(
+              value: barValue!.clamp(0.0, 1.0),
+              minHeight: 3,
+              backgroundColor: context.colors.indigoBorder.withValues(
+                alpha: 0.5,
+              ),
+              color: context.colors.indigo,
+            ),
           ),
         ],
       ],
@@ -1073,52 +1235,61 @@ class _PlannerConsoleCard extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: FilledButton(
-                onPressed: loading ? null : onGenerate,
-                style: FilledButton.styleFrom(
-                  backgroundColor: context.colors.accent,
-                  foregroundColor: Colors.white,
-                  disabledBackgroundColor: context.colors.lineStrong,
-                  minimumSize: const Size.fromHeight(52),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
+              child: TactilePress(
+                haptic: true,
+                enabled: !loading,
+                child: FilledButton(
+                  onPressed: loading ? null : onGenerate,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: context.colors.accent,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: context.colors.lineStrong,
+                    minimumSize: const Size.fromHeight(52),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
+                  child: loading
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text('生成今日计划'),
                 ),
-                child: loading
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text('生成今日计划'),
               ),
             ),
             const SizedBox(width: 10),
-            Semantics(
-              button: true,
-              label: '语音输入',
-              child: SizedBox(
-                width: 52,
-                height: 52,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: context.colors.panelSoft,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: context.colors.line),
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    borderRadius: BorderRadius.circular(8),
-                    child: InkWell(
-                      onTap: loading ? null : onVoice,
+            TactilePress(
+              haptic: true,
+              enabled: !loading,
+              pressedScale: 0.92,
+              child: Semantics(
+                button: true,
+                label: '语音输入',
+                child: SizedBox(
+                  width: 52,
+                  height: 52,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: context.colors.panelSoft,
                       borderRadius: BorderRadius.circular(8),
-                      child: Center(
-                        child: Icon(
-                          Icons.mic_rounded,
-                          size: 22,
-                          color: context.colors.accent,
+                      border: Border.all(color: context.colors.line),
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        onTap: loading ? null : onVoice,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Center(
+                          child: Icon(
+                            Icons.mic_rounded,
+                            size: 22,
+                            color: context.colors.accent,
+                          ),
                         ),
                       ),
                     ),
@@ -1145,48 +1316,61 @@ class _DurationSegment extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => AnimatedContainer(
-    duration: const Duration(milliseconds: 180),
-    curve: Curves.easeOutCubic,
-    decoration: BoxDecoration(
-      color: selected ? context.colors.panelSoft : Colors.transparent,
-      border: Border(
-        bottom: BorderSide(
-          color: selected ? context.colors.accent : Colors.transparent,
-          width: 2,
+  Widget build(BuildContext context) => TactilePress(
+    haptic: true,
+    pressedScale: 0.96,
+    child: AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+        color: selected ? context.colors.panelSoft : Colors.transparent,
+        border: Border(
+          bottom: BorderSide(
+            color: selected ? context.colors.accent : Colors.transparent,
+            width: 2,
+          ),
         ),
       ),
-    ),
-    child: Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '$minutes',
-                style: TextStyle(
-                  color: selected ? context.colors.text : context.colors.muted,
-                  fontSize: 22,
-                  height: 1.05,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                  fontFeatures: AppTextStyles.tabular,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedScale(
+                  scale: selected ? 1.06 : 1.0,
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutBack,
+                  child: Text(
+                    '$minutes',
+                    style: TextStyle(
+                      color: selected
+                          ? context.colors.text
+                          : context.colors.muted,
+                      fontSize: 22,
+                      height: 1.05,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.5,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '分钟',
-                style: TextStyle(
-                  color: selected ? context.colors.accent : context.colors.muted,
-                  fontSize: 11,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                const SizedBox(height: 2),
+                Text(
+                  '分钟',
+                  style: TextStyle(
+                    color: selected
+                        ? context.colors.accent
+                        : context.colors.muted,
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

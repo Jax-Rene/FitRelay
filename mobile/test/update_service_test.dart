@@ -1,10 +1,15 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/app.dart';
+import 'package:suilian_ai/features/home/home_screen.dart';
+import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/services/update_service.dart';
+import 'package:suilian_ai/theme/app_theme.dart';
 
 class _FakeUpdatePlatform implements UpdatePlatform {
   _FakeUpdatePlatform(this.version);
@@ -18,6 +23,9 @@ class _FakeUpdatePlatform implements UpdatePlatform {
   Future<String?> getUpdateCacheDir() async => null;
 
   @override
+  Future<bool> canInstallPackages() async => true;
+
+  @override
   Future<UpdateInstallStatus> installApk(
     String path, {
     String expectedSha256 = '',
@@ -25,6 +33,19 @@ class _FakeUpdatePlatform implements UpdatePlatform {
 
   @override
   Future<void> openExternalUrl(String url) async {}
+}
+
+class _NoopEnvironmentService implements EnvironmentService {
+  @override
+  Future<EnvironmentSnapshot?> cached() async => null;
+
+  @override
+  Future<EnvironmentSnapshot> refresh() async => EnvironmentSnapshot(
+    locationLabel: '上海市 · 徐汇区',
+    weatherLabel: '晴 24°',
+    humidity: 55,
+    updatedAt: DateTime(2026, 12, 20, 12),
+  );
 }
 
 void main() {
@@ -142,4 +163,87 @@ void main() {
     );
     expect((await newerCrossAbi.checkForUpdate())!.hasUpdate, isTrue);
   });
+
+  testWidgets('SuilianApp prompts update dialog on launch even before login', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final updateService = UpdateService(
+      client: mockVersionClient(2025),
+      baseUrl: 'https://api.test',
+      platform: _FakeUpdatePlatform(
+        const AppVersionInfo(versionName: '1.0.23', versionCode: 2023),
+      ),
+    );
+
+    await tester.pumpWidget(SuilianApp(updateService: updateService));
+    await tester.pumpAndSettle();
+
+    expect(find.text('发现新版本'), findsOneWidget);
+    expect(find.text('立即更新'), findsOneWidget);
+  });
+
+  testWidgets(
+    'HomeScreen checks updates on launch and resume without stacking dialogs',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var checks = 0;
+      final client = MockClient((request) async {
+        checks++;
+        return http.Response(
+          jsonEncode({
+            'version_code': 2025,
+            'version_name': '1.0.25',
+            'release_notes': '优化健康连接与自动更新',
+            'apk_size_bytes': 37000000,
+            'download_url': 'https://api.test/v1/app/download',
+            'fallback_url': 'https://github.com/example/app.apk',
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      final updateService = UpdateService(
+        client: client,
+        baseUrl: 'https://api.test',
+        platform: _FakeUpdatePlatform(
+          const AppVersionInfo(versionName: '1.0.23', versionCode: 2023),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: HomeScreen(
+            date: DateTime(2026, 12, 20),
+            environmentService: _NoopEnvironmentService(),
+            updateService: updateService,
+            autoUpdateCooldown: Duration.zero,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(checks, 1);
+      expect(find.text('发现新版本'), findsOneWidget);
+
+      // Resume while dialog is already visible should not stack another dialog.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(checks, 1);
+      expect(find.text('发现新版本'), findsOneWidget);
+
+      // Dismiss and resume again -> re-checks and prompts again.
+      await tester.tap(find.text('暂不更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('发现新版本'), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(checks, 2);
+      expect(find.text('发现新版本'), findsOneWidget);
+    },
+  );
 }

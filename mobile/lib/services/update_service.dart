@@ -94,6 +94,7 @@ class UpdateInstallResult {
 abstract interface class UpdatePlatform {
   Future<AppVersionInfo?> getAppVersion();
   Future<String?> getUpdateCacheDir();
+  Future<bool> canInstallPackages();
   Future<UpdateInstallStatus> installApk(
     String path, {
     String expectedSha256 = '',
@@ -132,6 +133,17 @@ class MethodChannelUpdatePlatform implements UpdatePlatform {
       return null;
     } on PlatformException {
       return null;
+    }
+  }
+
+  @override
+  Future<bool> canInstallPackages() async {
+    try {
+      return await _channel.invokeMethod<bool>('canInstallPackages') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
     }
   }
 
@@ -178,6 +190,8 @@ class UpdateService {
 
   Future<AppVersionInfo?> currentVersion() => _platform.getAppVersion();
 
+  Future<bool> canInstallPackages() => _platform.canInstallPackages();
+
   Future<UpdateCheckResult?> checkForUpdate({
     bool ignoreSkipped = false,
   }) async {
@@ -204,7 +218,9 @@ class UpdateService {
     if (!ignoreSkipped) {
       final prefs = await SharedPreferences.getInstance();
       final skipped = prefs.getInt(_skippedKey);
-      if (skipped == latest.versionCode) {
+      if (skipped != null &&
+          effectiveBuildNumber(skipped) ==
+              effectiveBuildNumber(latest.versionCode)) {
         return UpdateCheckResult(
           current: local,
           latest: latest,
