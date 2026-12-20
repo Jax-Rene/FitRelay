@@ -102,12 +102,13 @@ jobs:
       - name: Build signed release APKs
         env:
           API_BASE_URL: ${{ vars.FITRELAY_API_BASE_URL || 'https://fitrelay-api.43-155-164-131.sslip.io' }}
-        run: >-
-          flutter build apk
-          --release
-          --split-per-abi
-          --build-number="$GITHUB_RUN_NUMBER"
-          --dart-define=API_BASE_URL="$API_BASE_URL"
+        run: |
+          test "${API_BASE_URL#https://}" != "$API_BASE_URL" || { echo "API_BASE_URL must use https://"; exit 1; }
+          flutter build apk \
+            --release \
+            --split-per-abi \
+            --build-number="$GITHUB_RUN_NUMBER" \
+            --dart-define=API_BASE_URL="$API_BASE_URL"
 
       - name: Upload release APKs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -215,6 +216,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
+          test "${API_BASE_URL#https://}" != "$API_BASE_URL" || { echo "API_BASE_URL must use https://"; exit 1; }
           python3 - <<'PY'
           import datetime, hashlib, json, os, re, subprocess
 
@@ -326,9 +328,10 @@ jobs:
             -mindepth 1 \
             -maxdepth 1 \
             -type d \
+            -user "$(id -un)" \
             -printf '%T@ %p\n' \
             | sort -nr \
             | tail -n +6 \
             | cut -d' ' -f2- \
-            | xargs -r rm -rf --
+            | xargs -r rm -rf -- || true
           REMOTE
