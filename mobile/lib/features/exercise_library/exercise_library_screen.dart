@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../models/exercise_catalog.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/muscle_body_map.dart';
 
 class ExerciseLibraryScreen extends StatefulWidget {
   const ExerciseLibraryScreen({
@@ -365,6 +366,13 @@ class ExerciseDetailScreen extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 22),
+          const EditorialSectionHeader(
+            title: '发力肌群',
+            meta: '深色为主导 · 浅色为协同',
+          ),
+          const SizedBox(height: 10),
+          ExerciseMuscleMapCard(entry: entry),
           const SizedBox(height: 22),
           const EditorialSectionHeader(title: '动作步骤'),
           const SizedBox(height: 10),

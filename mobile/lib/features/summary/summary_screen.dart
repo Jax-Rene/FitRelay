@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../models/coach_memory.dart';
 import '../../models/exercise_catalog.dart';
@@ -10,6 +9,7 @@ import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/muscle_body_map.dart';
 
 class SummaryScreen extends StatefulWidget {
   const SummaryScreen({
@@ -770,62 +770,17 @@ class _BodyFigure extends StatelessWidget {
   final Set<String> muscles;
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      SizedBox(
-        height: 146,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            SvgPicture.asset(
-              front
-                  ? 'assets/muscles/body_front.svg'
-                  : 'assets/muscles/body_back.svg',
-              colorFilter: ColorFilter.mode(
-                context.colors.bodySilhouette,
-                BlendMode.srcIn,
-              ),
-            ),
-            ...(front
-                    ? [
-                        if (muscles.contains('腿部')) 'front_legs.svg',
-                        if (muscles.contains('胸部')) 'front_chest.svg',
-                        if (muscles.contains('核心')) 'front_core.svg',
-                      ]
-                    : [
-                        if (muscles.contains('背部')) 'back_back.svg',
-                        if (muscles.contains('腿部')) 'back_legs.svg',
-                      ])
-                .map(
-                  (asset) => Opacity(
-                    opacity: asset.contains('core')
-                        ? .45
-                        : asset.contains('chest')
-                        ? .72
-                        : .95,
-                    child: SvgPicture.asset(
-                      'assets/muscles/$asset',
-                      colorFilter: ColorFilter.mode(
-                        context.colors.accent,
-                        BlendMode.srcIn,
-                      ),
-                    ),
-                  ),
-                ),
-          ],
-        ),
-      ),
-      const SizedBox(height: 6),
-      Text(
-        front ? '正面' : '背面',
-        style: TextStyle(
-          color: context.colors.muted,
-          fontSize: 11,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final regions = <String>{
+      for (final muscle in muscles)
+        ...MuscleRegions.regionsForSummaryMuscle(muscle),
+    };
+    return MuscleBodyFigure(
+      front: front,
+      primaryRegions: regions,
+      height: 146,
+    );
+  }
 }
 
 class _CoverageRow extends StatelessWidget {
