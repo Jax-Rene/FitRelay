@@ -389,7 +389,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _openRecord(WorkoutRecord record) async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => SummaryScreen.fromRecord(record)),
+      MaterialPageRoute(
+        builder: (_) => SummaryScreen.fromRecord(record, store: _store),
+      ),
     );
     await _loadRecords();
   }
@@ -689,7 +691,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     ? null
                     : () => Navigator.of(context).push<void>(
                         MaterialPageRoute(
-                          builder: (_) => HistoryScreen(records: _records),
+                          builder: (_) =>
+                              HistoryScreen(records: _records, store: _store),
                         ),
                       ),
                 style: TextButton.styleFrom(

@@ -19,18 +19,86 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  late List<WorkoutRecord> _records = List.of(widget.records);
   Map<String, ExerciseCapability> _capabilities = const {};
 
   @override
   void initState() {
     super.initState();
+    FitRelayStore.revision.addListener(_onStoreChanged);
     _loadCapabilities();
+  }
+
+  @override
+  void dispose() {
+    FitRelayStore.revision.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
+  void _onStoreChanged() {
+    if (!mounted) return;
+    _reloadFromStore();
+  }
+
+  Future<void> _reloadFromStore() async {
+    final results = await Future.wait([
+      _store.loadRecords(),
+      _store.loadCapabilities(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _records = results[0] as List<WorkoutRecord>;
+      _capabilities = results[1] as Map<String, ExerciseCapability>;
+    });
   }
 
   Future<void> _loadCapabilities() async {
     final caps = await _store.loadCapabilities();
     if (!mounted) return;
     setState(() => _capabilities = caps);
+  }
+
+  Future<bool> _showDeleteConfirmDialog() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('删除这条训练记录？'),
+        content: const Text('删除后将同步移除对应的动作能力统计，操作不可撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text(
+              '删除',
+              style: TextStyle(color: AppColors.danger),
+            ),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _performDelete(WorkoutRecord record) async {
+    await _store.deleteRecord(record.id);
+    if (!mounted) return;
+    setState(() {
+      _records = _records.where((item) => item.id != record.id).toList();
+    });
+    await _loadCapabilities();
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已删除训练记录')));
+  }
+
+  Future<void> _confirmAndDelete(WorkoutRecord record) async {
+    final confirmed = await _showDeleteConfirmDialog();
+    if (!confirmed || !mounted) return;
+    await _performDelete(record);
   }
 
   @override
@@ -58,7 +126,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         ),
         body: TabBarView(
           children: [
-            widget.records.isEmpty
+            _records.isEmpty
                 ? const Center(
                     child: Text(
                       '完成第一次训练后，记录会出现在这里。',
@@ -67,10 +135,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   )
                 : ListView.separated(
                     padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-                    itemCount: widget.records.length,
+                    itemCount: _records.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
-                      final record = widget.records[index];
+                      final record = _records[index];
                       final muscles = record.completedSetsByExercise.keys
                           .map(muscleForExercise)
                           .where((m) => m != '有氧' && m != '全身')
@@ -81,79 +149,121 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         if (muscles.isNotEmpty) muscles.take(3).join('/'),
                       ];
 
-                      return SoftCard(
-                        padding: const EdgeInsets.all(14),
-                        borderRadius: 18,
-                        onTap: () => Navigator.of(context).push<void>(
-                          MaterialPageRoute(
-                            builder: (_) => SummaryScreen.fromRecord(record),
+                      return Dismissible(
+                        key: ValueKey(record.id),
+                        direction: DismissDirection.endToStart,
+                        background: Container(
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.symmetric(horizontal: 22),
+                          decoration: BoxDecoration(
+                            color: AppColors.danger,
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.delete_outline_rounded,
+                                color: Colors.white,
+                                size: 20,
+                              ),
+                              SizedBox(width: 6),
+                              Text(
+                                '删除',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 48,
-                              height: 48,
-                              decoration: BoxDecoration(
-                                color: AppColors.panelSoft,
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    '${record.completedAt.day}',
-                                    style: const TextStyle(
-                                      color: AppColors.text,
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w800,
-                                      height: 1.05,
-                                      fontFeatures: AppTextStyles.tabular,
-                                    ),
-                                  ),
-                                  Text(
-                                    '${record.completedAt.month}月',
-                                    style: const TextStyle(
-                                      color: AppColors.muted,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
+                        confirmDismiss: (_) => _showDeleteConfirmDialog(),
+                        onDismissed: (_) => _performDelete(record),
+                        child: SoftCard(
+                          padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
+                          borderRadius: 18,
+                          onTap: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => SummaryScreen.fromRecord(
+                                record,
+                                store: _store,
                               ),
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    record.planTitle?.trim().isNotEmpty == true
-                                        ? record.planTitle!
-                                        : '训练记录',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 15,
-                                      color: AppColors.text,
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 48,
+                                height: 48,
+                                decoration: BoxDecoration(
+                                  color: AppColors.panelSoft,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(
+                                      '${record.completedAt.day}',
+                                      style: const TextStyle(
+                                        color: AppColors.text,
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w800,
+                                        height: 1.05,
+                                        fontFeatures: AppTextStyles.tabular,
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    subtitleParts.join(' · '),
-                                    style: const TextStyle(
-                                      color: AppColors.muted,
-                                      fontSize: 12,
-                                      fontFeatures: AppTextStyles.tabular,
+                                    Text(
+                                      '${record.completedAt.month}月',
+                                      style: const TextStyle(
+                                        color: AppColors.muted,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            const Icon(
-                              Icons.chevron_right_rounded,
-                              color: AppColors.muted,
-                            ),
-                          ],
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      record.planTitle?.trim().isNotEmpty ==
+                                              true
+                                          ? record.planTitle!
+                                          : '训练记录',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 15,
+                                        color: AppColors.text,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      subtitleParts.join(' · '),
+                                      style: const TextStyle(
+                                        color: AppColors.muted,
+                                        fontSize: 12,
+                                        fontFeatures: AppTextStyles.tabular,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: '删除记录',
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 19,
+                                  color: AppColors.muted,
+                                ),
+                                onPressed: () => _confirmAndDelete(record),
+                              ),
+                            ],
+                          ),
                         ),
                       );
                     },
