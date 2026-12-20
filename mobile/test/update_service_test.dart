@@ -99,4 +99,47 @@ void main() {
     );
     expect(await service.checkForUpdate(), isNull);
   });
+
+  test('normalizes Flutter split-per-abi version codes across ABIs', () async {
+    expect(
+      const AppVersionInfo(versionName: '1.0.17', versionCode: 2017).displayLabel,
+      'v1.0.17 (Build 17)',
+    );
+
+    final newerArm64 = UpdateService(
+      client: mockVersionClient(2017),
+      baseUrl: 'https://api.test',
+      platform: _FakeUpdatePlatform(
+        const AppVersionInfo(versionName: '1.0.0', versionCode: 2012),
+      ),
+    );
+    expect((await newerArm64.checkForUpdate())!.hasUpdate, isTrue);
+
+    final sameArm64 = UpdateService(
+      client: mockVersionClient(2017),
+      baseUrl: 'https://api.test',
+      platform: _FakeUpdatePlatform(
+        const AppVersionInfo(versionName: '1.0.17', versionCode: 2017),
+      ),
+    );
+    expect((await sameArm64.checkForUpdate())!.hasUpdate, isFalse);
+
+    final sameCrossAbi = UpdateService(
+      client: mockVersionClient(2017),
+      baseUrl: 'https://api.test',
+      platform: _FakeUpdatePlatform(
+        const AppVersionInfo(versionName: '1.0.17', versionCode: 4017),
+      ),
+    );
+    expect((await sameCrossAbi.checkForUpdate())!.hasUpdate, isFalse);
+
+    final newerCrossAbi = UpdateService(
+      client: mockVersionClient(2018),
+      baseUrl: 'https://api.test',
+      platform: _FakeUpdatePlatform(
+        const AppVersionInfo(versionName: '1.0.17', versionCode: 4017),
+      ),
+    );
+    expect((await newerCrossAbi.checkForUpdate())!.hasUpdate, isTrue);
+  });
 }

@@ -8,13 +8,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
 
+/// Flutter's `--split-per-abi` Gradle plugin overrides Android `versionCode` to
+/// `abiVersionCode * 1000 + buildNumber` (1xxx armeabi-v7a, 2xxx arm64-v8a,
+/// 4xxx x86_64). Extract the logical build number so comparisons and labels
+/// stay consistent across ABIs and raw build numbers.
+int effectiveBuildNumber(int versionCode) =>
+    versionCode >= 1000 && versionCode < 5000 ? versionCode % 1000 : versionCode;
+
 class AppVersionInfo {
   const AppVersionInfo({required this.versionName, required this.versionCode});
 
   final String versionName;
   final int versionCode;
 
-  String get displayLabel => 'v$versionName (Build $versionCode)';
+  String get displayLabel =>
+      'v$versionName (Build ${effectiveBuildNumber(versionCode)})';
 }
 
 class AppUpdateRelease {
@@ -185,7 +193,9 @@ class UpdateService {
     final payload = jsonDecode(response.body) as Map<String, dynamic>;
     final latest = AppUpdateRelease.fromJson(payload);
 
-    final isNewer = latest.versionCode > local.versionCode;
+    final isNewer =
+        effectiveBuildNumber(latest.versionCode) >
+        effectiveBuildNumber(local.versionCode);
     if (!isNewer) {
       unawaited(_cleanupCachedApks());
       return UpdateCheckResult(current: local, latest: latest, hasUpdate: false);
