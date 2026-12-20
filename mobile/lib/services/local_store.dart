@@ -298,6 +298,76 @@ class FitRelayStore {
     revision.value++;
   }
 
+  Future<void> deleteRecord(String recordId) async {
+    await _historyStore.delete(recordId);
+    final prefs = await SharedPreferences.getInstance();
+    final allRecords = await _historyStore.load();
+
+    final capabilities = _deriveCapabilities(allRecords);
+    if (capabilities.isEmpty) {
+      await prefs.remove(_capabilitiesKey);
+    } else {
+      await prefs.setString(
+        _capabilitiesKey,
+        jsonEncode(capabilities.map((k, v) => MapEntry(k, v.toJson()))),
+      );
+    }
+
+    if (allRecords.isEmpty) {
+      await prefs.remove(_muscleStatesKey);
+    } else {
+      final muscleStates = _computeMuscleStates(allRecords, DateTime.now());
+      await prefs.setString(
+        _muscleStatesKey,
+        jsonEncode(muscleStates.map((s) => s.toJson()).toList()),
+      );
+    }
+    revision.value++;
+  }
+
+  static Map<String, ExerciseCapability> _deriveCapabilities(
+    List<WorkoutRecord> records,
+  ) {
+    final sorted = [...records]
+      ..sort((a, b) => a.completedAt.compareTo(b.completedAt));
+    final capabilities = <String, ExerciseCapability>{};
+    for (final record in sorted) {
+      final bySlug = <String, List<CompletedSetLog>>{};
+      for (final log in record.setLogs) {
+        bySlug.putIfAbsent(log.exerciseSlug, () => []).add(log);
+      }
+      for (final entry in bySlug.entries) {
+        final slug = entry.key;
+        final logs = entry.value;
+        if (logs.isEmpty) continue;
+        final bestLog = logs.reduce(
+          (a, b) => a.loadKg > b.loadKg
+              ? a
+              : (a.loadKg == b.loadKg && a.reps > b.reps ? a : b),
+        );
+        final efforts =
+            logs.map((l) => l.effort).whereType<SetEffort>().toList();
+        final typicalEffort = _dominantEffort(efforts);
+        final previous = capabilities[slug];
+        final easyCount = typicalEffort == SetEffort.easy
+            ? (previous?.consecutiveEasyCount ?? 0) + 1
+            : 0;
+        final confidence =
+            ((previous?.confidence ?? 0.4) + 0.15).clamp(0.4, 0.95);
+        capabilities[slug] = ExerciseCapability(
+          exerciseSlug: slug,
+          lastLoadKg: bestLog.loadKg,
+          lastReps: bestLog.reps,
+          typicalEffort: typicalEffort ?? previous?.typicalEffort,
+          consecutiveEasyCount: easyCount,
+          confidence: confidence,
+          lastPerformedAtMs: record.completedAt.millisecondsSinceEpoch,
+        );
+      }
+    }
+    return capabilities;
+  }
+
   static List<Map<String, String>> buildComparableHistory(
     List<CompletedSetLog> currentLogs,
     Map<String, ExerciseCapability> previousCapabilities,

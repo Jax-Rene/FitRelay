@@ -26,6 +26,7 @@ class SummaryScreen extends StatefulWidget {
     this.endedEarly = false,
     this.savedHeadline,
     this.savedFactualMessage,
+    this.recordId,
     this.store,
   });
 
@@ -41,9 +42,13 @@ class SummaryScreen extends StatefulWidget {
   final bool endedEarly;
   final String? savedHeadline;
   final String? savedFactualMessage;
+  final String? recordId;
   final FitRelayStore? store;
 
-  factory SummaryScreen.fromRecord(WorkoutRecord record) => SummaryScreen(
+  factory SummaryScreen.fromRecord(
+    WorkoutRecord record, {
+    FitRelayStore? store,
+  }) => SummaryScreen(
     completedSets: record.completedSets,
     durationSeconds: record.durationSeconds,
     completedSetsByExercise: record.completedSetsByExercise,
@@ -56,6 +61,8 @@ class SummaryScreen extends StatefulWidget {
     endedEarly: record.endedEarly,
     savedHeadline: record.headline,
     savedFactualMessage: record.factualMessage,
+    recordId: record.id,
+    store: store,
   );
 
   @override
@@ -210,6 +217,38 @@ class _SummaryScreenState extends State<SummaryScreen> {
     return '完成 ${widget.completedSets} 个有效组，训练已记录。';
   }
 
+  Future<void> _confirmAndDeleteRecord() async {
+    final id = widget.recordId;
+    if (id == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('删除这条训练记录？'),
+        content: const Text('删除后将同步移除对应的动作能力统计，操作不可撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text(
+              '删除',
+              style: TextStyle(color: AppColors.danger),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _store.deleteRecord(id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已删除训练记录')));
+    Navigator.of(context).pop(true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasCompletedWork = widget.completedSets > 0;
@@ -224,17 +263,35 @@ class _SummaryScreenState extends State<SummaryScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
                 children: [
                   if (widget.reviewOnly) ...[
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: () => Navigator.pop(context),
-                        style: TextButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(0, 36),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        TextButton.icon(
+                          onPressed: () => Navigator.pop(context),
+                          style: TextButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            minimumSize: const Size(0, 36),
+                          ),
+                          icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                          label: const Text('训练记录'),
                         ),
-                        icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                        label: const Text('训练记录'),
-                      ),
+                        if (widget.recordId != null)
+                          TextButton.icon(
+                            onPressed: _confirmAndDeleteRecord,
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppColors.danger,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              minimumSize: const Size(0, 36),
+                            ),
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                            ),
+                            label: const Text('删除'),
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 10),
                   ],

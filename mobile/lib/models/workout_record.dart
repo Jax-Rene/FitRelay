@@ -461,6 +461,28 @@ class WorkoutHistoryStore {
     );
   }
 
+  Future<void> delete(String id) async {
+    final preferences = await SharedPreferences.getInstance();
+    final remaining = (await load()).where((item) => item.id != id).toList();
+    await preferences.setStringList(
+      _recordsKey,
+      remaining.map((item) => jsonEncode(item.toJson())).toList(),
+    );
+    if (remaining.isEmpty) {
+      await preferences.remove('last_completed_sets');
+      await preferences.remove('last_duration_seconds');
+      await preferences.remove('last_completed_at_ms');
+    } else {
+      final latest = remaining.first;
+      await preferences.setInt('last_completed_sets', latest.completedSets);
+      await preferences.setInt('last_duration_seconds', latest.durationSeconds);
+      await preferences.setInt(
+        'last_completed_at_ms',
+        latest.completedAt.millisecondsSinceEpoch,
+      );
+    }
+  }
+
   Future<void> migrateLegacyRecord() async {
     final preferences = await SharedPreferences.getInstance();
     if ((preferences.getStringList(_recordsKey) ?? const []).isNotEmpty) return;
