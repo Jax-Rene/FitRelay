@@ -264,3 +264,317 @@ func TestDeepSeekPlanOutsideCatalogFallsBack(t *testing.T) {
 		t.Fatalf("AI run status=%s want=fallback", status)
 	}
 }
+
+func TestHighRiskStopGuidance(t *testing.T) {
+	_, handler := testServer(t)
+	token := installForTest(t, handler)
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "chest pain keyword",
+			body: `{"request_id":"req_stop_1","checkin":{"raw_text":"今天有点胸痛，还有30分钟","available_minutes":30,"energy_level":3,"pain":[]}}`,
+		},
+		{
+			name: "high severity pain",
+			body: `{"request_id":"req_stop_2","checkin":{"raw_text":"今天想练背","available_minutes":30,"energy_level":3,"pain":[{"area":"腰","severity":4}]}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", bytes.NewBufferString(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK || !bytes.Contains(resp.Body.Bytes(), []byte(`"result_type":"stop_and_seek_help"`)) {
+				t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+			}
+		})
+	}
+}
+
+func TestInviteCodeValidation(t *testing.T) {
+	s, handler := testServer(t)
+
+	badReq := httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"INVALID-CODE","platform":"android","app_version":"0.2.0"}`))
+	badResp := httptest.NewRecorder()
+	handler.ServeHTTP(badResp, badReq)
+	if badResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid invite code, got %d body=%s", badResp.Code, badResp.Body.String())
+	}
+
+	now := time.Now().UnixMilli()
+	if _, err := s.db.Exec(
+		`INSERT INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms) VALUES(?,?,?,?,?,?,?)`,
+		"inv_once", tokenHash("ONCE-ONLY"), "test", 1, 0, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"ONCE-ONLY","platform":"android","app_version":"0.2.0"}`)))
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first use expected 201, got %d body=%s", first.Code, first.Body.String())
+	}
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"ONCE-ONLY","platform":"android","app_version":"0.2.0"}`)))
+	if second.Code != http.StatusBadRequest {
+		t.Fatalf("exhausted invite expected 400, got %d body=%s", second.Code, second.Body.String())
+	}
+}
+
+func TestRateLimiting(t *testing.T) {
+	t.Setenv("RATE_LIMIT_PER_MIN", "2")
+	_, handler := testServer(t)
+	token := installForTest(t, handler)
+
+	for i := 1; i <= 3; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/v1/coach/summaries", bytes.NewBufferString(`{"request_id":"req_rl","session":{"actual_duration_seconds":600,"completed_sets":3,"skipped_items":0,"cardio_minutes":0,"muscle_coverage":{}},"comparable_history":[]}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if i <= 2 && resp.Code != http.StatusOK {
+			t.Fatalf("call %d expected 200, got %d", i, resp.Code)
+		}
+		if i == 3 && resp.Code != http.StatusTooManyRequests {
+			t.Fatalf("call %d expected 429, got %d body=%s", i, resp.Code, resp.Body.String())
+		}
+	}
+}
+
+func TestAdjustmentPreservesCurrentPlan(t *testing.T) {
+	_, handler := testServer(t)
+	token := installForTest(t, handler)
+	body := `{
+		"request_id":"req_adj_keep",
+		"current_plan":{
+			"title":"我的上肢训练",
+			"exercises":[
+				{"item_id":"item_1","exercise_slug":"machine_chest_press","sets":3,"rest_seconds":90},
+				{"item_id":"item_2","exercise_slug":"lat_pulldown","sets":3,"rest_seconds":90},
+				{"item_id":"item_3","exercise_slug":"leg_press","sets":3,"rest_seconds":90},
+				{"item_id":"item_4","exercise_slug":"machine_leg_curl","sets":2,"rest_seconds":75}
+			]
+		},
+		"completed_item_ids":["item_1"],
+		"adjustment":{"type":"shorten","remaining_minutes":15}
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/coach/adjustments", bytes.NewBufferString(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("adjust status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var envelope struct {
+		Plan struct {
+			Exercises []map[string]any `json:"exercises"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope.Plan.Exercises) != 3 {
+		t.Fatalf("expected 1 completed + 2 remaining = 3 exercises, got %d", len(envelope.Plan.Exercises))
+	}
+	if envelope.Plan.Exercises[0]["item_id"] != "item_1" || envelope.Plan.Exercises[0]["sets"].(float64) != 3 {
+		t.Fatalf("completed item was modified: %#v", envelope.Plan.Exercises[0])
+	}
+	if envelope.Plan.Exercises[1]["sets"].(float64) != 2 {
+		t.Fatalf("remaining item sets should be capped to 2, got %#v", envelope.Plan.Exercises[1])
+	}
+}
+
+func geminiStub(t *testing.T, status, content string, inspect func(geminiInteractionRequest, *http.Request)) (*httptest.Server, *geminiClient) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request geminiInteractionRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode Gemini upstream request: %v", err)
+		}
+		if inspect != nil {
+			inspect(request, r)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":     "int_test_123",
+			"status": status,
+			"steps": []any{
+				map[string]any{
+					"type": "model_output",
+					"content": []any{
+						map[string]any{"type": "text", "text": content},
+					},
+				},
+			},
+		})
+	}))
+	client := &geminiClient{
+		apiKey:     "test-gemini-key",
+		baseURL:    upstream.URL,
+		apiVersion: "v1",
+		model:      "gemini-4-hydrogen",
+		client:     &http.Client{Timeout: time.Second},
+	}
+	return upstream, client
+}
+
+func TestGeminiPlanIsValidatedAndReturned(t *testing.T) {
+	aiContent := `{"plan_id":"ignored","title":"30 分钟 Gemini 全身训练","session_type":"full_body","goal_summary":"覆盖主要肌群。","coach_message":"动作稳定优先。","estimated_minutes":30,"intensity_guidance":"每组保留 3 次余力。","exercises":[{"item_id":"item_1","order_index":0,"block_type":"strength","exercise_slug":"leg_press","sets":3,"reps_min":10,"reps_max":12,"target_rir":3,"rest_seconds":90,"load_basis":"explore","cue":"腰臀贴紧靠背。","alternative_slugs":[]}]}`
+	upstream, ai := geminiStub(t, "completed", aiContent, func(req geminiInteractionRequest, httpReq *http.Request) {
+		if httpReq.URL.Path != "/v1/interactions" {
+			t.Errorf("unexpected Gemini path: %s", httpReq.URL.Path)
+		}
+		if httpReq.Header.Get("x-goog-api-key") != "test-gemini-key" {
+			t.Error("missing x-goog-api-key header")
+		}
+		if req.Store {
+			t.Error("store must be false for user workout requests")
+		}
+		if req.Model != "gemini-4-hydrogen" {
+			t.Errorf("model=%q want=gemini-4-hydrogen", req.Model)
+		}
+		if req.ResponseFormat == nil || req.ResponseFormat.MimeType != "application/json" || req.ResponseFormat.Schema == nil {
+			t.Errorf("unexpected response_format: %#v", req.ResponseFormat)
+		}
+		if !strings.Contains(req.SystemInstruction, "随练 AI") {
+			t.Error("missing system_instruction")
+		}
+		if !strings.Contains(req.Input, "今天用 Gemini 练") {
+			t.Error("raw check-in text missing from Gemini input")
+		}
+	})
+	defer upstream.Close()
+
+	s, handler := testServer(t)
+	s.ai = ai
+	token := installForTest(t, handler)
+	body := `{"request_id":"req_gemini_plan","locale":"zh-CN","timezone":"Asia/Shanghai","profile":{"primary_goal":"maintain_muscle"},"checkin":{"raw_text":"今天用 Gemini 练","available_minutes":30,"energy_level":3,"pain":[],"wanted_focus":["full_body"],"avoided_focus":[]},"muscle_states":[],"exercise_capabilities":[],"available_exercise_slugs":["leg_press"]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", bytes.NewBufferString(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK || !bytes.Contains(resp.Body.Bytes(), []byte(`"source":"ai"`)) {
+		t.Fatalf("plan status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var provider, model, status string
+	if err := s.db.QueryRow(`SELECT provider, model, status FROM ai_runs WHERE request_id=?`, "req_gemini_plan").Scan(&provider, &model, &status); err != nil {
+		t.Fatal(err)
+	}
+	if provider != "gemini" || model != "gemini-4-hydrogen" || status != "succeeded" {
+		t.Fatalf("unexpected AI run metadata: provider=%s model=%s status=%s", provider, model, status)
+	}
+}
+
+func TestGeminiAdjustmentAndSummary(t *testing.T) {
+	adjustContent := `{"plan_id":"ignored","title":"缩短版训练","session_type":"mixed","goal_summary":"精简剩余训练。","coach_message":"保留核心动作。","estimated_minutes":15,"intensity_guidance":"保持余力。","exercises":[{"item_id":"item_1","order_index":0,"block_type":"strength","exercise_slug":"leg_press","sets":2,"reps_min":10,"reps_max":12,"target_rir":3,"rest_seconds":90,"load_basis":"explore","cue":"稳定控制。","alternative_slugs":[]}]}`
+	adjUpstream, adjAI := geminiStub(t, "completed", adjustContent, nil)
+	defer adjUpstream.Close()
+
+	s, handler := testServer(t)
+	s.ai = adjAI
+	token := installForTest(t, handler)
+	adjBody := `{"request_id":"req_gem_adj","current_plan":{"exercises":[{"exercise_slug":"leg_press"}]},"adjustment":{"type":"shorten","remaining_minutes":15}}`
+	adjReq := httptest.NewRequest(http.MethodPost, "/v1/coach/adjustments", bytes.NewBufferString(adjBody))
+	adjReq.Header.Set("Authorization", "Bearer "+token)
+	adjResp := httptest.NewRecorder()
+	handler.ServeHTTP(adjResp, adjReq)
+	if adjResp.Code != http.StatusOK || !bytes.Contains(adjResp.Body.Bytes(), []byte(`"source":"ai"`)) {
+		t.Fatalf("adjust status=%d body=%s", adjResp.Code, adjResp.Body.String())
+	}
+
+	sumContent := `{"headline":"稳步完成恢复训练。","factual_message":"本次实际完成 6 个有效组。","grounded_facts":["本次实际完成 6 个有效组。"]}`
+	sumUpstream, sumAI := geminiStub(t, "completed", sumContent, nil)
+	defer sumUpstream.Close()
+	s.ai = sumAI
+	sumBody := `{"request_id":"req_gem_sum","session":{"actual_duration_seconds":1800,"completed_sets":6,"skipped_items":0,"cardio_minutes":0,"muscle_coverage":{}},"comparable_history":[]}`
+	sumReq := httptest.NewRequest(http.MethodPost, "/v1/coach/summaries", bytes.NewBufferString(sumBody))
+	sumReq.Header.Set("Authorization", "Bearer "+token)
+	sumResp := httptest.NewRecorder()
+	handler.ServeHTTP(sumResp, sumReq)
+	if sumResp.Code != http.StatusOK || !bytes.Contains(sumResp.Body.Bytes(), []byte(`"source":"ai"`)) {
+		t.Fatalf("summary status=%d body=%s", sumResp.Code, sumResp.Body.String())
+	}
+}
+
+func TestGeminiIncompleteOrUnknownExerciseFallsBack(t *testing.T) {
+	t.Run("incomplete status", func(t *testing.T) {
+		upstream, ai := geminiStub(t, "incomplete", `{}`, nil)
+		defer upstream.Close()
+		s, handler := testServer(t)
+		s.ai = ai
+		token := installForTest(t, handler)
+		req := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", bytes.NewBufferString(`{"request_id":"req_gem_inc","checkin":{"available_minutes":30,"energy_level":3,"pain":[]},"available_exercise_slugs":["leg_press"]}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK || !bytes.Contains(resp.Body.Bytes(), []byte(`"source":"deterministic_fallback"`)) {
+			t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		var provider, status string
+		if err := s.db.QueryRow(`SELECT provider, status FROM ai_runs WHERE request_id=?`, "req_gem_inc").Scan(&provider, &status); err != nil {
+			t.Fatal(err)
+		}
+		if provider != "gemini" || status != "fallback" {
+			t.Fatalf("unexpected run metadata: provider=%s status=%s", provider, status)
+		}
+	})
+
+	t.Run("unknown exercise", func(t *testing.T) {
+		bad := `{"plan_id":"x","title":"计划","session_type":"full_body","goal_summary":"g","coach_message":"c","estimated_minutes":25,"intensity_guidance":"i","exercises":[{"item_id":"item_1","order_index":0,"block_type":"strength","exercise_slug":"not_in_catalog","sets":3,"reps_min":10,"reps_max":12,"target_rir":3,"rest_seconds":90,"load_basis":"explore","cue":"c","alternative_slugs":[]}]}`
+		upstream, ai := geminiStub(t, "completed", bad, nil)
+		defer upstream.Close()
+		s, handler := testServer(t)
+		s.ai = ai
+		token := installForTest(t, handler)
+		req := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", bytes.NewBufferString(`{"request_id":"req_gem_unk","checkin":{"available_minutes":30,"energy_level":3,"pain":[]},"available_exercise_slugs":["leg_press"]}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK || !bytes.Contains(resp.Body.Bytes(), []byte(`"source":"deterministic_fallback"`)) {
+			t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+		}
+	})
+}
+
+func TestAIClientSelectionFromEnv(t *testing.T) {
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		for _, k := range []string{"LLM_PROVIDER", "LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_MODEL", "GEMINI_API_VERSION", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL"} {
+			t.Setenv(k, "")
+		}
+	}
+
+	t.Run("auto selects gemini when GEMINI_API_KEY present", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("GEMINI_API_KEY", "gkey")
+		t.Setenv("GEMINI_API_VERSION", "v1beta")
+		client := newAIClientFromEnv()
+		if client == nil || client.providerName() != "gemini" || client.modelName() != "gemini-4-hydrogen" {
+			t.Fatalf("unexpected client: %#v", client)
+		}
+		gc := client.(*geminiClient)
+		if gc.apiVersion != "v1beta" {
+			t.Fatalf("apiVersion=%q want=v1beta", gc.apiVersion)
+		}
+	})
+
+	t.Run("explicit deepseek", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("LLM_PROVIDER", "deepseek")
+		t.Setenv("DEEPSEEK_API_KEY", "dkey")
+		client := newAIClientFromEnv()
+		if client == nil || client.providerName() != "deepseek" {
+			t.Fatalf("unexpected client: %#v", client)
+		}
+	})
+
+	t.Run("explicit rules disables AI even with key", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("LLM_PROVIDER", "rules")
+		t.Setenv("GEMINI_API_KEY", "gkey")
+		if client := newAIClientFromEnv(); client != nil {
+			t.Fatalf("expected nil client for rules mode, got %#v", client)
+		}
+	})
+}

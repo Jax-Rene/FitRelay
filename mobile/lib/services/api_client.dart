@@ -4,25 +4,39 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../models/workout_record.dart';
+import '../models/coach_memory.dart';
+import '../models/exercise_catalog.dart';
 import '../models/workout_plan.dart';
+import '../models/workout_record.dart';
+import 'checkin_parser.dart';
+import 'local_planner.dart';
+import 'local_store.dart';
 
 class ApiClient {
   static const productionBaseUrl =
       'https://fitrelay-api.43-155-164-131.sslip.io';
 
-  ApiClient({http.Client? client, String? baseUrl, this.onFallback})
-    : _client = client ?? http.Client(),
-      baseUrl =
-          baseUrl ??
-          const String.fromEnvironment(
-            'API_BASE_URL',
-            defaultValue: productionBaseUrl,
-          );
+  ApiClient({
+    http.Client? client,
+    String? baseUrl,
+    this.onFallback,
+    FitRelayStore? store,
+    WorkoutPlanner? localPlanner,
+  }) : _client = client ?? http.Client(),
+       baseUrl =
+           baseUrl ??
+           const String.fromEnvironment(
+             'API_BASE_URL',
+             defaultValue: productionBaseUrl,
+           ),
+       _store = store ?? FitRelayStore(),
+       _localPlanner = localPlanner ?? const LocalWorkoutPlanner();
 
   final http.Client _client;
   final String baseUrl;
   final void Function(Object error)? onFallback;
+  final FitRelayStore _store;
+  final WorkoutPlanner _localPlanner;
 
   Future<String> _token() async {
     final preferences = await SharedPreferences.getInstance();
@@ -36,10 +50,10 @@ class ApiClient {
           body: jsonEncode({
             'invite_code': 'EARLY-ACCESS-001',
             'platform': 'android',
-            'app_version': '0.1.0',
+            'app_version': '0.2.0',
           }),
         )
-        .timeout(const Duration(seconds: 25));
+        .timeout(const Duration(seconds: 15));
     if (response.statusCode != 201) {
       throw ApiException('无法初始化客户端', response.statusCode);
     }
@@ -50,12 +64,66 @@ class ApiClient {
     return token;
   }
 
-  Future<WorkoutPlan> generatePlan(String rawText) async {
+  Future<PlanGenerationResult> generatePlanResult(
+    String rawText, {
+    int? overrideMinutes,
+    int? overrideEnergy,
+    List<String>? wantedFocus,
+    List<String>? avoidedFocus,
+    List<String>? painAreas,
+  }) async {
+    final parsed = CheckInParser.parse(
+      rawText,
+      overrideMinutes: overrideMinutes,
+      overrideEnergy: overrideEnergy,
+      overrideWanted: wantedFocus,
+      overrideAvoided: avoidedFocus,
+      overridePainAreas: painAreas,
+    );
+    if (parsed.isHighRisk) {
+      return StopGuidanceResult(
+        reasonCode: parsed.highRiskReason!,
+        message: parsed.highRiskMessage ?? '今天建议先停止训练并咨询专业人士。',
+      );
+    }
+
+    final now = DateTime.now();
+    final profileModel = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    final history = await _store.loadRecords();
+    final capabilities = await _store.loadCapabilities();
+    final muscleStates = await _store.loadMuscleStates();
+    final daysSinceLast = _daysSinceLastWorkout(history, now);
+
+    final profileContext = _profileContext(profileModel, memories);
+    final constraints = (profileContext['constraints'] as List<dynamic>)
+        .map((e) => e.toString())
+        .toSet();
+    final preferences = (profileContext['preferences'] as List<dynamic>)
+        .map((e) => e.toString())
+        .toList();
+
+    final candidateSlugs = selectCandidateExerciseSlugs(
+      avoidedAreas: parsed.painAreas.toSet(),
+      constraints: constraints,
+      preferences: preferences,
+      wantedFocus: parsed.wantedFocus,
+      avoidedFocus: parsed.avoidedFocus,
+      maxCount: 50,
+    );
+
+    final planningContext = WorkoutPlanningContext(
+      profile: profileModel,
+      parsedCheckIn: parsed,
+      daysSinceLastWorkout: daysSinceLast,
+      memories: memories,
+      capabilities: capabilities,
+      muscleStates: muscleStates,
+      fallbackNotice: '离线或 AI 教练暂不可用，已使用本机规则生成今日计划。',
+    );
+
     try {
       final token = await _token();
-      final preferences = await SharedPreferences.getInstance();
-      final profile = _profileContext(preferences);
-      final history = await WorkoutHistoryStore().load();
       final response = await _client
           .post(
             Uri.parse('$baseUrl/v1/coach/plans'),
@@ -67,141 +135,214 @@ class ApiClient {
               'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
               'locale': 'zh-CN',
               'timezone': 'Asia/Shanghai',
-              'catalog_version': 1,
-              'profile': profile,
-              'checkin': {
-                'raw_text': rawText,
-                'available_minutes': _minutesFrom(rawText),
-                'energy_level': 3,
-                'days_since_last_workout': _daysSinceLastWorkout(history),
-                'pain': [],
-                'wanted_focus': ['full_body'],
-                'avoided_focus': [],
-              },
-              'muscle_states': [],
-              'exercise_capabilities': [],
-              'available_exercise_slugs': exerciseNames.keys.toList(),
+              'catalog_version': 2,
+              'profile': profileContext,
+              'checkin': parsed.toCheckInJson(daysSinceLast),
+              'muscle_states': muscleStates
+                  .map((state) => state.toApiJson(now))
+                  .toList(),
+              'exercise_capabilities': capabilities.values
+                  .take(60)
+                  .map((cap) => cap.toApiJson(now))
+                  .toList(),
+              'available_exercise_slugs': candidateSlugs,
             }),
           )
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 25));
+
       if (response.statusCode != 200) {
         throw ApiException('计划生成失败', response.statusCode);
       }
-      final plan = WorkoutPlan.fromEnvelope(
-        jsonDecode(response.body) as Map<String, dynamic>,
-      );
-      if (plan.source != 'ai' && plan.source != 'repaired_ai') {
-        throw const ApiException('AI 生成结果未通过安全校验，请重试', 503);
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (body['result_type'] == 'stop_and_seek_help') {
+        return StopGuidanceResult(
+          reasonCode: (body['reason_code'] as String?) ?? 'safety_stop',
+          message:
+              (body['message'] as String?) ?? '今天先不要训练。持续不适请咨询医生或康复师。',
+        );
       }
-      return plan;
+      final plan = WorkoutPlan.fromEnvelope(body);
+      if (plan.source != 'ai' && plan.source != 'repaired_ai') {
+        final fallback = await _localPlanner.generate(planningContext);
+        onFallback?.call(const ApiException('AI 生成结果未通过安全校验，已切换本机规则', 503));
+        return fallback;
+      }
+      return WorkoutPlanResult(plan);
     } catch (error) {
       onFallback?.call(error);
-      if (error is ApiException) rethrow;
-      throw const ApiException('暂时无法连接 AI 教练，请检查网络后重试', 0);
+      return _localPlanner.generate(planningContext);
     }
+  }
+
+  Future<WorkoutPlan> generatePlan(String rawText) async {
+    final result = await generatePlanResult(rawText);
+    return switch (result) {
+      WorkoutPlanResult(:final plan) => plan,
+      StopGuidanceResult(:final message) => throw ApiException(message, 422),
+    };
   }
 
   Future<Map<String, dynamic>> createSummary({
     required int seconds,
     required int completedSets,
+    Map<String, double> muscleCoverage = const {},
+    int skippedItems = 0,
+    int cardioMinutes = 0,
+    List<Map<String, String>> comparableHistory = const [],
+    List<String> notes = const [],
   }) async {
     try {
       final token = await _token();
-      final response = await _client.post(
-        Uri.parse('$baseUrl/v1/coach/summaries'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: jsonEncode({
-          'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
-          'session': {
-            'actual_duration_seconds': seconds,
-            'completed_sets': completedSets,
-            'skipped_items': 0,
-            'cardio_minutes': 0,
-            'muscle_coverage': {'legs': 80, 'back': 70, 'chest': 60},
-          },
-          'comparable_history': [],
-        }),
-      );
+      final response = await _client
+          .post(
+            Uri.parse('$baseUrl/v1/coach/summaries'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
+              'session': {
+                'actual_duration_seconds': seconds,
+                'completed_sets': completedSets,
+                'skipped_items': skippedItems,
+                'cardio_minutes': cardioMinutes,
+                'muscle_coverage': muscleCoverage,
+                if (notes.isNotEmpty) 'notes': notes,
+              },
+              'comparable_history': comparableHistory,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
     } catch (error) {
       onFallback?.call(error);
     }
+    final localFact = comparableHistory.isNotEmpty
+        ? (comparableHistory.first['fact'] ?? '本次实际完成 $completedSets 个有效组。')
+        : '本次实际完成 $completedSets 个有效组。';
     return {
-      'headline': '一次有效的恢复训练。',
-      'factual_message': '本次实际完成 $completedSets 个有效组。',
+      'headline': completedSets <= 0
+          ? '今天先到这里。'
+          : '完成 $completedSets 个有效组，训练已记录。',
+      'factual_message': localFact,
+      'grounded_facts': [localFact],
+      'memory_candidates': const [],
       'source': 'local_fallback',
     };
   }
 
-  Future<WorkoutPlan> shortenPlan(WorkoutPlan current, int minutes) async {
+  Future<WorkoutPlan> adjustPlan(
+    WorkoutPlan current, {
+    required String type,
+    int? remainingMinutes,
+    String? avoidArea,
+    String? targetItemId,
+    String? rawText,
+    List<String> completedItemIds = const [],
+    Set<int> completedExerciseIndices = const {},
+  }) async {
+    final profileModel = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    final capabilities = await _store.loadCapabilities();
+    final constraints = <String>{
+      if (profileModel.limitation != '暂无' &&
+          profileModel.limitation.isNotEmpty)
+        profileModel.limitation,
+      ...memories
+          .where((m) => m.type == MemoryType.constraint)
+          .map((m) => m.content),
+    };
+
     try {
       final token = await _token();
-      final response = await _client.post(
-        Uri.parse('$baseUrl/v1/coach/adjustments'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-        body: jsonEncode({
-          'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
-          'catalog_version': 1,
-          'current_plan': {
-            'plan_id': current.id,
-            'title': current.title,
-            'estimated_minutes': current.estimatedMinutes,
-            'exercises': current.exercises
-                .map((exercise) => {'exercise_slug': exercise.slug})
-                .toList(),
-          },
-          'completed_item_ids': [],
-          'adjustment': {
-            'type': 'shorten',
-            'remaining_minutes': minutes,
-            'raw_text': '临时只剩 $minutes 分钟。',
-          },
-        }),
-      );
+      final response = await _client
+          .post(
+            Uri.parse('$baseUrl/v1/coach/adjustments'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
+              'catalog_version': 2,
+              'current_plan': current.toJson(),
+              'completed_item_ids': completedItemIds,
+              'adjustment': {
+                'type': type,
+                'remaining_minutes': ?remainingMinutes,
+                'target_item_id': ?targetItemId,
+                if (avoidArea != null && avoidArea.isNotEmpty)
+                  'avoid_area': avoidArea,
+                if (rawText != null && rawText.isNotEmpty) 'raw_text': rawText,
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
       if (response.statusCode == 200) {
-        return WorkoutPlan.fromEnvelope(
-          jsonDecode(response.body) as Map<String, dynamic>,
-        );
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        final plan = WorkoutPlan.fromEnvelope(body);
+        if (plan.source == 'ai' || plan.source == 'repaired_ai') {
+          return plan;
+        }
       }
     } catch (error) {
       onFallback?.call(error);
     }
-    final fallback = fallbackPlan(minutes);
-    return WorkoutPlan(
-      id: fallback.id,
-      title: '缩短版全身训练',
-      goalSummary: fallback.goalSummary,
-      coachMessage: '已按剩余 $minutes 分钟重排，保留三个主要动作。',
-      estimatedMinutes: minutes,
-      source: fallback.source,
-      exercises: fallback.exercises.take(minutes <= 20 ? 2 : 3).toList(),
+
+    return _localPlanner.adjust(
+      current,
+      WorkoutAdjustmentRequest(
+        type: type,
+        remainingMinutes: remainingMinutes,
+        targetItemId: targetItemId,
+        avoidArea: avoidArea,
+        rawText: rawText,
+      ),
+      completedExerciseIndices: completedExerciseIndices,
+      constraints: constraints,
+      capabilities: capabilities,
     );
   }
 
-  static int _minutesFrom(String text) {
-    final match = RegExp(r'(\d{2,3})\s*分钟').firstMatch(text);
-    return int.tryParse(match?.group(1) ?? '')?.clamp(10, 120) ?? 60;
-  }
+  Future<WorkoutPlan> shortenPlan(WorkoutPlan current, int minutes) =>
+      adjustPlan(
+        current,
+        type: 'shorten',
+        remainingMinutes: minutes,
+        rawText: '临时只剩 $minutes 分钟。',
+      );
 
-  static Map<String, dynamic> _profileContext(SharedPreferences preferences) {
-    final experience = preferences.getString('profile_experience');
-    final limitation = preferences.getString('profile_limitation');
-    final note = preferences.getString('profile_note') ?? '';
-    final profilePreferences = <String>[];
+  static Map<String, dynamic> _profileContext(
+    dynamic profileModel,
+    List<CoachMemory> memories,
+  ) {
+    final experience = profileModel.experience as String;
+    final limitation = profileModel.limitation as String;
+    final note = (profileModel.spokenIntroduction as String?) ?? '';
+    final env = (profileModel.defaultEnvironment as String?) ?? '商业健身房';
+    final profilePreferences = <String>{};
     if (note.contains('器械')) profilePreferences.add('machine_training');
     if (note.contains('有氧')) profilePreferences.add('cardio_after_strength');
     if (note.contains('不喜欢跑步')) profilePreferences.add('avoid_running');
+    for (final memory in memories) {
+      if (memory.type == MemoryType.preference && memory.content.isNotEmpty) {
+        profilePreferences.add(memory.content);
+      }
+    }
     if (profilePreferences.isEmpty) {
       profilePreferences.add('balanced_full_body');
     }
+
+    final constraints = <String>{
+      if (limitation.isNotEmpty && limitation != '暂无') limitation,
+      for (final memory in memories)
+        if (memory.type == MemoryType.constraint && memory.content.isNotEmpty)
+          memory.content,
+    };
+
     return {
       'primary_goal': note.contains('增肌')
           ? 'gradual_muscle_gain'
@@ -209,16 +350,20 @@ class ApiClient {
       'experience_level': experience == '比较熟悉'
           ? 'experienced'
           : 'some_experience',
-      'environment': 'commercial_gym',
+      'environment': env.contains('家')
+          ? 'home'
+          : env.contains('健身房')
+          ? 'commercial_gym'
+          : 'other',
       'coaching_tone': 'warm_specific',
-      'preferences': profilePreferences,
-      'constraints': [if (limitation != null && limitation != '暂无') limitation],
+      'preferences': profilePreferences.take(30).toList(),
+      'constraints': constraints.take(30).toList(),
     };
   }
 
-  static int _daysSinceLastWorkout(List<WorkoutRecord> history) {
+  static int _daysSinceLastWorkout(List<WorkoutRecord> history, DateTime now) {
     if (history.isEmpty) return 30;
-    return DateTime.now()
+    return now
         .difference(history.first.completedAt)
         .inDays
         .clamp(0, 365);
@@ -237,6 +382,7 @@ class ApiException implements Exception {
 WorkoutPlan fallbackPlan(int minutes) {
   final exercises = [
     const WorkoutExercise(
+      itemId: 'item_1',
       slug: 'leg_press',
       name: '腿举',
       sets: 3,
@@ -244,9 +390,11 @@ WorkoutPlan fallbackPlan(int minutes) {
       repsMax: 12,
       restSeconds: 90,
       loadKg: 65,
+      loadBasis: 'conservative_adjustment',
       cue: '腰臀贴紧靠背，膝盖与脚尖方向一致。',
     ),
     const WorkoutExercise(
+      itemId: 'item_2',
       slug: 'machine_chest_press',
       name: '器械推胸',
       sets: 3,
@@ -254,9 +402,11 @@ WorkoutPlan fallbackPlan(int minutes) {
       repsMax: 12,
       restSeconds: 90,
       loadKg: 30,
+      loadBasis: 'explore',
       cue: '肩胛稳定，不耸肩。',
     ),
     const WorkoutExercise(
+      itemId: 'item_3',
       slug: 'lat_pulldown',
       name: '高位下拉',
       sets: 3,
@@ -264,9 +414,11 @@ WorkoutPlan fallbackPlan(int minutes) {
       repsMax: 12,
       restSeconds: 90,
       loadKg: 40,
+      loadBasis: 'previous_session',
       cue: '拉向锁骨附近，避免大幅后仰。',
     ),
     const WorkoutExercise(
+      itemId: 'item_4',
       slug: 'machine_leg_curl',
       name: '坐姿腿弯举',
       sets: 2,
@@ -274,16 +426,21 @@ WorkoutPlan fallbackPlan(int minutes) {
       repsMax: 15,
       restSeconds: 75,
       loadKg: 25,
+      loadBasis: 'explore',
       cue: '控制回程，不要让配重快速弹回。',
     ),
     const WorkoutExercise(
+      itemId: 'item_5',
       slug: 'incline_treadmill_walk',
       name: '跑步机快走',
+      blockType: 'cardio',
       sets: 1,
       repsMin: 15,
       repsMax: 15,
+      targetDurationSeconds: 900,
       restSeconds: 0,
       loadKg: 5,
+      loadBasis: 'explore',
       cue: '保持自然步幅和稳定呼吸。',
     ),
   ];
@@ -295,11 +452,13 @@ WorkoutPlan fallbackPlan(int minutes) {
   return WorkoutPlan(
     id: 'local_${DateTime.now().millisecondsSinceEpoch}',
     title: '恢复型全身训练',
+    sessionType: 'recovery_full_body',
     goalSummary: '重新覆盖主要肌群，找回动作节奏。',
     coachMessage: '今天动作稳定优先，每组保留约 3 次余力。',
     estimatedMinutes: exerciseCount == exercises.length && minutes > 68
         ? 68
         : minutes,
+    intensityGuidance: '每组保留约 3 次余力；动作稳定优先。',
     source: 'local_fallback',
     exercises: exercises.take(exerciseCount).toList(),
   );

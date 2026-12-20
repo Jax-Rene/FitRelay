@@ -14,6 +14,7 @@ import (
 
 const deepSeekSystemPrompt = `你是随练 AI 的训练计划编排器。只输出 JSON，不要输出 Markdown 或解释。
 安全规则：只能使用输入中的动作 slug；不得诊断疾病；有疼痛风险时不要自行给康复处方；不得虚构训练历史；训练量、时长和重量必须保守。
+编排原则：严格遵守 avoided_focus、constraints 和 pain 部位限制；当 days_since_last_workout >= 7 时优先恢复型全身计划并降低组数与强度；无历史能力的动作不得给出精确重量（省略 suggested_load_kg 并标记 load_basis 为 explore）。
 生成或调整计划时，顶层必须直接是计划对象，只允许 plan_id、title、session_type、goal_summary、coach_message、estimated_minutes、intensity_guidance、exercises 这 8 个字段；不要包装 plan，不要添加 summary、reasoning 或其他字段。session_type 只能是 recovery_full_body、full_body、upper_body、lower_body、mixed、cardio_support 之一。estimated_minutes 不得超过输入的 available_minutes，exercises 必须为 1 至 8 个且总组数不得超过 20。每个 exercise 只允许 item_id、order_index、block_type、exercise_slug、sets、reps_min、reps_max、target_duration_seconds、target_rir、rest_seconds、suggested_load_kg、load_basis、cue、alternative_slugs；block_type 只能是 warmup、strength、core、cardio、cooldown 之一，主训练力量动作也必须使用 strength，禁止使用 main。sets 必须为 1 至 5，target_rir 必须为 0 至 6，rest_seconds 必须为 0 至 300。load_basis 只能是 explore、previous_session、user_input、conservative_adjustment 之一。力量动作需要 1 至 30 范围内的 reps_min、reps_max，有氧动作需要 60 至 3600 范围内的 target_duration_seconds，不适用的可选字段直接省略。
 生成总结时，顶层只允许 headline、factual_message、grounded_facts 这 3 个字段，并且 factual_message 和 grounded_facts 只能逐字使用输入的 allowed_facts。`
 
@@ -81,7 +82,8 @@ type aiSummary struct {
 }
 
 func newDeepSeekClientFromEnv() *deepSeekClient {
-	if provider := strings.ToLower(strings.TrimSpace(env("LLM_PROVIDER", "deepseek"))); provider != "deepseek" {
+	provider := strings.ToLower(strings.TrimSpace(env("LLM_PROVIDER", "")))
+	if provider != "" && provider != "auto" && provider != "deepseek" {
 		return nil
 	}
 	apiKey := strings.TrimSpace(env("LLM_API_KEY", env("DEEPSEEK_API_KEY", "")))
@@ -98,6 +100,14 @@ func newDeepSeekClientFromEnv() *deepSeekClient {
 		model:   env("LLM_MODEL", env("DEEPSEEK_MODEL", "deepseek-v4-flash")),
 		client:  &http.Client{Timeout: timeout},
 	}
+}
+
+func (c *deepSeekClient) providerName() string {
+	return "deepseek"
+}
+
+func (c *deepSeekClient) modelName() string {
+	return c.model
 }
 
 func (c *deepSeekClient) completeJSON(ctx context.Context, operation string, input any, output any) error {
@@ -148,19 +158,28 @@ func (c *deepSeekClient) completeJSON(ctx context.Context, operation string, inp
 	if content == "" {
 		return errors.New("DeepSeek returned empty JSON content")
 	}
+	return decodeStrictJSON("DeepSeek", content, output)
+}
+
+func decodeStrictJSON(provider, content string, output any) error {
 	decoder := json.NewDecoder(strings.NewReader(content))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(output); err != nil {
-		return fmt.Errorf("decode DeepSeek JSON content: %w", err)
+		return fmt.Errorf("decode %s JSON content: %w", provider, err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return errors.New("DeepSeek returned trailing JSON content")
+		return fmt.Errorf("%s returned trailing JSON content", provider)
 	}
 	return nil
 }
 
-func validateAIPlan(plan *workoutPlan, maxMinutes int, allowedSlugs map[string]bool, knownLoads map[string]float64) (bool, error) {
+type knownCapability struct {
+	LastLoadKG    float64
+	TypicalEffort string
+}
+
+func validateAIPlan(plan *workoutPlan, maxMinutes int, allowedSlugs map[string]bool, knownCaps map[string]knownCapability) (bool, error) {
 	if plan.Title == "" || plan.SessionType == "" || plan.GoalSummary == "" || plan.CoachMessage == "" || plan.IntensityGuidance == "" {
 		return false, errors.New("plan text fields are incomplete")
 	}
@@ -254,16 +273,27 @@ func validateAIPlan(plan *workoutPlan, maxMinutes int, allowedSlugs map[string]b
 		}
 		exercise.AlternativeSlugs = alternatives
 		if exercise.SuggestedLoadKG != nil {
-			lastLoad, known := knownLoads[exercise.ExerciseSlug]
-			if !known || *exercise.SuggestedLoadKG <= 0 {
+			capability, known := knownCaps[exercise.ExerciseSlug]
+			if !known || capability.LastLoadKG <= 0 || *exercise.SuggestedLoadKG <= 0 {
 				exercise.SuggestedLoadKG = nil
 				exercise.LoadBasis = "explore"
 				repaired = true
-			} else if *exercise.SuggestedLoadKG > lastLoad {
-				load := lastLoad
-				exercise.SuggestedLoadKG = &load
-				exercise.LoadBasis = "conservative_adjustment"
-				repaired = true
+			} else {
+				maxAllowed := capability.LastLoadKG
+				if capability.TypicalEffort == "easy" {
+					maxAllowed = capability.LastLoadKG + 2.5
+				}
+				if *exercise.SuggestedLoadKG > maxAllowed {
+					load := maxAllowed
+					exercise.SuggestedLoadKG = &load
+					exercise.LoadBasis = "conservative_adjustment"
+					repaired = true
+				} else if capability.TypicalEffort == "heavy" && *exercise.SuggestedLoadKG >= capability.LastLoadKG {
+					load := capability.LastLoadKG
+					exercise.SuggestedLoadKG = &load
+					exercise.LoadBasis = "conservative_adjustment"
+					repaired = true
+				}
 			}
 		}
 		if exercise.OrderIndex != index {

@@ -3,8 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../models/coach_memory.dart';
+import '../../models/exercise_catalog.dart';
 import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
+import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 
 class SummaryScreen extends StatefulWidget {
@@ -16,6 +19,13 @@ class SummaryScreen extends StatefulWidget {
     this.completedAt,
     this.saveRecord = true,
     this.reviewOnly = false,
+    this.setLogs = const [],
+    this.planTitle,
+    this.cardioMinutes = 0,
+    this.endedEarly = false,
+    this.savedHeadline,
+    this.savedFactualMessage,
+    this.store,
   });
 
   final int completedSets;
@@ -24,6 +34,13 @@ class SummaryScreen extends StatefulWidget {
   final DateTime? completedAt;
   final bool saveRecord;
   final bool reviewOnly;
+  final List<CompletedSetLog> setLogs;
+  final String? planTitle;
+  final int cardioMinutes;
+  final bool endedEarly;
+  final String? savedHeadline;
+  final String? savedFactualMessage;
+  final FitRelayStore? store;
 
   factory SummaryScreen.fromRecord(WorkoutRecord record) => SummaryScreen(
     completedSets: record.completedSets,
@@ -32,6 +49,12 @@ class SummaryScreen extends StatefulWidget {
     completedAt: record.completedAt,
     saveRecord: false,
     reviewOnly: true,
+    setLogs: record.setLogs,
+    planTitle: record.planTitle,
+    cardioMinutes: record.cardioMinutes,
+    endedEarly: record.endedEarly,
+    savedHeadline: record.headline,
+    savedFactualMessage: record.factualMessage,
   );
 
   @override
@@ -39,48 +62,152 @@ class SummaryScreen extends StatefulWidget {
 }
 
 class _SummaryScreenState extends State<SummaryScreen> {
+  late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late String _headline;
   late String _factualMessage;
+  String? _recordId;
+  List<CoachMemory> _memoryCandidates = const [];
 
   @override
   void initState() {
     super.initState();
-    _headline = _localHeadline();
-    _factualMessage = '本次实际完成 ${widget.completedSets} 个有效组。';
+    _headline = widget.savedHeadline?.trim().isNotEmpty == true
+        ? widget.savedHeadline!
+        : _localHeadline();
+    _factualMessage = widget.savedFactualMessage?.trim().isNotEmpty == true
+        ? widget.savedFactualMessage!
+        : '本次实际完成 ${widget.completedSets} 个有效组。';
     if (widget.saveRecord) {
-      unawaited(_saveLocalRecord());
-      unawaited(_loadCoachSummary());
+      unawaited(_persistAndSummarize());
     }
   }
 
-  Future<void> _saveLocalRecord() async {
+  Future<void> _persistAndSummarize() async {
     if (widget.completedSets <= 0 || widget.durationSeconds <= 0) return;
     final completedAt = widget.completedAt ?? DateTime.now();
-    await WorkoutHistoryStore().save(
-      WorkoutRecord(
-        id: 'workout_${completedAt.millisecondsSinceEpoch}',
-        completedAt: completedAt,
-        durationSeconds: widget.durationSeconds,
-        completedSets: widget.completedSets,
-        completedSetsByExercise: widget.completedSetsByExercise,
-      ),
-    );
-  }
+    final recordId = 'workout_${completedAt.millisecondsSinceEpoch}';
+    _recordId = recordId;
 
-  Future<void> _loadCoachSummary() async {
-    final data = await ApiClient().createSummary(
+    // Load previous capabilities BEFORE overwriting with today's logs so
+    // comparisons are strictly grounded in real prior data.
+    final prevCapabilities = await _store.loadCapabilities();
+    final comparableHistory = FitRelayStore.buildComparableHistory(
+      widget.setLogs,
+      prevCapabilities,
+    );
+
+    final record = WorkoutRecord(
+      id: recordId,
+      completedAt: completedAt,
+      durationSeconds: widget.durationSeconds,
+      completedSets: widget.completedSets,
+      completedSetsByExercise: widget.completedSetsByExercise,
+      planTitle: widget.planTitle,
+      cardioMinutes: widget.cardioMinutes,
+      endedEarly: widget.endedEarly,
+      headline: _headline,
+      factualMessage: _factualMessage,
+      setLogs: widget.setLogs,
+    );
+    await _store.saveWorkoutAndDeriveStats(record);
+    await _store.clearActiveSession();
+
+    final inferredCandidates = _inferMemoryCandidates(widget.setLogs);
+    if (mounted &&
+        (comparableHistory.isNotEmpty || inferredCandidates.isNotEmpty)) {
+      setState(() {
+        if (comparableHistory.isNotEmpty) {
+          _factualMessage = comparableHistory.first['fact'] ?? _factualMessage;
+        }
+        _memoryCandidates = inferredCandidates;
+      });
+    }
+
+    final muscleSets = _muscleSets(widget.completedSetsByExercise);
+    final coverage = muscleSets.map(
+      (muscle, sets) => MapEntry(muscle, (sets * 28).clamp(1, 100).toDouble()),
+    );
+    final data = await ApiClient(store: _store).createSummary(
       seconds: widget.durationSeconds,
       completedSets: widget.completedSets,
+      muscleCoverage: coverage,
+      cardioMinutes: widget.cardioMinutes,
+      comparableHistory: comparableHistory,
     );
     if (!mounted) return;
+    final nextHeadline = (data['headline'] as String?) ?? _headline;
+    final nextFact = (data['factual_message'] as String?) ?? _factualMessage;
+    final remoteCandidates =
+        ((data['memory_candidates'] as List<dynamic>?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map((raw) {
+              final now = DateTime.now().millisecondsSinceEpoch;
+              return CoachMemory(
+                id: 'cand_${now}_${raw['content'].hashCode}',
+                type: MemoryType.fromCode(raw['memory_type'] as String?),
+                content: (raw['content'] as String?) ?? '',
+                source: 'summary_ai',
+                confidence:
+                    ((raw['confidence'] as num?)?.toDouble() ?? 0.7).clamp(0, 1),
+                status: 'candidate',
+                createdAtMs: now,
+                updatedAtMs: now,
+              );
+            })
+            .where((m) => m.content.isNotEmpty)
+            .toList();
+
     setState(() {
-      _headline = (data['headline'] as String?) ?? _headline;
-      _factualMessage = (data['factual_message'] as String?) ?? _factualMessage;
+      _headline = nextHeadline;
+      _factualMessage = nextFact;
+      if (remoteCandidates.isNotEmpty) {
+        _memoryCandidates = [..._memoryCandidates, ...remoteCandidates];
+      }
     });
+    if (_recordId != null) {
+      await _store.updateRecordSummary(
+        recordId: _recordId!,
+        headline: nextHeadline,
+        factualMessage: nextFact,
+      );
+    }
+  }
+
+  List<CoachMemory> _inferMemoryCandidates(List<CompletedSetLog> logs) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final heavyByExercise = <String, int>{};
+    for (final log in logs) {
+      if (log.effort == SetEffort.heavy) {
+        heavyByExercise.update(
+          log.exerciseName,
+          (c) => c + 1,
+          ifAbsent: () => 1,
+        );
+      }
+    }
+    return heavyByExercise.entries
+        .where((e) => e.value >= 2)
+        .take(2)
+        .map(
+          (e) => CoachMemory(
+            id: 'cand_heavy_${now}_${e.key.hashCode}',
+            type: MemoryType.preference,
+            content: '${e.key}近期偏重，下次建议小幅下调参考重量',
+            source: 'workout_effort',
+            confidence: 0.75,
+            status: 'candidate',
+            createdAtMs: now,
+            updatedAtMs: now,
+          ),
+        )
+        .toList();
   }
 
   String _localHeadline() {
     if (widget.completedSets <= 0) return '今天先到这里。';
+    if (widget.endedEarly) {
+      return '提前完成 ${widget.completedSets} 个有效组，已全部记录。';
+    }
     return '完成 ${widget.completedSets} 个有效组，训练已记录。';
   }
 
@@ -132,9 +259,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     ),
                   ),
                   const SizedBox(height: 24),
-                  const Text(
-                    '今天完成了',
-                    style: TextStyle(
+                  Text(
+                    widget.endedEarly ? '已为你保存' : '今天完成了',
+                    style: const TextStyle(
                       color: AppColors.lime,
                       fontWeight: FontWeight.w800,
                     ),
@@ -187,12 +314,69 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       ],
                     ),
                   ),
+                  if (_memoryCandidates.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    ..._memoryCandidates.map(
+                      (candidate) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppColors.panel,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: AppColors.line),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.lightbulb_outline_rounded,
+                                color: AppColors.lime,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  candidate.content,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () => setState(() {
+                                  _memoryCandidates = _memoryCandidates
+                                      .where((m) => m.id != candidate.id)
+                                      .toList();
+                                }),
+                                child: const Text(
+                                  '忽略',
+                                  style: TextStyle(color: AppColors.muted),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () async {
+                                  await _store.saveMemory(
+                                    candidate.copyWith(status: 'confirmed'),
+                                  );
+                                  if (!mounted) return;
+                                  setState(() {
+                                    _memoryCandidates = _memoryCandidates
+                                        .where((m) => m.id != candidate.id)
+                                        .toList();
+                                  });
+                                },
+                                child: const Text('记住'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 18),
                   Text(
                     hasCompletedWork
                         ? '训练记录已优先保存在本机；教练总结会在后台更新，不会阻塞返回首页。'
                         : '总结只统计真实完成的动作和组数。',
-                    style: TextStyle(color: AppColors.muted, height: 1.6),
+                    style: const TextStyle(color: AppColors.muted, height: 1.6),
                   ),
                   const SizedBox(height: 18),
                   if (muscleSets.isNotEmpty)
@@ -202,6 +386,10 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       '本次缺少动作明细，不生成肌群覆盖估算。',
                       style: TextStyle(color: AppColors.muted),
                     ),
+                  if (widget.setLogs.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    _SetLogSection(logs: widget.setLogs),
+                  ],
                 ],
               ),
             ),
@@ -224,16 +412,11 @@ class _SummaryScreenState extends State<SummaryScreen> {
 }
 
 Map<String, int> _muscleSets(Map<String, int> exerciseSets) {
-  const muscleByExercise = {
-    'leg_press': '腿部',
-    'machine_leg_curl': '腿部',
-    'machine_chest_press': '胸部',
-    'lat_pulldown': '背部',
-  };
   final result = <String, int>{};
   for (final entry in exerciseSets.entries) {
-    final muscle = muscleByExercise[entry.key];
-    if (muscle == null || entry.value <= 0) continue;
+    if (entry.value <= 0) continue;
+    final muscle = muscleForExercise(entry.key);
+    if (muscle == '有氧' || muscle == '全身') continue;
     result.update(
       muscle,
       (sets) => sets + entry.value,
@@ -241,6 +424,85 @@ Map<String, int> _muscleSets(Map<String, int> exerciseSets) {
     );
   }
   return result;
+}
+
+class _SetLogSection extends StatelessWidget {
+  const _SetLogSection({required this.logs});
+
+  final List<CompletedSetLog> logs;
+
+  @override
+  Widget build(BuildContext context) {
+    final grouped = <String, List<CompletedSetLog>>{};
+    for (final log in logs) {
+      final key = log.exerciseName.isNotEmpty
+          ? log.exerciseName
+          : exerciseNameForSlug(log.exerciseSlug);
+      grouped.putIfAbsent(key, () => []).add(log);
+    }
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.panel,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '组数明细',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 10),
+          ...grouped.entries.map(
+            (entry) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    entry.key,
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: entry.value.map((log) {
+                      final load = log.loadKg % 1 == 0
+                          ? log.loadKg.toStringAsFixed(0)
+                          : log.loadKg.toStringAsFixed(1);
+                      final effort = log.effort != null
+                          ? ' · ${log.effort!.label}'
+                          : '';
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.panelSoft,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '$load kg × ${log.reps}$effort',
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 11,
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _BodyCoverage extends StatelessWidget {

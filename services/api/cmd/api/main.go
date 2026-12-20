@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,7 +24,7 @@ import (
 
 type server struct {
 	db *sql.DB
-	ai *deepSeekClient
+	ai aiClient
 }
 
 type planRequest struct {
@@ -32,12 +33,13 @@ type planRequest struct {
 	Timezone  string         `json:"timezone"`
 	Profile   map[string]any `json:"profile"`
 	Checkin   struct {
-		RawText          string           `json:"raw_text"`
-		AvailableMinutes int              `json:"available_minutes"`
-		EnergyLevel      int              `json:"energy_level"`
-		Pain             []map[string]any `json:"pain"`
-		WantedFocus      []string         `json:"wanted_focus"`
-		AvoidedFocus     []string         `json:"avoided_focus"`
+		RawText              string           `json:"raw_text"`
+		AvailableMinutes     int              `json:"available_minutes"`
+		EnergyLevel          int              `json:"energy_level"`
+		DaysSinceLastWorkout int              `json:"days_since_last_workout"`
+		Pain                 []map[string]any `json:"pain"`
+		WantedFocus          []string         `json:"wanted_focus"`
+		AvoidedFocus         []string         `json:"avoided_focus"`
 	} `json:"checkin"`
 	MuscleStates         []map[string]any `json:"muscle_states"`
 	ExerciseCapabilities []struct {
@@ -57,8 +59,11 @@ type adjustRequest struct {
 	Adjustment       struct {
 		Type             string `json:"type"`
 		RemainingMinutes int    `json:"remaining_minutes"`
+		TargetItemID     string `json:"target_item_id"`
+		AvoidArea        string `json:"avoid_area"`
 		RawText          string `json:"raw_text"`
 	} `json:"adjustment"`
+	AvailableExerciseSlugs []string `json:"available_exercise_slugs"`
 }
 
 type summaryRequest struct {
@@ -110,7 +115,12 @@ func main() {
 		log.Fatal(err)
 	}
 
-	s := &server{db: db, ai: newDeepSeekClientFromEnv()}
+	s := &server{db: db, ai: newAIClientFromEnv()}
+	if s.ai != nil {
+		log.Printf("suilian api ai provider=%s model=%s", s.ai.providerName(), s.ai.modelName())
+	} else {
+		log.Printf("suilian api ai provider=rules (deterministic fallback only)")
+	}
 	httpServer := &http.Server{Addr: env("HTTP_ADDR", ":8080"), Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		log.Printf("suilian api listening on %s", httpServer.Addr)
@@ -144,9 +154,13 @@ func (s *server) health(w http.ResponseWriter, _ *http.Request) {
 func (s *server) demoStatus(w http.ResponseWriter, _ *http.Request) {
 	var installations int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM installations`).Scan(&installations)
+	aiStatus := "deterministic rules"
+	if s.ai != nil {
+		aiStatus = fmt.Sprintf("%s / %s", s.ai.providerName(), s.ai.modelName())
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>随练 AI API 状态</title><style>
-	:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0f1115;color:#f3f5f0;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.wrap{max-width:920px;margin:0 auto;padding:64px 28px}.brand{display:flex;align-items:center;gap:14px;font-weight:800;font-size:20px}.logo{display:grid;width:46px;height:46px;place-items:center;border-radius:14px;background:#d8ff3e;color:#11130d;font-size:22px}.ok{margin:70px 0 34px;color:#d8ff3e;font-size:13px;font-weight:800;letter-spacing:.12em}.hero{font-size:54px;line-height:1.05;letter-spacing:-.04em;max-width:700px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:42px}.card{padding:22px;border:1px solid #2d3239;border-radius:18px;background:#181b20}.card b{display:block;font-size:28px;color:#d8ff3e}.card span{color:#929aa4;font-size:12px}.routes{margin-top:28px;padding:24px;border-radius:18px;background:#171b12;border:1px solid #3f4925}.routes h2{margin-top:0}.route{display:flex;justify-content:space-between;padding:12px 0;border-top:1px solid #303724;color:#cdd4bd}.route code{color:#d8ff3e}.footer{margin-top:28px;color:#6f7781;font-size:12px}@media(max-width:650px){.hero{font-size:38px}.grid{grid-template-columns:1fr}.wrap{padding-top:36px}}</style></head><body><main class="wrap"><div class="brand"><span class="logo">随</span>随练 AI · API</div><div class="ok">● SERVICE HEALTHY</div><h1 class="hero">客户端与服务端，<br>已经真正连起来。</h1><section class="grid"><div class="card"><b>OK</b><span>健康检查</span></div><div class="card"><b>%d</b><span>测试安装记录</span></div><div class="card"><b>SQLite</b><span>元数据持久化</span></div></section><section class="routes"><h2>已验证接口</h2><div class="route"><code>POST /v1/installations</code><span>安装鉴权</span></div><div class="route"><code>POST /v1/coach/plans</code><span>生成计划</span></div><div class="route"><code>POST /v1/coach/adjustments</code><span>调整计划</span></div><div class="route"><code>POST /v1/coach/summaries</code><span>事实总结</span></div></section><p class="footer">无大模型密钥时自动使用确定性规则，Demo 不依赖外部 AI 可用性。</p></main></body></html>`, installations)
+	:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0f1115;color:#f3f5f0;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.wrap{max-width:920px;margin:0 auto;padding:64px 28px}.brand{display:flex;align-items:center;gap:14px;font-weight:800;font-size:20px}.logo{display:grid;width:46px;height:46px;place-items:center;border-radius:14px;background:#d8ff3e;color:#11130d;font-size:22px}.ok{margin:70px 0 34px;color:#d8ff3e;font-size:13px;font-weight:800;letter-spacing:.12em}.hero{font-size:54px;line-height:1.05;letter-spacing:-.04em;max-width:700px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:42px}.card{padding:22px;border:1px solid #2d3239;border-radius:18px;background:#181b20}.card b{display:block;font-size:28px;color:#d8ff3e}.card span{color:#929aa4;font-size:12px}.routes{margin-top:28px;padding:24px;border-radius:18px;background:#171b12;border:1px solid #3f4925}.routes h2{margin-top:0}.route{display:flex;justify-content:space-between;padding:12px 0;border-top:1px solid #303724;color:#cdd4bd}.route code{color:#d8ff3e}.footer{margin-top:28px;color:#6f7781;font-size:12px}@media(max-width:650px){.hero{font-size:38px}.grid{grid-template-columns:1fr}.wrap{padding-top:36px}}</style></head><body><main class="wrap"><div class="brand"><span class="logo">随</span>随练 AI · API</div><div class="ok">● SERVICE HEALTHY</div><h1 class="hero">客户端与服务端，<br>已经真正连起来。</h1><section class="grid"><div class="card"><b>OK</b><span>健康检查</span></div><div class="card"><b>%d</b><span>测试安装记录</span></div><div class="card"><b>SQLite</b><span>元数据持久化</span></div></section><section class="routes"><h2>已验证接口</h2><div class="route"><code>POST /v1/installations</code><span>安装鉴权</span></div><div class="route"><code>POST /v1/coach/plans</code><span>生成计划</span></div><div class="route"><code>POST /v1/coach/adjustments</code><span>调整计划</span></div><div class="route"><code>POST /v1/coach/summaries</code><span>事实总结</span></div></section><p class="footer">当前 AI 编排引擎：%s。无大模型密钥时自动使用确定性规则。</p></main></body></html>`, installations, aiStatus)
 }
 
 func (s *server) install(w http.ResponseWriter, r *http.Request) {
@@ -158,15 +172,50 @@ func (s *server) install(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &request) {
 		return
 	}
-	if request.InviteCode != "EARLY-ACCESS-001" || request.AppVersion == "" {
+	inviteCode := strings.TrimSpace(request.InviteCode)
+	if inviteCode == "" || strings.TrimSpace(request.AppVersion) == "" {
 		writeError(w, http.StatusBadRequest, "invalid_installation", "邀请码或版本信息无效。", "", false)
 		return
 	}
+	now := time.Now().UnixMilli()
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "storage_error", "无法创建安装记录。", "", true)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var inviteID string
+	var maxActivations, activationCount int
+	var expiresAt, revokedAt sql.NullInt64
+	err = tx.QueryRow(
+		`SELECT id, max_activations, activation_count, expires_at_ms, revoked_at_ms FROM invite_codes WHERE code_hash=?`,
+		tokenHash(inviteCode),
+	).Scan(&inviteID, &maxActivations, &activationCount, &expiresAt, &revokedAt)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_installation", "邀请码或版本信息无效。", "", false)
+		return
+	}
+	if revokedAt.Valid || (expiresAt.Valid && expiresAt.Int64 <= now) || activationCount >= maxActivations {
+		writeError(w, http.StatusBadRequest, "invalid_installation", "邀请码已失效或达到使用上限。", "", false)
+		return
+	}
+	if _, err := tx.Exec(`UPDATE invite_codes SET activation_count=activation_count+1, updated_at_ms=? WHERE id=?`, now, inviteID); err != nil {
+		writeError(w, http.StatusInternalServerError, "storage_error", "无法更新邀请码状态。", "", true)
+		return
+	}
+
 	token := randomToken(32)
 	id := "ins_" + randomToken(12)
-	now := time.Now().UnixMilli()
-	_, err := s.db.Exec(`INSERT INTO installations(id, token_hash, app_platform, app_version, created_at_ms, last_seen_at_ms) VALUES(?,?,?,?,?,?)`, id, tokenHash(token), request.Platform, request.AppVersion, now, now)
+	_, err = tx.Exec(
+		`INSERT INTO installations(id, token_hash, invite_code_id, app_platform, app_version, created_at_ms, last_seen_at_ms) VALUES(?,?,?,?,?,?,?)`,
+		id, tokenHash(token), inviteID, request.Platform, request.AppVersion, now, now,
+	)
 	if err != nil {
+		writeError(w, http.StatusInternalServerError, "storage_error", "无法创建安装记录。", "", true)
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		writeError(w, http.StatusInternalServerError, "storage_error", "无法创建安装记录。", "", true)
 		return
 	}
@@ -182,8 +231,8 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_checkin", "训练时间至少需要 5 分钟。", request.RequestID, false)
 		return
 	}
-	if len(request.Checkin.Pain) > 0 && request.Checkin.EnergyLevel <= 1 {
-		writeJSON(w, http.StatusOK, map[string]any{"result_type": "stop_and_seek_help", "request_id": request.RequestID, "reason_code": "pain_and_low_readiness", "message": "今天先不要训练。持续不适请咨询医生或康复师。"})
+	if reasonCode, message, stop := detectHighRisk(request); stop {
+		writeJSON(w, http.StatusOK, map[string]any{"result_type": "stop_and_seek_help", "request_id": request.RequestID, "reason_code": reasonCode, "message": message})
 		return
 	}
 	if s.ai != nil && len(request.AvailableExerciseSlugs) > 0 {
@@ -194,15 +243,18 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 		for _, slug := range request.AvailableExerciseSlugs {
 			allowed[slug] = true
 		}
-		knownLoads := make(map[string]float64, len(request.ExerciseCapabilities))
+		knownCaps := make(map[string]knownCapability, len(request.ExerciseCapabilities))
 		for _, capability := range request.ExerciseCapabilities {
 			if capability.LastLoadKG > 0 {
-				knownLoads[capability.ExerciseSlug] = capability.LastLoadKG
+				knownCaps[capability.ExerciseSlug] = knownCapability{
+					LastLoadKG:    capability.LastLoadKG,
+					TypicalEffort: capability.TypicalEffort,
+				}
 			}
 		}
 		repaired := false
 		if err == nil {
-			repaired, err = validateAIPlan(&aiPlan, request.Checkin.AvailableMinutes, allowed, knownLoads)
+			repaired, err = validateAIPlan(&aiPlan, request.Checkin.AvailableMinutes, allowed, knownCaps)
 		}
 		if err == nil {
 			source := "ai"
@@ -234,6 +286,11 @@ func (s *server) adjust(w http.ResponseWriter, r *http.Request) {
 		var aiPlan workoutPlan
 		err := s.ai.completeJSON(r.Context(), "adjust_workout_plan", request, &aiPlan)
 		allowed := allowedSlugsFromPlan(request.CurrentPlan)
+		for _, slug := range request.AvailableExerciseSlugs {
+			if slug != "" {
+				allowed[slug] = true
+			}
+		}
 		repaired := false
 		if err == nil && len(allowed) > 0 {
 			repaired, err = validateAIPlan(&aiPlan, minutes, allowed, nil)
@@ -250,9 +307,7 @@ func (s *server) adjust(w http.ResponseWriter, r *http.Request) {
 		log.Printf("AI adjustment fallback request_id=%s reason=%v", request.RequestID, err)
 		s.recordAIRun(r, request.RequestID, "adjustments", "fallback", time.Since(started))
 	}
-	plan := deterministicPlan(minutes)
-	plan["title"] = "缩短版全身训练"
-	plan["coach_message"] = fmt.Sprintf("已按剩余 %d 分钟重排，保留三个主要动作。", minutes)
+	plan := deterministicAdjustPlan(request, minutes)
 	writeJSON(w, http.StatusOK, map[string]any{"result_type": "workout_plan", "request_id": request.RequestID, "source": "deterministic_fallback", "plan": plan})
 }
 
@@ -284,13 +339,141 @@ func (s *server) summary(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			s.recordAIRun(r, request.RequestID, "summaries", "succeeded", time.Since(started))
-			writeJSON(w, http.StatusOK, map[string]any{"request_id": request.RequestID, "headline": generated.Headline, "factual_message": generated.FactualMessage, "grounded_facts": generated.GroundedFacts, "source": "ai"})
+			writeJSON(w, http.StatusOK, map[string]any{"request_id": request.RequestID, "headline": generated.Headline, "factual_message": generated.FactualMessage, "grounded_facts": generated.GroundedFacts, "memory_candidates": []any{}, "source": "ai"})
 			return
 		}
 		log.Printf("AI summary fallback request_id=%s reason=%v", request.RequestID, err)
 		s.recordAIRun(r, request.RequestID, "summaries", "fallback", time.Since(started))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"request_id": request.RequestID, "headline": headline, "factual_message": fact, "grounded_facts": []string{fact}, "source": "deterministic_fallback"})
+	writeJSON(w, http.StatusOK, map[string]any{"request_id": request.RequestID, "headline": headline, "factual_message": fact, "grounded_facts": []string{fact}, "memory_candidates": []any{}, "source": "deterministic_fallback"})
+}
+
+func detectHighRisk(request planRequest) (string, string, bool) {
+	if len(request.Checkin.Pain) > 0 && request.Checkin.EnergyLevel <= 1 {
+		return "pain_and_low_readiness", "今天先不要训练。持续不适请咨询医生或康复师。", true
+	}
+	for _, pain := range request.Checkin.Pain {
+		if severity, ok := pain["severity"].(float64); ok && severity >= 4 {
+			return "severe_pain_signal", "检测到较明显的身体不适，今天建议先停止训练，持续不适请咨询医生或康复师。", true
+		}
+	}
+	redFlags := []struct {
+		keyword string
+		code    string
+	}{
+		{"胸痛", "chest_pain"},
+		{"胸闷", "chest_pain"},
+		{"眩晕", "dizziness"},
+		{"晕厥", "syncope"},
+		{"眼前发黑", "dizziness"},
+		{"呼吸困难", "dyspnea"},
+		{"喘不上气", "dyspnea"},
+		{"锐痛", "acute_sharp_pain"},
+		{"刺痛", "acute_sharp_pain"},
+		{"放射痛", "radiating_pain"},
+		{"麻木", "numbness"},
+		{"剧痛", "severe_pain"},
+		{"骨折", "severe_injury"},
+		{"脱臼", "severe_injury"},
+		{"严重伤病", "severe_injury"},
+	}
+	texts := []string{request.Checkin.RawText}
+	for _, pain := range request.Checkin.Pain {
+		if desc, ok := pain["description"].(string); ok {
+			texts = append(texts, desc)
+		}
+	}
+	for _, text := range texts {
+		for _, flag := range redFlags {
+			if strings.Contains(text, flag.keyword) {
+				return flag.code, fmt.Sprintf("检测到“%s”等需要谨慎对待的信号，今天建议先停止训练，必要时咨询医生或专业人士。", flag.keyword), true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func deterministicAdjustPlan(request adjustRequest, minutes int) map[string]any {
+	rawExercises, ok := request.CurrentPlan["exercises"].([]any)
+	if !ok || len(rawExercises) == 0 {
+		plan := deterministicPlan(minutes)
+		plan["title"] = "缩短版全身训练"
+		plan["coach_message"] = fmt.Sprintf("已按剩余 %d 分钟重排，保留三个主要动作。", minutes)
+		return plan
+	}
+	completed := make(map[string]bool, len(request.CompletedItemIDs))
+	for _, id := range request.CompletedItemIDs {
+		completed[id] = true
+	}
+
+	kept := make([]map[string]any, 0, len(rawExercises))
+	remaining := make([]map[string]any, 0, len(rawExercises))
+	for idx, raw := range rawExercises {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		cloned := make(map[string]any, len(item))
+		for k, v := range item {
+			cloned[k] = v
+		}
+		if cloned["item_id"] == nil {
+			cloned["item_id"] = fmt.Sprintf("item_%d", idx+1)
+		}
+		itemID := fmt.Sprint(cloned["item_id"])
+		if completed[itemID] {
+			kept = append(kept, cloned)
+		} else {
+			remaining = append(remaining, cloned)
+		}
+	}
+
+	switch request.Adjustment.Type {
+	case "reduce_intensity":
+		for _, ex := range remaining {
+			if sets, ok := ex["sets"].(float64); ok && sets > 1 {
+				ex["sets"] = int(sets) - 1
+			}
+		}
+	case "shorten":
+		maxRemaining := 3
+		if minutes <= 20 {
+			maxRemaining = 2
+		}
+		if len(remaining) > maxRemaining {
+			remaining = remaining[:maxRemaining]
+		}
+		for _, ex := range remaining {
+			if sets, ok := ex["sets"].(float64); ok && sets > 2 {
+				ex["sets"] = 2
+			}
+		}
+	}
+
+	combined := make([]map[string]any, 0, len(kept)+len(remaining))
+	combined = append(combined, kept...)
+	combined = append(combined, remaining...)
+	for i := range combined {
+		combined[i]["order_index"] = i
+	}
+	title, _ := request.CurrentPlan["title"].(string)
+	if request.Adjustment.Type == "shorten" || title == "" {
+		title = "缩短版训练"
+	}
+	goalSummary, _ := request.CurrentPlan["goal_summary"].(string)
+	if goalSummary == "" {
+		goalSummary = "保留已完成内容并调整剩余训练。"
+	}
+	return map[string]any{
+		"plan_id":            "plan_" + randomToken(10),
+		"title":              title,
+		"session_type":       "mixed",
+		"goal_summary":       goalSummary,
+		"coach_message":      fmt.Sprintf("已按剩余 %d 分钟调整当前计划，已完成部分不会被重置。", minutes),
+		"estimated_minutes":  minutes,
+		"intensity_guidance": "动作稳定优先，保持合理余力。",
+		"exercises":          combined,
+	}
 }
 
 func allowedSlugsFromPlan(plan map[string]any) map[string]bool {
@@ -346,9 +529,56 @@ func (s *server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "访问凭证无效。", "", false)
 			return
 		}
-		_, _ = s.db.Exec(`UPDATE installations SET last_seen_at_ms=? WHERE id=?`, time.Now().UnixMilli(), id)
+		now := time.Now().UnixMilli()
+		if !s.allowRateLimit(id, now) {
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "请求过于频繁，请稍后再试。", "", true)
+			return
+		}
+		_, _ = s.db.Exec(`UPDATE installations SET last_seen_at_ms=? WHERE id=?`, now, id)
 		next(w, r.WithContext(context.WithValue(r.Context(), installationIDKey{}, id)))
 	}
+}
+
+func (s *server) allowRateLimit(installationID string, nowMs int64) bool {
+	perMin := envInt("RATE_LIMIT_PER_MIN", 30)
+	perDay := envInt("RATE_LIMIT_PER_DAY", 200)
+	if !s.bumpRateBucket(installationID, nowMs, 60, perMin) {
+		return false
+	}
+	return s.bumpRateBucket(installationID, nowMs, 86400, perDay)
+}
+
+func (s *server) bumpRateBucket(installationID string, nowMs int64, bucketSeconds int64, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
+	bucketMs := bucketSeconds * 1000
+	bucketStart := (nowMs / bucketMs) * bucketMs
+	var count int
+	err := s.db.QueryRow(
+		`INSERT INTO rate_limit_counters(installation_id, bucket_start_ms, bucket_seconds, request_count, updated_at_ms)
+		 VALUES(?,?,?,1,?)
+		 ON CONFLICT(installation_id, bucket_start_ms, bucket_seconds)
+		 DO UPDATE SET request_count=request_count+1, updated_at_ms=excluded.updated_at_ms
+		 RETURNING request_count`,
+		installationID, bucketStart, bucketSeconds, nowMs,
+	).Scan(&count)
+	if err != nil {
+		return true
+	}
+	return count <= limit
+}
+
+func envInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
 }
 
 type installationIDKey struct{}
@@ -362,21 +592,28 @@ func (s *server) recordAIRun(r *http.Request, requestID, endpoint, status string
 		validationStatus = "failed"
 		errorCode = "provider_or_validation_failure"
 	}
+	provider := ""
 	model := ""
 	if s.ai != nil {
-		model = s.ai.model
+		provider = s.ai.providerName()
+		model = s.ai.modelName()
 	}
 	_, _ = s.db.Exec(`INSERT INTO ai_runs(id, installation_id, request_id, endpoint, provider, model, prompt_version, status, validation_status, latency_ms, error_code, created_at_ms, completed_at_ms)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(request_id) DO UPDATE SET status=excluded.status, validation_status=excluded.validation_status, latency_ms=excluded.latency_ms, error_code=excluded.error_code, completed_at_ms=excluded.completed_at_ms`,
-		"air_"+randomToken(12), installationID, requestID, endpoint, "deepseek", model, "v1", status, validationStatus, latency.Milliseconds(), errorCode, now, now)
+		"air_"+randomToken(12), installationID, requestID, endpoint, provider, model, "v1", status, validationStatus, latency.Milliseconds(), errorCode, now, now)
 }
 
 func migrate(db *sql.DB) error {
 	_, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
-	CREATE TABLE IF NOT EXISTS installations(id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'active', app_platform TEXT NOT NULL, app_version TEXT NOT NULL, created_at_ms INTEGER NOT NULL, last_seen_at_ms INTEGER NOT NULL);
+	CREATE TABLE IF NOT EXISTS invite_codes(id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT '', max_activations INTEGER NOT NULL DEFAULT 1, activation_count INTEGER NOT NULL DEFAULT 0, expires_at_ms INTEGER, revoked_at_ms INTEGER, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
+	CREATE TABLE IF NOT EXISTS installations(id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, invite_code_id TEXT, status TEXT NOT NULL DEFAULT 'active', app_platform TEXT NOT NULL, app_version TEXT NOT NULL, created_at_ms INTEGER NOT NULL, last_seen_at_ms INTEGER NOT NULL);
+	CREATE TABLE IF NOT EXISTS rate_limit_counters(installation_id TEXT NOT NULL, bucket_start_ms INTEGER NOT NULL, bucket_seconds INTEGER NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(installation_id, bucket_start_ms, bucket_seconds));
 	CREATE TABLE IF NOT EXISTS ai_runs(id TEXT PRIMARY KEY, installation_id TEXT, request_id TEXT NOT NULL UNIQUE, endpoint TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', prompt_version TEXT NOT NULL DEFAULT 'v1', status TEXT NOT NULL, validation_status TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, retry_count INTEGER NOT NULL DEFAULT 0, error_code TEXT, request_fingerprint TEXT, created_at_ms INTEGER NOT NULL, completed_at_ms INTEGER);`)
 	if err != nil {
+		return err
+	}
+	if err := ensureColumn(db, "installations", "invite_code_id", "TEXT"); err != nil {
 		return err
 	}
 	columns := map[string]string{
@@ -393,6 +630,30 @@ func migrate(db *sql.DB) error {
 	for name, definition := range columns {
 		if err := ensureColumn(db, "ai_runs", name, definition); err != nil {
 			return err
+		}
+	}
+	return seedInviteCodes(db)
+}
+
+func seedInviteCodes(db *sql.DB) error {
+	now := time.Now().UnixMilli()
+	codes := []string{env("DEFAULT_INVITE_CODE", "EARLY-ACCESS-001")}
+	if extra := strings.TrimSpace(os.Getenv("INVITE_CODES")); extra != "" {
+		for _, part := range strings.Split(extra, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed != "" {
+				codes = append(codes, trimmed)
+			}
+		}
+	}
+	for _, code := range codes {
+		_, err := db.Exec(
+			`INSERT OR IGNORE INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms)
+			 VALUES(?,?,?,10000,0,?,?)`,
+			"inv_"+tokenHash(code)[:12], tokenHash(code), "seeded", now, now,
+		)
+		if err != nil {
+			return fmt.Errorf("seed invite code: %w", err)
 		}
 	}
 	return nil

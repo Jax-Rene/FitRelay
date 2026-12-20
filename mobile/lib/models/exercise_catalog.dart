@@ -323,6 +323,257 @@ String exerciseImageAsset(String slug) =>
     catalogEntryForSlug(slug)?.images.first ??
     exerciseAssets['leg_press']!;
 
+String exerciseNameForSlug(String slug) =>
+    catalogEntryForSlug(slug)?.name ?? exerciseNames[slug] ?? slug;
+
+bool isCardioExercise(String slug) {
+  if (slug == 'incline_treadmill_walk' || slug == 'elliptical') return true;
+  final entry = catalogEntryForSlug(slug);
+  if (entry == null) return false;
+  return entry.category == ExerciseCategory.cardio || entry.muscle == '有氧';
+}
+
+Set<String> riskTagsForEntry(ExerciseCatalogEntry entry) {
+  final text = '${entry.slug} ${entry.sourceId} ${entry.name}'.toLowerCase();
+  final tags = <String>{};
+
+  if (text.contains('deadlift') ||
+      text.contains('good_morning') ||
+      text.contains('good-morning') ||
+      text.contains('hyperextension') ||
+      text.contains('bent_over') ||
+      text.contains('bent-over') ||
+      text.contains('barbell_row') ||
+      text.contains('t-bar') ||
+      text.contains('sit_up') ||
+      text.contains('sit-up') ||
+      text.contains('back squat') ||
+      text.contains('barbell_squat') ||
+      text.contains('硬拉') ||
+      text.contains('俯身') ||
+      text.contains('早安式') ||
+      text.contains('山羊挺身')) {
+    tags.add('lower_back_load');
+  }
+
+  if (text.contains('squat') ||
+      text.contains('lunge') ||
+      text.contains('leg_extension') ||
+      text.contains('jump') ||
+      text.contains('run') ||
+      text.contains('sprint') ||
+      text.contains('step_up') ||
+      text.contains('step-up') ||
+      entry.category == ExerciseCategory.plyometrics ||
+      text.contains('深蹲') ||
+      text.contains('箭步蹲') ||
+      text.contains('跑步') ||
+      text.contains('跳跃')) {
+    tags.add('knee_stress');
+  }
+
+  if (text.contains('overhead') ||
+      text.contains('military') ||
+      text.contains('arnold') ||
+      text.contains('upright_row') ||
+      text.contains('dip') ||
+      text.contains('snatch') ||
+      text.contains('jerk') ||
+      text.contains('behind_the_neck') ||
+      text.contains('推举') ||
+      text.contains('臂屈伸') ||
+      text.contains('抓举')) {
+    tags.add('shoulder_overhead');
+  }
+
+  if (text.contains('wrist') ||
+      text.contains('push_up') ||
+      text.contains('pushup') ||
+      text.contains('俯卧撑')) {
+    tags.add('wrist_load');
+  }
+
+  return tags;
+}
+
+Set<String> riskTagsForSlug(String slug) {
+  final entry = catalogEntryForSlug(slug);
+  if (entry != null) return riskTagsForEntry(entry);
+  return switch (slug) {
+    'leg_press' => {'knee_stress'},
+    'incline_treadmill_walk' => {},
+    _ => {},
+  };
+}
+
+Set<String> normalizeAreaToRiskTags(Iterable<String> areas) {
+  final tags = <String>{};
+  for (final raw in areas) {
+    final area = raw.trim().toLowerCase();
+    if (area.isEmpty || area == '暂无' || area == 'none') continue;
+    if (area.contains('腰') ||
+        area.contains('下背') ||
+        area.contains('lower_back') ||
+        area.contains('spine')) {
+      tags.add('lower_back_load');
+    }
+    if (area.contains('膝') || area.contains('knee')) {
+      tags.add('knee_stress');
+    }
+    if (area.contains('肩') ||
+        area.contains('颈') ||
+        area.contains('shoulder') ||
+        area.contains('neck')) {
+      tags.add('shoulder_overhead');
+    }
+    if (area.contains('腕') || area.contains('wrist')) {
+      tags.add('wrist_load');
+    }
+  }
+  return tags;
+}
+
+List<String> selectCandidateExerciseSlugs({
+  required Set<String> avoidedAreas,
+  required Set<String> constraints,
+  required List<String> preferences,
+  required List<String> wantedFocus,
+  required List<String> avoidedFocus,
+  int maxCount = 50,
+}) {
+  final clampedMax = maxCount.clamp(10, 200);
+  final blockedTags = <String>{
+    ...normalizeAreaToRiskTags(avoidedAreas),
+    ...normalizeAreaToRiskTags(constraints),
+  };
+  final avoidedMuscles = <String>{
+    for (final item in avoidedFocus) _normalizeMuscleLabel(item),
+  }..remove('');
+  final wantedMuscles = <String>{
+    for (final item in wantedFocus) _normalizeMuscleLabel(item),
+  }..remove('');
+
+  final preferMachine = preferences.any(
+    (p) => p.contains('machine') || p.contains('器械'),
+  );
+  final avoidRunning = preferences.any(
+    (p) => p.contains('avoid_running') || p.contains('不喜欢跑步'),
+  );
+
+  bool isAllowed(String slug, ExerciseCatalogEntry? entry) {
+    if (avoidRunning && slug.contains('run')) return false;
+    final muscle = muscleForExercise(slug);
+    if (avoidedMuscles.contains(muscle)) return false;
+    final tags = entry != null ? riskTagsForEntry(entry) : riskTagsForSlug(slug);
+    // For knee_stress, allow seated/machine alternatives only when explicitly core leg_press? Safer to filter out if explicitly blocked.
+    if (blockedTags.intersection(tags).isNotEmpty) return false;
+    return true;
+  }
+
+  final selected = <String>[];
+  final seen = <String>{};
+  void addSlug(String slug) {
+    if (selected.length >= clampedMax || seen.contains(slug)) return;
+    seen.add(slug);
+    selected.add(slug);
+  }
+
+  // Always consider the 5 canonical core exercises first if safe.
+  for (final slug in exerciseNames.keys) {
+    final entry = catalogEntryForSlug(slug);
+    if (isAllowed(slug, entry)) {
+      addSlug(slug);
+    }
+  }
+
+  // Group safe catalog entries by muscle.
+  final byMuscle = <String, List<ExerciseCatalogEntry>>{};
+  for (final entry in exerciseCatalog) {
+    if (!isAllowed(entry.slug, entry)) continue;
+    if (entry.category != ExerciseCategory.strength &&
+        entry.category != ExerciseCategory.cardio) {
+      continue;
+    }
+    byMuscle.putIfAbsent(entry.muscle, () => []).add(entry);
+  }
+
+  // Sort each bucket to prioritize curated entries and preferred equipment.
+  final curatedSlugs = curatedExerciseCatalog.map((e) => e.slug).toSet();
+  int score(ExerciseCatalogEntry entry) {
+    var s = 0;
+    if (curatedSlugs.contains(entry.slug)) s += 20;
+    if (preferMachine && entry.equipment == ExerciseEquipment.machine) s += 15;
+    if (!preferMachine &&
+        (entry.equipment == ExerciseEquipment.machine ||
+            entry.equipment == ExerciseEquipment.dumbbell ||
+            entry.equipment == ExerciseEquipment.cable)) {
+      s += 8;
+    }
+    if (entry.level.contains('入门') || entry.level.contains('新手')) s += 4;
+    if (wantedMuscles.contains(entry.muscle)) s += 10;
+    return s;
+  }
+
+  for (final list in byMuscle.values) {
+    list.sort((a, b) => score(b).compareTo(score(a)));
+  }
+
+  const targetMuscles = <String>[
+    '胸部',
+    '背部',
+    '腿部',
+    '肩部',
+    '二头',
+    '三头',
+    '核心',
+    '有氧',
+  ];
+
+  final orderedMuscles = <String>[
+    ...targetMuscles.where(wantedMuscles.contains),
+    ...targetMuscles.where((m) => !wantedMuscles.contains(m)),
+  ];
+
+  // Round-robin pick to ensure balanced coverage across muscle groups.
+  var round = 0;
+  var addedInRound = true;
+  while (selected.length < clampedMax && addedInRound) {
+    addedInRound = false;
+    for (final muscle in orderedMuscles) {
+      final list = byMuscle[muscle];
+      if (list == null || round >= list.length) continue;
+      addSlug(list[round].slug);
+      addedInRound = true;
+      if (selected.length >= clampedMax) break;
+    }
+    round++;
+  }
+
+  // Safety guarantee: never return an empty slug list.
+  if (selected.isEmpty) {
+    selected.addAll(['lat_pulldown', 'machine_chest_press', 'incline_treadmill_walk']);
+  }
+  return selected;
+}
+
+String _normalizeMuscleLabel(String raw) {
+  final value = raw.trim().toLowerCase();
+  if (value.isEmpty || value == 'full_body' || value == '全身') return '';
+  if (value.contains('胸') || value == 'chest') return '胸部';
+  if (value.contains('背') || value == 'back') return '背部';
+  if (value.contains('腿') || value == 'legs' || value == 'lower_body') {
+    return '腿部';
+  }
+  if (value.contains('肩') || value == 'shoulders') return '肩部';
+  if (value.contains('二头') || value == 'biceps') return '二头';
+  if (value.contains('三头') || value == 'triceps') return '三头';
+  if (value.contains('核心') || value.contains('腹') || value == 'core') {
+    return '核心';
+  }
+  if (value.contains('有氧') || value == 'cardio') return '有氧';
+  return '';
+}
+
 String muscleForExercise(String slug) {
   final catalogEntry = catalogEntryForSlug(slug);
   if (catalogEntry != null) return catalogEntry.muscle;
@@ -330,7 +581,7 @@ String muscleForExercise(String slug) {
   return switch (slug) {
     'lat_pulldown' => '背部',
     'leg_press' || 'machine_leg_curl' => '腿部',
-    'incline_treadmill_walk' => '有氧',
+    'incline_treadmill_walk' || 'elliptical' => '有氧',
     _ => '全身',
   };
 }
