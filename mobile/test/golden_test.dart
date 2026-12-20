@@ -119,7 +119,10 @@ void main() {
         theme: goldenTheme,
         home: RepaintBoundary(
           key: const Key('capture'),
-          child: OnboardingScreen(onCompleted: () {}),
+          child: OnboardingScreen(
+            onCompleted: () {},
+            referenceDate: DateTime(2026, 7, 12),
+          ),
         ),
       ),
     );

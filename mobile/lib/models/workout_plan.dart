@@ -1,3 +1,5 @@
+import 'exercise_catalog.dart';
+
 class WorkoutExercise {
   const WorkoutExercise({
     required this.slug,
@@ -8,6 +10,12 @@ class WorkoutExercise {
     required this.restSeconds,
     required this.loadKg,
     required this.cue,
+    this.itemId,
+    this.blockType = 'strength',
+    this.targetDurationSeconds,
+    this.targetRir = 3,
+    this.loadBasis = 'explore',
+    this.alternativeSlugs = const [],
   });
 
   final String slug;
@@ -18,6 +26,22 @@ class WorkoutExercise {
   final int restSeconds;
   final double loadKg;
   final String cue;
+  final String? itemId;
+  final String blockType;
+  final int? targetDurationSeconds;
+  final int targetRir;
+  final String loadBasis;
+  final List<String> alternativeSlugs;
+
+  bool get isCardio => blockType == 'cardio' || isCardioExercise(slug);
+
+  int get cardioMinutes {
+    if (!isCardio) return 0;
+    if (targetDurationSeconds != null && targetDurationSeconds! > 0) {
+      return (targetDurationSeconds! / 60).round().clamp(1, 180);
+    }
+    return repsMax.clamp(1, 180);
+  }
 
   WorkoutExercise copyWith({
     String? slug,
@@ -28,6 +52,12 @@ class WorkoutExercise {
     int? restSeconds,
     double? loadKg,
     String? cue,
+    String? itemId,
+    String? blockType,
+    int? targetDurationSeconds,
+    int? targetRir,
+    String? loadBasis,
+    List<String>? alternativeSlugs,
   }) => WorkoutExercise(
     slug: slug ?? this.slug,
     name: name ?? this.name,
@@ -37,19 +67,68 @@ class WorkoutExercise {
     restSeconds: restSeconds ?? this.restSeconds,
     loadKg: loadKg ?? this.loadKg,
     cue: cue ?? this.cue,
+    itemId: itemId ?? this.itemId,
+    blockType: blockType ?? this.blockType,
+    targetDurationSeconds: targetDurationSeconds ?? this.targetDurationSeconds,
+    targetRir: targetRir ?? this.targetRir,
+    loadBasis: loadBasis ?? this.loadBasis,
+    alternativeSlugs: alternativeSlugs ?? this.alternativeSlugs,
   );
+
+  Map<String, dynamic> toJson() => {
+    if (itemId != null) 'item_id': itemId,
+    'exercise_slug': slug,
+    'name': name,
+    'block_type': blockType,
+    'sets': sets,
+    'reps_min': repsMin,
+    'reps_max': repsMax,
+    if (targetDurationSeconds != null)
+      'target_duration_seconds': targetDurationSeconds,
+    'target_rir': targetRir,
+    'rest_seconds': restSeconds,
+    if (loadKg > 0) 'suggested_load_kg': loadKg,
+    'load_basis': loadBasis,
+    'cue': cue,
+    if (alternativeSlugs.isNotEmpty) 'alternative_slugs': alternativeSlugs,
+  };
 
   factory WorkoutExercise.fromJson(Map<String, dynamic> json) {
     final slug = json['exercise_slug'] as String;
+    final targetDuration = (json['target_duration_seconds'] as num?)?.toInt();
+    final blockType =
+        (json['block_type'] as String?) ??
+        (isCardioExercise(slug) ? 'cardio' : 'strength');
+    final repsMinDefault =
+        blockType == 'cardio' && targetDuration != null && targetDuration >= 60
+        ? (targetDuration / 60).round()
+        : 10;
+    final repsMaxDefault =
+        blockType == 'cardio' && targetDuration != null && targetDuration >= 60
+        ? (targetDuration / 60).round()
+        : 12;
     return WorkoutExercise(
       slug: slug,
-      name: exerciseNames[slug] ?? slug,
+      name: (json['name'] as String?)?.trim().isNotEmpty == true
+          ? (json['name'] as String).trim()
+          : exerciseNameForSlug(slug),
       sets: (json['sets'] as num?)?.toInt() ?? 1,
-      repsMin: (json['reps_min'] as num?)?.toInt() ?? 10,
-      repsMax: (json['reps_max'] as num?)?.toInt() ?? 12,
-      restSeconds: (json['rest_seconds'] as num?)?.toInt() ?? 90,
+      repsMin: (json['reps_min'] as num?)?.toInt() ?? repsMinDefault,
+      repsMax: (json['reps_max'] as num?)?.toInt() ?? repsMaxDefault,
+      restSeconds: (json['rest_seconds'] as num?)?.toInt() ??
+          (blockType == 'cardio' ? 0 : 90),
       loadKg: (json['suggested_load_kg'] as num?)?.toDouble() ?? 0,
       cue: json['cue'] as String? ?? '',
+      itemId: json['item_id']?.toString(),
+      blockType: blockType,
+      targetDurationSeconds: targetDuration,
+      targetRir: (json['target_rir'] as num?)?.toInt() ?? 3,
+      loadBasis: (json['load_basis'] as String?) ?? 'explore',
+      alternativeSlugs:
+          (json['alternative_slugs'] as List<dynamic>?)
+              ?.map((item) => item.toString())
+              .toList() ??
+          const [],
     );
   }
 }
@@ -63,6 +142,9 @@ class WorkoutPlan {
     required this.estimatedMinutes,
     required this.source,
     required this.exercises,
+    this.sessionType = 'full_body',
+    this.intensityGuidance = '',
+    this.fallbackNotice,
   });
 
   final String id;
@@ -72,6 +154,9 @@ class WorkoutPlan {
   final int estimatedMinutes;
   final String source;
   final List<WorkoutExercise> exercises;
+  final String sessionType;
+  final String intensityGuidance;
+  final String? fallbackNotice;
 
   WorkoutPlan copyWith({
     String? id,
@@ -81,6 +166,9 @@ class WorkoutPlan {
     int? estimatedMinutes,
     String? source,
     List<WorkoutExercise>? exercises,
+    String? sessionType,
+    String? intensityGuidance,
+    String? fallbackNotice,
   }) => WorkoutPlan(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -89,6 +177,37 @@ class WorkoutPlan {
     estimatedMinutes: estimatedMinutes ?? this.estimatedMinutes,
     source: source ?? this.source,
     exercises: exercises ?? this.exercises,
+    sessionType: sessionType ?? this.sessionType,
+    intensityGuidance: intensityGuidance ?? this.intensityGuidance,
+    fallbackNotice: fallbackNotice ?? this.fallbackNotice,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'plan_id': id,
+    'title': title,
+    'session_type': sessionType,
+    'goal_summary': goalSummary,
+    'coach_message': coachMessage,
+    'estimated_minutes': estimatedMinutes,
+    'intensity_guidance': intensityGuidance,
+    'source': source,
+    if (fallbackNotice != null) 'fallback_notice': fallbackNotice,
+    'exercises': exercises.map((item) => item.toJson()).toList(),
+  };
+
+  factory WorkoutPlan.fromJson(Map<String, dynamic> json) => WorkoutPlan(
+    id: (json['plan_id'] as String?) ?? 'plan_local',
+    title: (json['title'] as String?) ?? '今日训练',
+    sessionType: (json['session_type'] as String?) ?? 'full_body',
+    goalSummary: (json['goal_summary'] as String?) ?? '',
+    coachMessage: (json['coach_message'] as String?) ?? '',
+    estimatedMinutes: (json['estimated_minutes'] as num?)?.toInt() ?? 40,
+    intensityGuidance: (json['intensity_guidance'] as String?) ?? '',
+    source: (json['source'] as String?) ?? 'local_fallback',
+    fallbackNotice: json['fallback_notice'] as String?,
+    exercises: ((json['exercises'] as List<dynamic>?) ?? const [])
+        .map((item) => WorkoutExercise.fromJson(item as Map<String, dynamic>))
+        .toList(),
   );
 
   factory WorkoutPlan.fromEnvelope(Map<String, dynamic> json) {
@@ -96,15 +215,48 @@ class WorkoutPlan {
     return WorkoutPlan(
       id: plan['plan_id'] as String,
       title: plan['title'] as String,
+      sessionType: (plan['session_type'] as String?) ?? 'full_body',
       goalSummary: plan['goal_summary'] as String,
       coachMessage: plan['coach_message'] as String,
       estimatedMinutes: (plan['estimated_minutes'] as num).toInt(),
+      intensityGuidance: (plan['intensity_guidance'] as String?) ?? '',
       source: json['source'] as String? ?? 'remote',
       exercises: (plan['exercises'] as List<dynamic>)
           .map((item) => WorkoutExercise.fromJson(item as Map<String, dynamic>))
           .toList(),
     );
   }
+}
+
+sealed class PlanGenerationResult {
+  const PlanGenerationResult();
+}
+
+class WorkoutPlanResult extends PlanGenerationResult {
+  const WorkoutPlanResult(this.plan);
+
+  final WorkoutPlan plan;
+}
+
+class StopGuidanceResult extends PlanGenerationResult {
+  const StopGuidanceResult({required this.reasonCode, required this.message});
+
+  final String reasonCode;
+  final String message;
+}
+
+int estimatePlanMinutes(List<WorkoutExercise> exercises) {
+  if (exercises.isEmpty) return 0;
+  var totalSeconds = 0;
+  for (final exercise in exercises) {
+    if (exercise.isCardio) {
+      totalSeconds += exercise.cardioMinutes * 60;
+    } else {
+      final workAndRest = exercise.sets * (45 + exercise.restSeconds);
+      totalSeconds += workAndRest + 120;
+    }
+  }
+  return (totalSeconds / 60).round().clamp(5, 180);
 }
 
 const exerciseNames = {

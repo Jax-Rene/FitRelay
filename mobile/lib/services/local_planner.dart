@@ -1,0 +1,534 @@
+import '../models/coach_memory.dart';
+import '../models/exercise_catalog.dart';
+import '../models/user_profile.dart';
+import '../models/workout_plan.dart';
+import '../models/workout_record.dart';
+import 'checkin_parser.dart';
+
+class WorkoutPlanningContext {
+  const WorkoutPlanningContext({
+    required this.profile,
+    required this.parsedCheckIn,
+    required this.daysSinceLastWorkout,
+    required this.memories,
+    required this.capabilities,
+    required this.muscleStates,
+    this.fallbackNotice,
+  });
+
+  final UserProfile profile;
+  final ParsedCheckIn parsedCheckIn;
+  final int daysSinceLastWorkout;
+  final List<CoachMemory> memories;
+  final Map<String, ExerciseCapability> capabilities;
+  final List<MuscleState> muscleStates;
+  final String? fallbackNotice;
+}
+
+class WorkoutAdjustmentRequest {
+  const WorkoutAdjustmentRequest({
+    required this.type,
+    this.remainingMinutes,
+    this.targetItemId,
+    this.avoidArea,
+    this.rawText,
+  });
+
+  final String type;
+  final int? remainingMinutes;
+  final String? targetItemId;
+  final String? avoidArea;
+  final String? rawText;
+}
+
+abstract interface class WorkoutPlanner {
+  Future<PlanGenerationResult> generate(WorkoutPlanningContext context);
+
+  Future<WorkoutPlan> adjust(
+    WorkoutPlan current,
+    WorkoutAdjustmentRequest adjustment, {
+    Set<int> completedExerciseIndices = const {},
+    Set<String> constraints = const {},
+    Map<String, ExerciseCapability> capabilities = const {},
+  });
+}
+
+class LocalWorkoutPlanner implements WorkoutPlanner {
+  const LocalWorkoutPlanner();
+
+  @override
+  Future<PlanGenerationResult> generate(WorkoutPlanningContext context) async {
+    final checkin = context.parsedCheckIn;
+    if (checkin.isHighRisk) {
+      return StopGuidanceResult(
+        reasonCode: checkin.highRiskReason!,
+        message: checkin.highRiskMessage ?? '今天建议先停止训练并咨询专业人士。',
+      );
+    }
+
+    final minutes = checkin.availableMinutes;
+    final detrained = context.daysSinceLastWorkout >= 7;
+    final lowEnergy = checkin.energyLevel <= 2;
+
+    final constraints = <String>{
+      if (context.profile.limitation != '暂无' &&
+          context.profile.limitation.isNotEmpty)
+        context.profile.limitation,
+      ...context.memories
+          .where((m) => m.status == 'confirmed' && m.type == MemoryType.constraint)
+          .map((m) => m.content),
+      ...checkin.painAreas,
+    };
+    final blockedTags = normalizeAreaToRiskTags(constraints);
+
+    final preferences = <String>[
+      if (context.profile.spokenIntroduction != null &&
+          context.profile.spokenIntroduction!.isNotEmpty)
+        context.profile.spokenIntroduction!,
+      ...context.memories
+          .where((m) => m.status == 'confirmed' && m.type == MemoryType.preference)
+          .map((m) => m.content),
+    ];
+    final preferMachine = preferences.any(
+      (p) => p.contains('器械') || p.contains('machine'),
+    );
+    final avoidRunning = preferences.any(
+      (p) => p.contains('不喜欢跑步') || p.contains('avoid_running'),
+    );
+    final wantsCardio =
+        !checkin.avoidedFocus.contains('cardio') &&
+        (minutes >= 50 || checkin.wantedFocus.contains('cardio'));
+
+    final avoidedMuscles = _mapFocusToMuscles(checkin.avoidedFocus);
+    final wantedMuscles = _mapFocusToMuscles(checkin.wantedFocus);
+
+    // Order target muscle groups by wanted focus first, then muscle state priority.
+    final priorityMap = <String, double>{
+      for (final state in context.muscleStates)
+        state.muscleGroup: state.priorityScore,
+    };
+    final candidateMuscles = <String>['腿部', '胸部', '背部', '肩部', '核心', '二头', '三头']
+        .where((m) => !avoidedMuscles.contains(m))
+        .toList();
+    candidateMuscles.sort((a, b) {
+      final aWanted = wantedMuscles.contains(a) ? 1000.0 : 0.0;
+      final bWanted = wantedMuscles.contains(b) ? 1000.0 : 0.0;
+      final aScore = aWanted + (priorityMap[a] ?? 50.0);
+      final bScore = bWanted + (priorityMap[b] ?? 50.0);
+      return bScore.compareTo(aScore);
+    });
+
+    final strengthTargetCount = minutes <= 25
+        ? 3
+        : minutes <= 45
+        ? 4
+        : minutes <= 75
+        ? 4
+        : 5;
+
+    final chosen = <WorkoutExercise>[];
+    final usedSlugs = <String>{};
+
+    for (final muscle in candidateMuscles) {
+      if (chosen.length >= strengthTargetCount) break;
+      final pick = _pickSafeExercise(
+        muscle: muscle,
+        blockedTags: blockedTags,
+        preferMachine: preferMachine,
+        avoidRunning: avoidRunning,
+        excludeSlugs: usedSlugs,
+      );
+      if (pick == null) continue;
+      usedSlugs.add(pick.slug);
+      final baseSets = (detrained || lowEnergy || minutes <= 30) ? 2 : 3;
+      final cap = context.capabilities[pick.slug];
+      final loadInfo = _recommendLoad(cap);
+      chosen.add(
+        WorkoutExercise(
+          itemId: 'item_${chosen.length + 1}',
+          slug: pick.slug,
+          name: pick.name,
+          blockType: 'strength',
+          sets: baseSets,
+          repsMin: pick.repsMin,
+          repsMax: pick.repsMax,
+          restSeconds: minutes <= 30 ? 60 : pick.restSeconds,
+          loadKg: loadInfo.$1,
+          loadBasis: loadInfo.$2,
+          targetRir: detrained ? 3 : 2,
+          cue: pick.cue,
+        ),
+      );
+    }
+
+    if (chosen.isEmpty) {
+      final fallback = _pickSafeExercise(
+        muscle: '背部',
+        blockedTags: blockedTags,
+        preferMachine: true,
+        avoidRunning: true,
+        excludeSlugs: usedSlugs,
+      );
+      if (fallback != null) {
+        chosen.add(
+          WorkoutExercise(
+            itemId: 'item_1',
+            slug: fallback.slug,
+            name: fallback.name,
+            blockType: 'strength',
+            sets: 2,
+            repsMin: fallback.repsMin,
+            repsMax: fallback.repsMax,
+            restSeconds: 75,
+            loadKg: 0,
+            loadBasis: 'explore',
+            targetRir: 3,
+            cue: fallback.cue,
+          ),
+        );
+      }
+    }
+
+    if (wantsCardio && minutes >= 35) {
+      final cardioMin = minutes >= 70 ? 15 : 10;
+      chosen.add(
+        WorkoutExercise(
+          itemId: 'item_${chosen.length + 1}',
+          slug: avoidRunning ? 'incline_treadmill_walk' : 'incline_treadmill_walk',
+          name: '跑步机快走',
+          blockType: 'cardio',
+          sets: 1,
+          repsMin: cardioMin,
+          repsMax: cardioMin,
+          targetDurationSeconds: cardioMin * 60,
+          restSeconds: 0,
+          loadKg: 0,
+          loadBasis: 'explore',
+          targetRir: 3,
+          cue: '保持能够说完整句子的坡度快走强度。',
+        ),
+      );
+    }
+
+    // Trim sets if estimated minutes exceeds available time.
+    var estimated = estimatePlanMinutes(chosen);
+    while (estimated > minutes && chosen.any((e) => !e.isCardio && e.sets > 2)) {
+      for (var i = chosen.length - 1; i >= 0 && estimated > minutes; i--) {
+        if (!chosen[i].isCardio && chosen[i].sets > 2) {
+          chosen[i] = chosen[i].copyWith(sets: chosen[i].sets - 1);
+          estimated = estimatePlanMinutes(chosen);
+        }
+      }
+    }
+
+    final title = detrained
+        ? '恢复型全身训练'
+        : minutes <= 30
+        ? '高效短时训练'
+        : wantsCardio
+        ? '力量 + 有氧训练'
+        : '今日全身训练';
+    final goalSummary = detrained
+        ? '距上次训练已有一段时间，优先用保守重量找回动作节奏，不做补偿性加量。'
+        : '结合你今天约 $minutes 分钟的时间与身体状态编排，优先照顾恢复更充分的肌群。';
+    final coachMessage = detrained || lowEnergy
+        ? '今天每组保留约 3 次余力，动作稳定优先，不追极限。'
+        : '动作控制放在第一位；感觉轻松时可以在下次小幅加重。';
+
+    return WorkoutPlanResult(
+      WorkoutPlan(
+        id: 'local_${DateTime.now().millisecondsSinceEpoch}',
+        title: title,
+        sessionType: detrained ? 'recovery_full_body' : 'full_body',
+        goalSummary: goalSummary,
+        coachMessage: coachMessage,
+        estimatedMinutes: estimated.clamp(10, minutes),
+        intensityGuidance: coachMessage,
+        source: 'local_fallback',
+        fallbackNotice: context.fallbackNotice,
+        exercises: chosen,
+      ),
+    );
+  }
+
+  @override
+  Future<WorkoutPlan> adjust(
+    WorkoutPlan current,
+    WorkoutAdjustmentRequest adjustment, {
+    Set<int> completedExerciseIndices = const {},
+    Set<String> constraints = const {},
+    Map<String, ExerciseCapability> capabilities = const {},
+  }) async {
+    var effectiveType = adjustment.type;
+    var remainingMinutes = adjustment.remainingMinutes;
+    var avoidArea = adjustment.avoidArea;
+    final raw = adjustment.rawText?.trim() ?? '';
+
+    if (effectiveType == 'free_text' && raw.isNotEmpty) {
+      if (raw.contains('分钟') || raw.contains('半小时') || raw.contains('赶时间')) {
+        effectiveType = 'shorten';
+        remainingMinutes ??= CheckInParser.parse(raw).availableMinutes;
+      } else if (raw.contains('太重') ||
+          raw.contains('累') ||
+          raw.contains('轻松')) {
+        effectiveType = 'reduce_intensity';
+      } else if (raw.contains('被占') || raw.contains('换') || raw.contains('替换')) {
+        effectiveType = 'replace_exercise';
+      } else if (raw.contains('不舒服') ||
+          raw.contains('痛') ||
+          raw.contains('别练')) {
+        effectiveType = 'avoid_area';
+        for (final area in const ['腰', '肩', '膝', '胸', '背', '腿', '腕']) {
+          if (raw.contains(area)) {
+            avoidArea = area;
+            break;
+          }
+        }
+      }
+    }
+
+    final exercises = [...current.exercises];
+    var title = current.title;
+    var message = current.coachMessage;
+
+    switch (effectiveType) {
+      case 'shorten':
+        final target = (remainingMinutes ?? 20).clamp(10, 180);
+        final kept = <WorkoutExercise>[];
+        final remaining = <WorkoutExercise>[];
+        for (var i = 0; i < exercises.length; i++) {
+          if (completedExerciseIndices.contains(i)) {
+            kept.add(exercises[i]);
+          } else {
+            remaining.add(exercises[i]);
+          }
+        }
+        // Prefer strength exercises over cardio when time is tight.
+        final prioritized = [
+          ...remaining.where((e) => !e.isCardio),
+          ...remaining.where((e) => e.isCardio),
+        ];
+        final selectedRemaining = <WorkoutExercise>[];
+        var budget = target;
+        for (final ex in prioritized) {
+          final cost = estimatePlanMinutes([ex]);
+          if (selectedRemaining.isEmpty || cost <= budget) {
+            selectedRemaining.add(
+              ex.copyWith(sets: ex.isCardio ? 1 : ex.sets.clamp(1, 2)),
+            );
+            budget -= estimatePlanMinutes([selectedRemaining.last]);
+          }
+        }
+        exercises
+          ..clear()
+          ..addAll(kept)
+          ..addAll(selectedRemaining);
+        title = '缩短版训练';
+        message = '已保留已完成部分，并按剩余 $target 分钟精简剩余动作。';
+      case 'reduce_intensity':
+        for (var i = 0; i < exercises.length; i++) {
+          if (completedExerciseIndices.contains(i)) continue;
+          final ex = exercises[i];
+          if (ex.isCardio) continue;
+          final nextLoad = ex.loadKg > 0
+              ? ((ex.loadKg * 0.9) / 2.5).round() * 2.5
+              : 0.0;
+          exercises[i] = ex.copyWith(
+            sets: (ex.sets - 1).clamp(1, 5),
+            loadKg: nextLoad.clamp(0, 500),
+            loadBasis: ex.loadKg > 0 ? 'conservative_adjustment' : ex.loadBasis,
+          );
+        }
+        message = '已下调剩余动作的组数和参考重量，今天稳稳完成就好。';
+      case 'avoid_area':
+        final area = (avoidArea ?? '').trim();
+        final blockedTags = normalizeAreaToRiskTags([area, ...constraints]);
+        final avoidedMuscles = _mapFocusToMuscles(
+          CheckInParser.parse('不练$area').avoidedFocus,
+        );
+        final usedSlugs = exercises.map((e) => e.slug).toSet();
+        for (var i = 0; i < exercises.length; i++) {
+          if (completedExerciseIndices.contains(i)) continue;
+          final ex = exercises[i];
+          final muscle = muscleForExercise(ex.slug);
+          final tags = riskTagsForSlug(ex.slug);
+          if (avoidedMuscles.contains(muscle) ||
+              blockedTags.intersection(tags).isNotEmpty) {
+            final safeMuscle = muscle == '腿部' && avoidedMuscles.contains('腿部')
+                ? '背部'
+                : muscle;
+            final replacement = _pickSafeExercise(
+              muscle: safeMuscle,
+              blockedTags: blockedTags,
+              preferMachine: true,
+              avoidRunning: true,
+              excludeSlugs: usedSlugs,
+            );
+            if (replacement != null) {
+              usedSlugs.add(replacement.slug);
+              final cap = capabilities[replacement.slug];
+              final loadInfo = _recommendLoad(cap);
+              exercises[i] = ex.copyWith(
+                slug: replacement.slug,
+                name: replacement.name,
+                cue: replacement.cue,
+                loadKg: loadInfo.$1,
+                loadBasis: loadInfo.$2,
+              );
+            }
+          }
+        }
+        message = '已把涉及“${area.isEmpty ? '不适部位' : area}”的剩余动作替换为更稳妥的选择。';
+      case 'replace_exercise':
+        final targetIndex = exercises.indexWhere(
+          (e) => e.itemId == adjustment.targetItemId,
+        );
+        final idx = targetIndex >= 0
+            ? targetIndex
+            : exercises.indexWhere(
+                (e) =>
+                    !completedExerciseIndices.contains(exercises.indexOf(e)) &&
+                    !e.isCardio,
+              );
+        if (idx >= 0) {
+          final currentEx = exercises[idx];
+          final usedSlugs = exercises.map((e) => e.slug).toSet();
+          final replacement = _pickSafeExercise(
+            muscle: muscleForExercise(currentEx.slug),
+            blockedTags: normalizeAreaToRiskTags(constraints),
+            preferMachine: false,
+            avoidRunning: false,
+            excludeSlugs: usedSlugs,
+          );
+          if (replacement != null) {
+            final cap = capabilities[replacement.slug];
+            final loadInfo = _recommendLoad(cap);
+            exercises[idx] = currentEx.copyWith(
+              slug: replacement.slug,
+              name: replacement.name,
+              cue: replacement.cue,
+              loadKg: loadInfo.$1,
+              loadBasis: loadInfo.$2,
+            );
+            message = '已将${currentEx.name}替换为${replacement.name}，组数保持不变。';
+          }
+        }
+      default:
+        message = '已根据你的反馈重新整理剩余训练。';
+    }
+
+    return current.copyWith(
+      title: title,
+      coachMessage: message,
+      estimatedMinutes: estimatePlanMinutes(exercises),
+      exercises: exercises,
+      source: 'local_fallback',
+    );
+  }
+
+  (double, String) _recommendLoad(ExerciseCapability? capability) {
+    if (capability == null || capability.lastLoadKg <= 0) {
+      return (0, 'explore');
+    }
+    if (capability.consecutiveEasyCount >= 2) {
+      return (capability.lastLoadKg + 2.5, 'conservative_adjustment');
+    }
+    if (capability.typicalEffort == SetEffort.heavy) {
+      return ((capability.lastLoadKg - 2.5).clamp(0, 500), 'conservative_adjustment');
+    }
+    return (capability.lastLoadKg, 'previous_session');
+  }
+
+  Set<String> _mapFocusToMuscles(List<String> focusList) {
+    final result = <String>{};
+    for (final raw in focusList) {
+      switch (raw) {
+        case 'chest':
+          result.add('胸部');
+        case 'back':
+          result.add('背部');
+        case 'legs':
+          result.add('腿部');
+        case 'shoulders':
+          result.add('肩部');
+        case 'arms':
+          result.add('二头');
+          result.add('三头');
+        case 'core':
+          result.add('核心');
+      }
+    }
+    return result;
+  }
+
+  WorkoutExercise? _pickSafeExercise({
+    required String muscle,
+    required Set<String> blockedTags,
+    required bool preferMachine,
+    required bool avoidRunning,
+    required Set<String> excludeSlugs,
+  }) {
+    // Prefer canonical exercises when matching muscle and safe.
+    final canonical = switch (muscle) {
+      '腿部' => ['leg_press', 'machine_leg_curl'],
+      '胸部' => ['machine_chest_press'],
+      '背部' => ['lat_pulldown'],
+      _ => const <String>[],
+    };
+    for (final slug in canonical) {
+      if (excludeSlugs.contains(slug)) continue;
+      if (blockedTags.intersection(riskTagsForSlug(slug)).isNotEmpty) continue;
+      final entry = catalogEntryForSlug(slug);
+      return WorkoutExercise(
+        slug: slug,
+        name: exerciseNameForSlug(slug),
+        sets: 3,
+        repsMin: entry?.repsMin ?? 10,
+        repsMax: entry?.repsMax ?? 12,
+        restSeconds: entry?.restSeconds ?? 90,
+        loadKg: 0,
+        cue: entry?.cue ?? '动作稳定、全程可控。',
+      );
+    }
+
+    final candidates = exerciseCatalog
+        .where(
+          (entry) =>
+              entry.muscle == muscle &&
+              entry.category == ExerciseCategory.strength &&
+              !excludeSlugs.contains(entry.slug) &&
+              !(avoidRunning && entry.slug.contains('run')) &&
+              blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
+        )
+        .toList();
+    if (candidates.isEmpty) return null;
+
+    final curatedSlugs = curatedExerciseCatalog.map((e) => e.slug).toSet();
+    candidates.sort((a, b) {
+      int score(ExerciseCatalogEntry e) {
+        var s = 0;
+        if (curatedSlugs.contains(e.slug)) s += 20;
+        if (preferMachine && e.equipment == ExerciseEquipment.machine) s += 15;
+        if (e.equipment == ExerciseEquipment.machine ||
+            e.equipment == ExerciseEquipment.dumbbell ||
+            e.equipment == ExerciseEquipment.cable) {
+          s += 8;
+        }
+        return s;
+      }
+
+      return score(b).compareTo(score(a));
+    });
+    final chosen = candidates.first;
+    return WorkoutExercise(
+      slug: chosen.slug,
+      name: chosen.name,
+      sets: 3,
+      repsMin: chosen.repsMin,
+      repsMax: chosen.repsMax,
+      restSeconds: chosen.restSeconds,
+      loadKg: 0,
+      cue: chosen.cue,
+    );
+  }
+}

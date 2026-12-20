@@ -25,10 +25,18 @@ class _PlanScreenState extends State<PlanScreen> {
     _plan = widget.plan;
   }
 
-  Future<void> _shorten(int minutes) async {
-    Navigator.pop(context);
+  Future<void> _adjust({
+    required String type,
+    int? remainingMinutes,
+    String? rawText,
+  }) async {
     setState(() => _adjusting = true);
-    final adjusted = await ApiClient().shortenPlan(_plan, minutes);
+    final adjusted = await ApiClient().adjustPlan(
+      _plan,
+      type: type,
+      remainingMinutes: remainingMinutes,
+      rawText: rawText,
+    );
     if (!mounted) return;
     setState(() {
       _plan = adjusted;
@@ -36,55 +44,201 @@ class _PlanScreenState extends State<PlanScreen> {
     });
   }
 
+  Future<void> _shorten(int minutes) async {
+    Navigator.pop(context);
+    await _adjust(
+      type: 'shorten',
+      remainingMinutes: minutes,
+      rawText: '临时只剩 $minutes 分钟。',
+    );
+  }
+
+  Future<void> _addExerciseFromLibrary() async {
+    final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
+      MaterialPageRoute(
+        builder: (_) => const ExerciseLibraryScreen(selectionMode: true),
+      ),
+    );
+    if (selected == null || !mounted) return;
+    final added = WorkoutExercise(
+      itemId: 'item_${DateTime.now().millisecondsSinceEpoch}',
+      slug: selected.slug,
+      name: selected.name,
+      blockType: isCardioExercise(selected.slug) ? 'cardio' : 'strength',
+      sets: isCardioExercise(selected.slug) ? 1 : 3,
+      repsMin: selected.repsMin,
+      repsMax: selected.repsMax,
+      targetDurationSeconds: isCardioExercise(selected.slug) ? 900 : null,
+      restSeconds: selected.restSeconds,
+      loadKg: selected.defaultLoadKg,
+      loadBasis: 'explore',
+      cue: selected.cue,
+    );
+    final exercises = [..._plan.exercises, added];
+    setState(
+      () => _plan = _plan.copyWith(
+        exercises: exercises,
+        estimatedMinutes: estimatePlanMinutes(exercises),
+      ),
+    );
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已添加${added.name}'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  void _toggleCardio() {
+    final hasCardio = _plan.exercises.any((item) => item.isCardio);
+    final exercises = [..._plan.exercises];
+    if (hasCardio) {
+      if (exercises.length <= 1) return;
+      exercises.removeWhere((item) => item.isCardio);
+    } else {
+      exercises.add(
+        const WorkoutExercise(
+          itemId: 'item_cardio_added',
+          slug: 'incline_treadmill_walk',
+          name: '跑步机快走',
+          blockType: 'cardio',
+          sets: 1,
+          repsMin: 15,
+          repsMax: 15,
+          targetDurationSeconds: 900,
+          restSeconds: 0,
+          loadKg: 0,
+          loadBasis: 'explore',
+          cue: '保持能够说完整句子的强度。',
+        ),
+      );
+    }
+    setState(
+      () => _plan = _plan.copyWith(
+        exercises: exercises,
+        estimatedMinutes: estimatePlanMinutes(exercises),
+      ),
+    );
+  }
+
+  Future<void> _showFreeTextAdjust() async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('一句话调整计划'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLines: 2,
+          decoration: const InputDecoration(
+            hintText: '例如：今天太累轻松一点 / 腿举被占了 / 只剩25分钟',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('应用'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (text == null || text.isEmpty || !mounted) return;
+    await _adjust(type: 'free_text', rawText: text);
+  }
+
   void _showAdjustments() {
+    final hasCardio = _plan.exercises.any((item) => item.isCardio);
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppColors.panel,
-      builder: (context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '调整今天的计划',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                '服务端会保留优先级最高的动作并重新计算时长。',
-                style: TextStyle(color: AppColors.muted),
-              ),
-              const SizedBox(height: 18),
-              ListTile(
-                leading: const Icon(
-                  Icons.grid_view_rounded,
-                  color: AppColors.sky,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '调整今天的计划',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
                 ),
-                title: const Text('浏览动作库'),
-                subtitle: const Text('按肌群和器械找到想练的动作'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(context);
-                  Navigator.of(this.context).push<void>(
-                    MaterialPageRoute(
-                      builder: (_) => const ExerciseLibraryScreen(),
-                    ),
-                  );
-                },
-              ),
-              ListTile(
-                title: const Text('缩短到 30 分钟'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _shorten(30),
-              ),
-              ListTile(
-                title: const Text('临时只剩 15 分钟'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _shorten(15),
-              ),
-            ],
+                const SizedBox(height: 8),
+                const Text(
+                  '会保留核心动作并重新估算预计时长。',
+                  style: TextStyle(color: AppColors.muted),
+                ),
+                const SizedBox(height: 14),
+                ListTile(
+                  leading: const Icon(
+                    Icons.auto_awesome_rounded,
+                    color: AppColors.lime,
+                  ),
+                  title: const Text('一句话调整'),
+                  subtitle: const Text('例如：今天累了、换掉某动作或缩短时间'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _showFreeTextAdjust();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.spa_outlined,
+                    color: AppColors.sky,
+                  ),
+                  title: const Text('轻松一点'),
+                  subtitle: const Text('减少组数并小幅下调参考重量'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _adjust(type: 'reduce_intensity', rawText: '今天轻松一点');
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.directions_run_rounded,
+                    color: AppColors.orange,
+                  ),
+                  title: Text(hasCardio ? '取消有氧部分' : '添加 15 分钟有氧'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _toggleCardio();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.add_circle_outline_rounded,
+                    color: AppColors.violet,
+                  ),
+                  title: const Text('从动作库添加动作'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _addExerciseFromLibrary();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.timer_outlined, color: AppColors.muted),
+                  title: const Text('缩短到 30 分钟'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _shorten(30),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.bolt_rounded, color: AppColors.muted),
+                  title: const Text('临时只剩 15 分钟'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _shorten(15),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -93,14 +247,11 @@ class _PlanScreenState extends State<PlanScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final strengthExercises = _plan.exercises.where(
-      (item) => item.slug != 'incline_treadmill_walk',
-    );
+    final strengthExercises = _plan.exercises.where((item) => !item.isCardio);
     final sets = strengthExercises.fold<int>(0, (sum, item) => sum + item.sets);
-    final cardioMinutes =
-        _plan.exercises.any((item) => item.slug == 'incline_treadmill_walk')
-        ? 15
-        : 0;
+    final cardioMinutes = _plan.exercises
+        .where((item) => item.isCardio)
+        .fold<int>(0, (sum, item) => sum + item.cardioMinutes);
     return Scaffold(
       appBar: AppBar(
         title: const Text('今日计划'),
@@ -140,6 +291,42 @@ class _PlanScreenState extends State<PlanScreen> {
                     _plan.coachMessage,
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
+                  if (_plan.source == 'local_fallback' &&
+                      _plan.fallbackNotice != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF232119),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppColors.orange.withValues(alpha: .4),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.offline_bolt_outlined,
+                            color: AppColors.orange,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _plan.fallbackNotice!,
+                              style: const TextStyle(
+                                color: AppColors.orange,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 18),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -221,7 +408,12 @@ class _PlanScreenState extends State<PlanScreen> {
   }) {
     final exercises = [..._plan.exercises];
     exercises[index] = replacement;
-    setState(() => _plan = _plan.copyWith(exercises: exercises));
+    setState(
+      () => _plan = _plan.copyWith(
+        exercises: exercises,
+        estimatedMinutes: estimatePlanMinutes(exercises),
+      ),
+    );
     if (!announce) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -240,7 +432,12 @@ class _PlanScreenState extends State<PlanScreen> {
     }
     final removed = _plan.exercises[index];
     final exercises = [..._plan.exercises]..removeAt(index);
-    setState(() => _plan = _plan.copyWith(exercises: exercises));
+    setState(
+      () => _plan = _plan.copyWith(
+        exercises: exercises,
+        estimatedMinutes: estimatePlanMinutes(exercises),
+      ),
+    );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('已从计划中移除${removed.name}'),
@@ -335,17 +532,17 @@ class _ExerciseRow extends StatelessWidget {
               ),
               const SizedBox(height: 5),
               Text(
-                exercise.slug == 'incline_treadmill_walk'
-                    ? '15 分钟 · 可以说完整句子的强度'
+                exercise.isCardio
+                    ? '${exercise.cardioMinutes} 分钟 · 可以说完整句子的强度'
                     : '${exercise.sets} 组 × ${exercise.repsMin}–${exercise.repsMax} 次 · 休息 ${exercise.restSeconds} 秒',
                 style: const TextStyle(color: AppColors.muted, fontSize: 11),
               ),
               const SizedBox(height: 5),
               Text(
-                exercise.slug == 'incline_treadmill_walk'
-                    ? '坡度 5% · 5 km/h'
+                exercise.isCardio
+                    ? '有氧阶段 · 保持稳定呼吸'
                     : exercise.loadKg > 0
-                    ? '建议 ${exercise.loadKg.toStringAsFixed(0)} kg'
+                    ? '${_loadPrefix(exercise.loadBasis)} ${_formatWeight(exercise.loadKg)} kg'
                     : '从轻重量开始探索',
                 style: const TextStyle(color: AppColors.lime, fontSize: 11),
               ),
@@ -462,6 +659,7 @@ class _ExerciseRow extends StatelessWidget {
     Navigator.pop(sheetContext);
     var sets = exercise.sets;
     var load = exercise.loadKg;
+    var step = load < 20 ? 2.5 : 5.0;
     final updated = await showModalBottomSheet<WorkoutExercise>(
       context: pageContext,
       backgroundColor: AppColors.panel,
@@ -492,10 +690,21 @@ class _ExerciseRow extends StatelessWidget {
                 const SizedBox(height: 10),
                 _AdjustmentRow(
                   label: '建议重量',
-                  value: '${load.toStringAsFixed(0)} kg',
+                  value: '${_formatWeight(load)} kg',
                   onMinus: () =>
-                      setSheetState(() => load = (load - 5).clamp(0, 500)),
-                  onPlus: () => setSheetState(() => load += 5),
+                      setSheetState(() => load = (load - step).clamp(0, 500)),
+                  onPlus: () => setSheetState(() => load += step),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [1.0, 2.5, 5.0].map((candidate) {
+                    return ChoiceChip(
+                      label: Text('步进 ${_formatWeight(candidate)} kg'),
+                      selected: step == candidate,
+                      onSelected: (_) => setSheetState(() => step = candidate),
+                    );
+                  }).toList(),
                 ),
                 const SizedBox(height: 18),
                 FilledButton(
@@ -539,6 +748,16 @@ class _ExerciseRow extends StatelessWidget {
     if (confirmed == true) onRemove();
   }
 }
+
+String _loadPrefix(String basis) => switch (basis) {
+  'previous_session' => '上次记录',
+  'conservative_adjustment' => '保守建议',
+  'user_input' => '当前设定',
+  _ => '参考重量',
+};
+
+String _formatWeight(double value) =>
+    value % 1 == 0 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
 
 class _AdjustmentRow extends StatelessWidget {
   const _AdjustmentRow({

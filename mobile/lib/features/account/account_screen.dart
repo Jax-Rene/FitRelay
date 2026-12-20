@@ -1,77 +1,530 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../../models/coach_memory.dart';
+import '../../models/user_profile.dart';
+import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 
-class AccountScreen extends StatelessWidget {
-  const AccountScreen({super.key, required this.onLogout});
+class AccountScreen extends StatefulWidget {
+  const AccountScreen({super.key, required this.onLogout, this.store});
 
   final Future<void> Function() onLogout;
+  final FitRelayStore? store;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('个人中心')),
-    body: SafeArea(
-      top: false,
-      child: ListView(
-        padding: const EdgeInsets.all(22),
-        children: [
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: AppColors.panel,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: AppColors.line),
-            ),
-            child: const Row(
-              children: [
-                CircleAvatar(
-                  radius: 28,
-                  backgroundColor: AppColors.lime,
-                  foregroundColor: Color(0xFF11130D),
-                  child: Icon(Icons.person_rounded),
-                ),
-                SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+  State<AccountScreen> createState() => _AccountScreenState();
+}
+
+class _AccountScreenState extends State<AccountScreen> {
+  late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  UserProfile? _profile;
+  List<CoachMemory> _memories = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final results = await Future.wait([
+      _store.loadProfile(),
+      _store.loadMemories(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _profile = results[0] as UserProfile;
+      _memories = results[1] as List<CoachMemory>;
+    });
+  }
+
+  Future<void> _editProfile() async {
+    final current = _profile ?? UserProfile();
+    var sex = current.sex;
+    var experience = current.experience;
+    var limitation = current.limitation;
+    var environment = current.defaultEnvironment;
+    final heightController = TextEditingController(text: '${current.heightCm}');
+    final weightController = TextEditingController(text: '${current.weightKg}');
+    final noteController = TextEditingController(
+      text: current.spokenIntroduction ?? '',
+    );
+
+    final saved = await showModalBottomSheet<UserProfile>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.panel,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+          ),
+          child: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(22, 12, 22, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '编辑基础资料',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 8,
+                    children: ['男', '女'].map((value) {
+                      return ChoiceChip(
+                        label: Text(value),
+                        selected: sex == value,
+                        onSelected: (_) => setSheetState(() => sex = value),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
                     children: [
-                      Text(
-                        '本机训练账户',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
+                      Expanded(
+                        child: TextField(
+                          controller: heightController,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: '身高 (cm)',
+                          ),
                         ),
                       ),
-                      SizedBox(height: 4),
-                      Text(
-                        '训练数据仅保存在当前设备',
-                        style: TextStyle(color: AppColors.muted, fontSize: 12),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: weightController,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: '体重 (kg)',
+                          ),
+                        ),
                       ),
                     ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  const Text(
+                    '训练经验',
+                    style: TextStyle(color: AppColors.muted, fontSize: 11),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: ['刚开始', '练过一阵', '比较熟悉'].map((value) {
+                      return ChoiceChip(
+                        label: Text(value),
+                        selected: experience == value,
+                        onSelected: (_) =>
+                            setSheetState(() => experience = value),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    '训练环境',
+                    style: TextStyle(color: AppColors.muted, fontSize: 11),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: ['商业健身房', '居家训练', '其他'].map((value) {
+                      return ChoiceChip(
+                        label: Text(value),
+                        selected: environment == value,
+                        onSelected: (_) =>
+                            setSheetState(() => environment = value),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    '需要避开的部位',
+                    style: TextStyle(color: AppColors.muted, fontSize: 11),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: ['暂无', '膝盖', '腰背', '肩颈'].map((value) {
+                      return ChoiceChip(
+                        label: Text(value),
+                        selected: limitation == value,
+                        onSelected: (_) =>
+                            setSheetState(() => limitation = value),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: noteController,
+                    maxLines: 2,
+                    decoration: const InputDecoration(labelText: '目标与偏好备注'),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: () {
+                      final height = (int.tryParse(heightController.text) ??
+                              current.heightCm)
+                          .clamp(120, 220);
+                      final weight = (int.tryParse(weightController.text) ??
+                              current.weightKg)
+                          .clamp(35, 200);
+                      Navigator.pop(
+                        sheetContext,
+                        current.copyWith(
+                          sex: sex,
+                          heightCm: height,
+                          weightKg: weight,
+                          experience: experience,
+                          limitation: limitation,
+                          defaultEnvironment: environment,
+                          spokenIntroduction: noteController.text.trim().isEmpty
+                              ? null
+                              : noteController.text.trim(),
+                          clearSpokenIntroduction:
+                              noteController.text.trim().isEmpty,
+                        ),
+                      );
+                    },
+                    child: const Text('保存资料'),
+                  ),
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 20),
-          const ListTile(
-            leading: Icon(Icons.shield_outlined, color: AppColors.lime),
-            title: Text('隐私与数据'),
-            subtitle: Text('位置仅用于获取本地天气，不会写入训练记录'),
+        ),
+      ),
+    );
+    heightController.dispose();
+    weightController.dispose();
+    noteController.dispose();
+    if (saved == null) return;
+    await _store.saveProfile(saved);
+    await _load();
+  }
+
+  Future<void> _addOrEditMemory([CoachMemory? existing]) async {
+    var type = existing?.type ?? MemoryType.preference;
+    final controller = TextEditingController(text: existing?.content ?? '');
+    final result = await showDialog<CoachMemory>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(existing == null ? '新增教练记忆' : '编辑教练记忆'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: MemoryType.values.map((candidate) {
+                  return ChoiceChip(
+                    label: Text(candidate.label),
+                    selected: type == candidate,
+                    onSelected: (_) => setDialogState(() => type = candidate),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                maxLines: 3,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: '例如：偏好器械、腰部不适避免高负重俯身',
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 28),
-          OutlinedButton.icon(
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final text = controller.text.trim();
+                if (text.isEmpty) return;
+                final now = DateTime.now().millisecondsSinceEpoch;
+                Navigator.pop(
+                  dialogContext,
+                  existing?.copyWith(
+                        type: type,
+                        content: text,
+                        updatedAtMs: now,
+                      ) ??
+                      CoachMemory(
+                        id: 'mem_$now',
+                        type: type,
+                        content: text,
+                        source: 'user',
+                        confidence: 1.0,
+                        status: 'confirmed',
+                        createdAtMs: now,
+                        updatedAtMs: now,
+                      ),
+                );
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (result == null) return;
+    await _store.saveMemory(result);
+    await _load();
+  }
+
+  Future<void> _exportJson() async {
+    final jsonText = await _store.exportAllAsJson();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('导出本机 JSON 数据'),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 260,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              jsonText,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('关闭'),
+          ),
+          FilledButton(
             onPressed: () async {
-              await onLogout();
-              if (context.mounted) {
-                Navigator.of(context).popUntil((route) => route.isFirst);
-              }
+              await Clipboard.setData(ClipboardData(text: jsonText));
+              if (!dialogContext.mounted) return;
+              Navigator.pop(dialogContext);
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('JSON 数据已复制到剪贴板')),
+              );
             },
-            icon: const Icon(Icons.logout_rounded),
-            label: const Text('退出本机账户'),
+            child: const Text('复制 JSON'),
           ),
         ],
       ),
-    ),
-  );
+    );
+  }
+
+  Future<void> _clearData() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清空本机训练数据？'),
+        content: const Text('将删除所有训练历史、动作能力、教练记忆和当前恢复进度，操作不可撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text(
+              '确认清空',
+              style: TextStyle(color: AppColors.coral),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _store.clearAllData(keepLogin: true);
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已清空本机训练数据')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = _profile;
+    return Scaffold(
+      appBar: AppBar(title: const Text('个人中心')),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.all(22),
+          children: [
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: AppColors.panel,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: Row(
+                children: [
+                  const CircleAvatar(
+                    radius: 28,
+                    backgroundColor: AppColors.lime,
+                    foregroundColor: Color(0xFF11130D),
+                    child: Icon(Icons.person_rounded),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '本机训练账户',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          profile == null
+                              ? '训练数据仅保存在当前设备'
+                              : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '编辑基础资料',
+                    onPressed: _editProfile,
+                    icon: const Icon(Icons.edit_outlined, color: AppColors.lime),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 22),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  '教练记忆',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+                ),
+                TextButton.icon(
+                  onPressed: () => _addOrEditMemory(),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('添加'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            if (_memories.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.panel,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.line),
+                ),
+                child: const Text(
+                  '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
+                  style: TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+              )
+            else
+              ..._memories.map(
+                (memory) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    tileColor: AppColors.panel,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: const BorderSide(color: AppColors.line),
+                    ),
+                    leading: Chip(
+                      label: Text(
+                        memory.type.label,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    title: Text(
+                      memory.content,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: '编辑记忆',
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          onPressed: () => _addOrEditMemory(memory),
+                        ),
+                        IconButton(
+                          tooltip: '删除记忆',
+                          icon: const Icon(
+                            Icons.delete_outline_rounded,
+                            size: 18,
+                            color: AppColors.coral,
+                          ),
+                          onPressed: () async {
+                            await _store.deleteMemory(memory.id);
+                            await _load();
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 20),
+            const Text(
+              '数据与隐私',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 6),
+            ListTile(
+              leading: const Icon(Icons.download_outlined, color: AppColors.sky),
+              title: const Text('导出本机 JSON 数据'),
+              subtitle: const Text('包含资料、记忆、训练记录和动作能力'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: _exportJson,
+            ),
+            ListTile(
+              leading: const Icon(
+                Icons.delete_sweep_outlined,
+                color: AppColors.coral,
+              ),
+              title: const Text('清空本机训练数据'),
+              subtitle: const Text('重置历史、记忆与恢复进度'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: _clearData,
+            ),
+            const ListTile(
+              leading: Icon(Icons.shield_outlined, color: AppColors.lime),
+              title: Text('隐私与数据'),
+              subtitle: Text('位置仅用于获取本地天气，不会写入训练记录'),
+            ),
+            const SizedBox(height: 24),
+            OutlinedButton.icon(
+              onPressed: () async {
+                await widget.onLogout();
+                if (context.mounted) {
+                  Navigator.of(context).popUntil((route) => route.isFirst);
+                }
+              },
+              icon: const Icon(Icons.logout_rounded),
+              label: const Text('退出本机账户'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

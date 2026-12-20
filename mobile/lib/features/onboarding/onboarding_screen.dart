@@ -1,13 +1,23 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/user_profile.dart';
+import '../../services/local_store.dart';
+import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
 
 class OnboardingScreen extends StatefulWidget {
-  const OnboardingScreen({super.key, required this.onCompleted});
+  const OnboardingScreen({
+    super.key,
+    required this.onCompleted,
+    this.referenceDate,
+    this.voiceInputService,
+    this.store,
+  });
 
   final VoidCallback onCompleted;
+  final DateTime? referenceDate;
+  final VoiceInputService? voiceInputService;
+  final FitRelayStore? store;
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -18,7 +28,29 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final _controller = PageController();
   final _noteController = TextEditingController();
   final _profile = UserProfile();
+  late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  late final VoiceInputService _voiceInputService =
+      widget.voiceInputService ?? const MethodChannelVoiceInputService();
   int _page = 0;
+
+  Future<void> _recordNoteByVoice() async {
+    final result = await _voiceInputService.listen(
+      prompt: '说说你的训练目标、器械偏好或想避开的动作',
+    );
+    if (!mounted) return;
+    if (result.hasText) {
+      setState(() {
+        final existing = _noteController.text.trim();
+        _noteController.text = existing.isEmpty
+            ? result.transcript!
+            : '$existing ${result.transcript!}';
+      });
+    } else if (result.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.errorMessage!)),
+      );
+    }
+  }
 
   void _next() {
     if (_page == _totalPages - 1) {
@@ -43,19 +75,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     _profile.spokenIntroduction = _noteController.text.trim().isEmpty
         ? null
         : _noteController.text.trim();
-    final preferences = await SharedPreferences.getInstance();
-    await Future.wait([
-      preferences.setString('profile_sex', _profile.sex),
-      preferences.setInt(
-        'profile_birthday_ms',
-        _profile.birthday.millisecondsSinceEpoch,
-      ),
-      preferences.setInt('profile_height_cm', _profile.heightCm),
-      preferences.setInt('profile_weight_kg', _profile.weightKg),
-      preferences.setString('profile_experience', _profile.experience),
-      preferences.setString('profile_limitation', _profile.limitation),
-      preferences.setString('profile_note', _profile.spokenIntroduction ?? ''),
-    ]);
+    await _store.saveProfile(_profile);
+    await _store.seedInitialMemoriesFromProfile(_profile);
     if (mounted) widget.onCompleted();
   }
 
@@ -137,6 +158,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       onNext: _next,
                       child: _BirthdayPicker(
                         profile: _profile,
+                        referenceDate: widget.referenceDate ?? DateTime.now(),
                         onChanged: () => setState(() {}),
                       ),
                     ),
@@ -217,6 +239,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     ),
                     _OptionalNotePage(
                       controller: _noteController,
+                      onVoice: _recordNoteByVoice,
                       onDone: _next,
                     ),
                   ],
@@ -593,8 +616,13 @@ class _StepButton extends StatelessWidget {
 }
 
 class _BirthdayPicker extends StatelessWidget {
-  const _BirthdayPicker({required this.profile, required this.onChanged});
+  const _BirthdayPicker({
+    required this.profile,
+    required this.referenceDate,
+    required this.onChanged,
+  });
   final UserProfile profile;
+  final DateTime referenceDate;
   final VoidCallback onChanged;
   @override
   Widget build(BuildContext context) {
@@ -661,7 +689,7 @@ class _BirthdayPicker extends StatelessWidget {
             children: [
               const Text('当前年龄', style: TextStyle(color: AppColors.muted)),
               Text(
-                '${profile.ageAt(DateTime(2026, 7, 12))} 岁',
+                '${profile.ageAt(referenceDate)} 岁',
                 style: const TextStyle(
                   color: AppColors.lime,
                   fontWeight: FontWeight.w800,
@@ -737,9 +765,14 @@ class _BirthdayField extends StatelessWidget {
 }
 
 class _OptionalNotePage extends StatelessWidget {
-  const _OptionalNotePage({required this.controller, required this.onDone});
+  const _OptionalNotePage({
+    required this.controller,
+    required this.onVoice,
+    required this.onDone,
+  });
 
   final TextEditingController controller;
+  final VoidCallback onVoice;
   final VoidCallback onDone;
 
   @override
@@ -754,7 +787,7 @@ class _OptionalNotePage extends StatelessWidget {
           '可以补充训练目标、喜欢或不喜欢的动作。这一步完全可选。',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 22),
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(18),
@@ -772,6 +805,15 @@ class _OptionalNotePage extends StatelessWidget {
               hintText: '例如：想增肌，偏好器械，不喜欢跑步',
               border: InputBorder.none,
             ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: onVoice,
+            icon: const Icon(Icons.mic_none_rounded, color: AppColors.lime),
+            label: const Text('语音补充偏好'),
           ),
         ),
         const Spacer(),

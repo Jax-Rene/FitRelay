@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/services/api_client.dart';
 
 void main() {
@@ -134,7 +135,7 @@ void main() {
   });
 
   test(
-    'rejects a deterministic server fallback instead of hiding it',
+    'falls back to local planner when server returns deterministic fallback',
     () async {
       SharedPreferences.setMockInitialValues({
         'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
@@ -170,21 +171,63 @@ void main() {
         ),
       );
 
-      await expectLater(
-        ApiClient(
-          client: client,
-          baseUrl: 'https://api.test',
-          onFallback: (error) => reportedError = error,
-        ).generatePlan('今天 30 分钟'),
-        throwsA(
-          isA<ApiException>().having(
-            (error) => error.message,
-            'message',
-            contains('未通过安全校验'),
-          ),
-        ),
-      );
+      final plan = await ApiClient(
+        client: client,
+        baseUrl: 'https://api.test',
+        onFallback: (error) => reportedError = error,
+      ).generatePlan('今天 30 分钟');
+      expect(plan.source, 'local_fallback');
+      expect(plan.fallbackNotice, isNotNull);
+      expect(plan.estimatedMinutes, lessThanOrEqualTo(30));
       expect(reportedError, isA<ApiException>());
     },
   );
+
+  test('returns StopGuidanceResult for high-risk input without calling network', () async {
+    SharedPreferences.setMockInitialValues({});
+    var networkCalled = false;
+    final client = MockClient((_) async {
+      networkCalled = true;
+      return http.Response('{}', 500);
+    });
+
+    final result = await ApiClient(
+      client: client,
+      baseUrl: 'https://api.test',
+    ).generatePlanResult('今天胸痛还有点眩晕，想练30分钟');
+
+    expect(networkCalled, isFalse);
+    expect(result, isA<StopGuidanceResult>());
+  });
+
+  test('sends rich candidate pool and parses stop_and_seek_help from server', () async {
+    SharedPreferences.setMockInitialValues({
+      'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
+      'access_token_origin': 'https://api.test',
+    });
+    Map<String, dynamic>? sentBody;
+    final client = MockClient((request) async {
+      sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+      return http.Response(
+        jsonEncode({
+          'result_type': 'stop_and_seek_help',
+          'request_id': 'req_stop',
+          'reason_code': 'severe_pain_signal',
+          'message': '建议先休息并咨询医生。',
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+
+    final result = await ApiClient(
+      client: client,
+      baseUrl: 'https://api.test',
+    ).generatePlanResult('今天 40 分钟，想练全身');
+
+    final slugs = sentBody?['available_exercise_slugs'] as List<dynamic>;
+    expect(slugs.length, greaterThanOrEqualTo(20));
+    expect(result, isA<StopGuidanceResult>());
+    expect((result as StopGuidanceResult).reasonCode, 'severe_pain_signal');
+  });
 }
