@@ -9,6 +9,7 @@ FROM alpine:3.22
 RUN adduser -D -H -u 10001 app
 WORKDIR /app
 COPY --from=build /out/api /app/api
+COPY --from=build /src/release-manifest.json /app/release-manifest.json
 USER app
 EXPOSE 8080
 ENTRYPOINT ["/app/api"]
