@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/coach_memory.dart';
 import '../../models/user_profile.dart';
 import '../../services/api_client.dart';
+import '../../services/health_connect_service.dart';
 import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
@@ -18,11 +19,13 @@ class AccountScreen extends StatefulWidget {
     required this.onLogout,
     this.store,
     this.updateService,
+    this.healthService,
   });
 
   final Future<void> Function() onLogout;
   final FitRelayStore? store;
   final UpdateService? updateService;
+  final HealthConnectService? healthService;
 
   @override
   State<AccountScreen> createState() => _AccountScreenState();
@@ -32,11 +35,17 @@ class _AccountScreenState extends State<AccountScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late final UpdateService _updateService =
       widget.updateService ?? UpdateService();
+  late final HealthConnectService _healthService =
+      widget.healthService ?? const MethodChannelHealthConnectService();
+
   UserProfile? _profile;
   List<CoachMemory> _memories = const [];
   String _maskedApiKey = '未设置';
   String _versionLabel = '当前版本';
   bool _checkingUpdate = false;
+  HealthConnectStatus _healthStatus = HealthConnectStatus.unavailable;
+  HealthSnapshot? _healthSnapshot;
+  bool _syncingHealth = false;
 
   @override
   void initState() {
@@ -50,6 +59,8 @@ class _AccountScreenState extends State<AccountScreen> {
       _store.loadMemories(),
       SharedPreferences.getInstance(),
       _updateService.currentVersion(),
+      _healthService.getStatus(),
+      _healthService.cachedSummary(),
     ]);
     if (!mounted) return;
     final prefs = results[2] as SharedPreferences;
@@ -65,7 +76,49 @@ class _AccountScreenState extends State<AccountScreen> {
       _memories = results[1] as List<CoachMemory>;
       _maskedApiKey = masked;
       _versionLabel = version?.displayLabel ?? '开发版';
+      _healthStatus = results[4] as HealthConnectStatus;
+      _healthSnapshot = results[5] as HealthSnapshot?;
     });
+  }
+
+  Future<void> _authorizeHealth() async {
+    final granted = await _healthService.requestPermissions();
+    if (!mounted) return;
+    if (granted) {
+      await _syncHealthNow();
+    } else {
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未授予健康数据读取权限')),
+        );
+      }
+    }
+  }
+
+  Future<void> _syncHealthNow() async {
+    if (_syncingHealth) return;
+    setState(() => _syncingHealth = true);
+    try {
+      final snapshot = await _healthService.readRecentSummary();
+      final status = await _healthService.getStatus();
+      if (!mounted) return;
+      setState(() {
+        _healthStatus = status;
+        if (snapshot != null) _healthSnapshot = snapshot;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            snapshot != null && snapshot.hasAnyData
+                ? '已同步最新健康数据'
+                : '暂时没有可读取的睡眠或运动记录',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _syncingHealth = false);
+    }
   }
 
   Future<void> _checkForUpdate() async {
@@ -173,7 +226,7 @@ class _AccountScreenState extends State<AccountScreen> {
                   const SizedBox(height: 12),
                   const Text(
                     '训练经验',
-                    style: TextStyle(color: AppColors.muted, fontSize: 11),
+                    style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -190,7 +243,7 @@ class _AccountScreenState extends State<AccountScreen> {
                   const SizedBox(height: 12),
                   const Text(
                     '训练环境',
-                    style: TextStyle(color: AppColors.muted, fontSize: 11),
+                    style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -207,7 +260,7 @@ class _AccountScreenState extends State<AccountScreen> {
                   const SizedBox(height: 12),
                   const Text(
                     '需要避开的部位',
-                    style: TextStyle(color: AppColors.muted, fontSize: 11),
+                    style: TextStyle(color: AppColors.muted, fontSize: 12),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -399,7 +452,7 @@ class _AccountScreenState extends State<AccountScreen> {
             onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text(
               '确认清空',
-              style: TextStyle(color: AppColors.coral),
+              style: TextStyle(color: AppColors.danger),
             ),
           ),
         ],
@@ -414,6 +467,28 @@ class _AccountScreenState extends State<AccountScreen> {
     );
   }
 
+  String _healthSubtitle() {
+    if (_healthStatus.availability == HealthConnectAvailability.unavailable) {
+      return '当前设备未安装或不支持 Health Connect';
+    }
+    if (_healthStatus.availability ==
+        HealthConnectAvailability.updateRequired) {
+      return '需要更新 Health Connect 应用以启用同步';
+    }
+    if (!_healthStatus.granted) {
+      return '授权后自动读取睡眠、运动、步数与静息心率';
+    }
+    final parts = <String>[
+      if (_healthSnapshot?.sleep != null)
+        '睡眠 ${_healthSnapshot!.sleep!.formattedDuration}',
+      if (_healthSnapshot != null)
+        '近 7 天运动 ${_healthSnapshot!.workoutsLast7DaysCount} 次',
+      if (_healthSnapshot?.stepsToday != null)
+        '今日 ${_healthSnapshot!.stepsToday} 步',
+    ];
+    return parts.isEmpty ? '已授权，点击立即同步最新记录' : parts.join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
     final profile = _profile;
@@ -422,19 +497,14 @@ class _AccountScreenState extends State<AccountScreen> {
       body: SafeArea(
         top: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 32),
           children: [
-            // Editorial Profile Masthead
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              decoration: const BoxDecoration(
-                border: Border.symmetric(
-                  horizontal: BorderSide(color: AppColors.line),
-                ),
-              ),
+            // Soft Profile Card
+            SoftCard(
+              padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
-                  const BrandMark(size: 38, showTile: false),
+                  const BrandMark(size: 46, showTile: true),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -443,7 +513,7 @@ class _AccountScreenState extends State<AccountScreen> {
                         const Text(
                           '本机训练账户',
                           style: TextStyle(
-                            fontSize: 18,
+                            fontSize: 17,
                             fontWeight: FontWeight.w800,
                             color: AppColors.text,
                           ),
@@ -469,7 +539,98 @@ class _AccountScreenState extends State<AccountScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 26),
+            const SizedBox(height: 22),
+            // Android Health Connect Card
+            const EditorialSectionHeader(title: '健康数据同步'),
+            const SizedBox(height: 10),
+            SoftCard(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: AppColors.indigoSoft,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.favorite_rounded,
+                          size: 20,
+                          color: AppColors.indigo,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Android Health Connect',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.text,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _healthSubtitle(),
+                              style: const TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 12,
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      if (_healthStatus.isAvailable && _healthStatus.granted)
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: _syncingHealth ? null : _syncHealthNow,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.indigo,
+                              minimumSize: const Size.fromHeight(44),
+                            ),
+                            child: Text(_syncingHealth ? '同步中…' : '立即同步'),
+                          ),
+                        )
+                      else if (_healthStatus.isAvailable)
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: _authorizeHealth,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.indigo,
+                              minimumSize: const Size.fromHeight(44),
+                            ),
+                            child: const Text('授权读取健康数据'),
+                          ),
+                        ),
+                      if (_healthStatus.isAvailable) const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: _healthService.openSettings,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(44),
+                          ),
+                          child: const Text('健康管理设置'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 22),
             EditorialSectionHeader(
               title: '教练记忆',
               trailing: TextButton(
@@ -481,16 +642,12 @@ class _AccountScreenState extends State<AccountScreen> {
                 child: const Text('添加 +', style: TextStyle(fontSize: 13)),
               ),
             ),
-            const SizedBox(height: 8),
-            Container(
-              decoration: const BoxDecoration(
-                border: Border.symmetric(
-                  horizontal: BorderSide(color: AppColors.line),
-                ),
-              ),
+            const SizedBox(height: 10),
+            SoftCard(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: _memories.isEmpty
                   ? const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 16),
+                      padding: EdgeInsets.symmetric(vertical: 12),
                       child: Text(
                         '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
                         style: TextStyle(
@@ -509,12 +666,22 @@ class _AccountScreenState extends State<AccountScreen> {
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             child: Row(
                               children: [
-                                Text(
-                                  _memories[i].type.label,
-                                  style: const TextStyle(
-                                    color: AppColors.accent,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.accentSoft,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    _memories[i].type.label,
+                                    style: const TextStyle(
+                                      color: AppColors.accent,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                                 const SizedBox(width: 10),
@@ -542,7 +709,7 @@ class _AccountScreenState extends State<AccountScreen> {
                                   icon: const Icon(
                                     Icons.delete_outline_rounded,
                                     size: 17,
-                                    color: AppColors.coral,
+                                    color: AppColors.danger,
                                   ),
                                   onPressed: () async {
                                     await _store.deleteMemory(_memories[i].id);
@@ -556,15 +723,11 @@ class _AccountScreenState extends State<AccountScreen> {
                       ],
                     ),
             ),
-            const SizedBox(height: 26),
+            const SizedBox(height: 22),
             const EditorialSectionHeader(title: '连接与版本'),
-            const SizedBox(height: 8),
-            Container(
-              decoration: const BoxDecoration(
-                border: Border.symmetric(
-                  horizontal: BorderSide(color: AppColors.line),
-                ),
-              ),
+            const SizedBox(height: 10),
+            SoftCard(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Column(
                 children: [
                   _SettingsRow(
@@ -585,32 +748,28 @@ class _AccountScreenState extends State<AccountScreen> {
                             dimension: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Text(
-                            '→',
-                            style: TextStyle(color: AppColors.muted),
+                        : const Icon(
+                            Icons.chevron_right_rounded,
+                            color: AppColors.muted,
                           ),
                     onTap: _checkingUpdate ? null : _checkForUpdate,
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 26),
+            const SizedBox(height: 22),
             const EditorialSectionHeader(title: '数据与隐私'),
-            const SizedBox(height: 8),
-            Container(
-              decoration: const BoxDecoration(
-                border: Border.symmetric(
-                  horizontal: BorderSide(color: AppColors.line),
-                ),
-              ),
+            const SizedBox(height: 10),
+            SoftCard(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Column(
                 children: [
                   _SettingsRow(
                     title: '导出本机 JSON 数据',
                     subtitle: '包含资料、记忆、训练记录和动作能力',
-                    trailing: const Text(
-                      '→',
-                      style: TextStyle(color: AppColors.muted),
+                    trailing: const Icon(
+                      Icons.chevron_right_rounded,
+                      color: AppColors.muted,
                     ),
                     onTap: _exportJson,
                   ),
@@ -619,21 +778,21 @@ class _AccountScreenState extends State<AccountScreen> {
                     title: '清空本机训练数据',
                     titleColor: AppColors.danger,
                     subtitle: '重置历史、记忆与恢复进度',
-                    trailing: const Text(
-                      '→',
-                      style: TextStyle(color: AppColors.danger),
+                    trailing: const Icon(
+                      Icons.chevron_right_rounded,
+                      color: AppColors.danger,
                     ),
                     onTap: _clearData,
                   ),
                   const Divider(height: 1, color: AppColors.line),
                   const _SettingsRow(
                     title: '隐私说明',
-                    subtitle: '位置仅用于获取本地天气；语音仅用于即时转写，不保存录音',
+                    subtitle: '位置仅用于获取本地天气；健康数据仅只读用于调整建议；语音仅用于即时转写，不保存录音',
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: 24),
             OutlinedButton(
               onPressed: () async {
                 await widget.onLogout();

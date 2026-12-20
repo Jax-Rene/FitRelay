@@ -1,9 +1,12 @@
 package ai.suilian.suilian_ai
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.net.Uri
@@ -17,16 +20,57 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.request.AggregateRequest
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : FlutterActivity() {
-    private var mediaRecorder: MediaRecorder? = null
-    private var recordingFile: File? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private var voiceEventSink: EventChannel.EventSink? = null
+    private var audioRecord: AudioRecord? = null
+    private var recordingThread: Thread? = null
+    @Volatile private var isRecording = false
+    private var pcmBuffer: ByteArrayOutputStream? = null
     private var pendingRecordStartResult: MethodChannel.Result? = null
+    private var pendingHealthPermissionResult: MethodChannel.Result? = null
+
+    private val healthPermissions: Set<String> = setOf(
+        HealthPermission.getReadPermission(SleepSessionRecord::class),
+        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+        HealthPermission.getReadPermission(StepsRecord::class),
+        HealthPermission.getReadPermission(RestingHeartRateRecord::class),
+        HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+    )
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -40,11 +84,10 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
                 return@setMethodCallHandler
             }
-
             try {
                 val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
                 tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 900)
-                Handler(Looper.getMainLooper()).postDelayed({
+                mainHandler.postDelayed({
                     try {
                         tone.release()
                     } catch (_: Throwable) {
@@ -76,17 +119,43 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        EventChannel(
+            messenger,
+            "ai.suilian.suilian_ai/voice_events",
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                voiceEventSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                voiceEventSink = null
+            }
+        })
+
         MethodChannel(
             messenger,
             "ai.suilian.suilian_ai/voice",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "startRecording" -> handleStartRecording(result)
-                "stopRecording" -> handleStopRecording(result)
+                "startRecording", "startStreamingRecording" -> handleStartRecording(result)
+                "stopRecording", "stopStreamingRecording" -> handleStopRecording(result)
                 "cancelRecording" -> {
                     cleanupRecorder()
                     result.success(null)
                 }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            messenger,
+            "ai.suilian.suilian_ai/health_connect",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getStatus" -> handleHealthGetStatus(result)
+                "requestPermissions" -> handleHealthRequestPermissions(result)
+                "readRecentSummary" -> handleHealthReadRecentSummary(result)
+                "openSettings" -> handleHealthOpenSettings(result)
                 else -> result.notImplemented()
             }
         }
@@ -137,6 +206,459 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    // --- Health Connect ---
+
+    private fun handleHealthGetStatus(result: MethodChannel.Result) {
+        uiScope.launch {
+            try {
+                val payload = withContext(Dispatchers.IO) {
+                    val sdkStatus = HealthConnectClient.getSdkStatus(this@MainActivity)
+                    when (sdkStatus) {
+                        HealthConnectClient.SDK_AVAILABLE -> {
+                            val client = HealthConnectClient.getOrCreate(this@MainActivity)
+                            val granted = client.permissionController.getGrantedPermissions()
+                            val hasAny = granted.any { it in healthPermissions }
+                            mapOf(
+                                "available" to true,
+                                "status" to "available",
+                                "granted" to hasAny,
+                                "granted_all" to granted.containsAll(healthPermissions),
+                                "granted_permissions" to granted.toList(),
+                            )
+                        }
+                        HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> mapOf(
+                            "available" to false,
+                            "status" to "update_required",
+                            "granted" to false,
+                            "granted_all" to false,
+                            "granted_permissions" to emptyList<String>(),
+                        )
+                        else -> mapOf(
+                            "available" to false,
+                            "status" to "unavailable",
+                            "granted" to false,
+                            "granted_all" to false,
+                            "granted_permissions" to emptyList<String>(),
+                        )
+                    }
+                }
+                result.success(payload)
+            } catch (error: Throwable) {
+                result.success(
+                    mapOf(
+                        "available" to false,
+                        "status" to "error",
+                        "granted" to false,
+                        "granted_all" to false,
+                        "error" to (error.message ?: "unknown"),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun handleHealthRequestPermissions(result: MethodChannel.Result) {
+        if (pendingHealthPermissionResult != null) {
+            result.error("BUSY", "正在请求健康连接权限", null)
+            return
+        }
+        val sdkStatus = HealthConnectClient.getSdkStatus(this)
+        if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) {
+            result.success(
+                mapOf(
+                    "granted" to false,
+                    "status" to if (sdkStatus == HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED) "update_required" else "unavailable",
+                ),
+            )
+            return
+        }
+        try {
+            val contract = PermissionController.createRequestPermissionResultContract()
+            val intent = contract.createIntent(this, healthPermissions)
+            pendingHealthPermissionResult = result
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_HEALTH_CONNECT)
+        } catch (error: Throwable) {
+            pendingHealthPermissionResult = null
+            result.error("HEALTH_AUTH_FAILED", error.message ?: "无法打开健康连接授权页面", null)
+        }
+    }
+
+    private fun handleHealthReadRecentSummary(result: MethodChannel.Result) {
+        uiScope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    val sdkStatus = HealthConnectClient.getSdkStatus(this@MainActivity)
+                    if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) {
+                        return@withContext null
+                    }
+                    val client = HealthConnectClient.getOrCreate(this@MainActivity)
+                    val granted = client.permissionController.getGrantedPermissions()
+                    if (granted.none { it in healthPermissions }) {
+                        return@withContext null
+                    }
+
+                    val now = Instant.now()
+                    val zone = ZoneId.systemDefault()
+                    val startOfToday = LocalDate.now(zone).atStartOfDay(zone).toInstant()
+                    val sleepStart = now.minus(Duration.ofHours(36))
+                    val sevenDaysAgo = now.minus(Duration.ofDays(7))
+
+                    var sleepMap: Map<String, Any>? = null
+                    if (HealthPermission.getReadPermission(SleepSessionRecord::class) in granted) {
+                        try {
+                            val resp = client.readRecords(
+                                ReadRecordsRequest(
+                                    recordType = SleepSessionRecord::class,
+                                    timeRangeFilter = TimeRangeFilter.between(sleepStart, now),
+                                ),
+                            )
+                            val latest = resp.records.maxByOrNull { it.endTime }
+                            if (latest != null) {
+                                val totalMinutes = Duration.between(latest.startTime, latest.endTime).toMinutes().coerceAtLeast(0).toInt()
+                                var deepMin = 0
+                                var remMin = 0
+                                var lightMin = 0
+                                var awakeMin = 0
+                                for (stage in latest.stages) {
+                                    val mins = Duration.between(stage.startTime, stage.endTime).toMinutes().coerceAtLeast(0).toInt()
+                                    when (stage.stage) {
+                                        SleepSessionRecord.STAGE_TYPE_DEEP -> deepMin += mins
+                                        SleepSessionRecord.STAGE_TYPE_REM -> remMin += mins
+                                        SleepSessionRecord.STAGE_TYPE_LIGHT,
+                                        SleepSessionRecord.STAGE_TYPE_SLEEPING -> lightMin += mins
+                                        SleepSessionRecord.STAGE_TYPE_AWAKE,
+                                        SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> awakeMin += mins
+                                    }
+                                }
+                                sleepMap = mapOf(
+                                    "total_minutes" to totalMinutes,
+                                    "deep_minutes" to deepMin,
+                                    "rem_minutes" to remMin,
+                                    "light_minutes" to lightMin,
+                                    "awake_minutes" to awakeMin,
+                                    "start_time_ms" to latest.startTime.toEpochMilli(),
+                                    "end_time_ms" to latest.endTime.toEpochMilli(),
+                                )
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+
+                    var workoutsCount = 0
+                    var workoutsTotalMinutes = 0
+                    var latestWorkoutMap: Map<String, Any>? = null
+                    if (HealthPermission.getReadPermission(ExerciseSessionRecord::class) in granted) {
+                        try {
+                            val resp = client.readRecords(
+                                ReadRecordsRequest(
+                                    recordType = ExerciseSessionRecord::class,
+                                    timeRangeFilter = TimeRangeFilter.between(sevenDaysAgo, now),
+                                ),
+                            )
+                            workoutsCount = resp.records.size
+                            for (record in resp.records) {
+                                workoutsTotalMinutes += Duration.between(record.startTime, record.endTime).toMinutes().coerceAtLeast(0).toInt()
+                            }
+                            val latest = resp.records.maxByOrNull { it.endTime }
+                            if (latest != null) {
+                                val durationMin = Duration.between(latest.startTime, latest.endTime).toMinutes().coerceAtLeast(0).toInt()
+                                val hoursAgo = Duration.between(latest.endTime, now).toHours().coerceAtLeast(0).toInt()
+                                latestWorkoutMap = mapOf(
+                                    "title" to (latest.title?.takeIf { it.isNotBlank() } ?: exerciseTypeLabel(latest.exerciseType)),
+                                    "exercise_type" to latest.exerciseType,
+                                    "duration_minutes" to durationMin,
+                                    "hours_ago" to hoursAgo,
+                                    "end_time_ms" to latest.endTime.toEpochMilli(),
+                                )
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+
+                    var stepsToday: Long? = null
+                    if (HealthPermission.getReadPermission(StepsRecord::class) in granted) {
+                        try {
+                            val agg = client.aggregate(
+                                AggregateRequest(
+                                    metrics = setOf(StepsRecord.COUNT_TOTAL),
+                                    timeRangeFilter = TimeRangeFilter.between(startOfToday, now),
+                                ),
+                            )
+                            stepsToday = agg[StepsRecord.COUNT_TOTAL]
+                        } catch (_: Throwable) {
+                        }
+                    }
+
+                    var activeCaloriesToday: Double? = null
+                    if (HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in granted) {
+                        try {
+                            val agg = client.aggregate(
+                                AggregateRequest(
+                                    metrics = setOf(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL),
+                                    timeRangeFilter = TimeRangeFilter.between(startOfToday, now),
+                                ),
+                            )
+                            activeCaloriesToday = agg[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories
+                        } catch (_: Throwable) {
+                        }
+                    }
+
+                    var restingHrBpm: Long? = null
+                    if (HealthPermission.getReadPermission(RestingHeartRateRecord::class) in granted) {
+                        try {
+                            val resp = client.readRecords(
+                                ReadRecordsRequest(
+                                    recordType = RestingHeartRateRecord::class,
+                                    timeRangeFilter = TimeRangeFilter.between(sevenDaysAgo, now),
+                                ),
+                            )
+                            restingHrBpm = resp.records.maxByOrNull { it.time }?.beatsPerMinute
+                        } catch (_: Throwable) {
+                        }
+                    }
+
+                    val out = mutableMapOf<String, Any>(
+                        "workouts_last_7_days_count" to workoutsCount,
+                        "workouts_last_7_days_minutes" to workoutsTotalMinutes,
+                        "updated_at_ms" to now.toEpochMilli(),
+                    )
+                    if (sleepMap != null) out["sleep"] = sleepMap
+                    if (latestWorkoutMap != null) out["latest_workout"] = latestWorkoutMap
+                    if (stepsToday != null) out["steps_today"] = stepsToday
+                    if (activeCaloriesToday != null) out["active_calories_today"] = activeCaloriesToday.toInt()
+                    if (restingHrBpm != null) out["resting_heart_rate_bpm"] = restingHrBpm
+                    out
+                }
+                result.success(summary)
+            } catch (error: Throwable) {
+                result.error("HEALTH_READ_FAILED", error.message ?: "读取健康数据失败", null)
+            }
+        }
+    }
+
+    private fun handleHealthOpenSettings(result: MethodChannel.Result) {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Intent("android.health.connect.action.HEALTH_HOME_SETTINGS")
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata"))
+            }.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            result.success(true)
+        } catch (_: Throwable) {
+            try {
+                val fallback = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+                result.success(true)
+            } catch (error: Throwable) {
+                result.error("OPEN_SETTINGS_FAILED", error.message, null)
+            }
+        }
+    }
+
+    private fun exerciseTypeLabel(type: Int): String = when (type) {
+        ExerciseSessionRecord.EXERCISE_TYPE_RUNNING,
+        ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL -> "跑步"
+        ExerciseSessionRecord.EXERCISE_TYPE_WALKING -> "步行"
+        ExerciseSessionRecord.EXERCISE_TYPE_BIKING,
+        ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY -> "骑行"
+        ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL,
+        ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER -> "游泳"
+        ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
+        ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING -> "力量训练"
+        ExerciseSessionRecord.EXERCISE_TYPE_YOGA -> "瑜伽"
+        ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING -> "HIIT"
+        ExerciseSessionRecord.EXERCISE_TYPE_HIKING -> "徒步"
+        ExerciseSessionRecord.EXERCISE_TYPE_BADMINTON -> "羽毛球"
+        ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL -> "篮球"
+        ExerciseSessionRecord.EXERCISE_TYPE_TABLE_TENNIS -> "乒乓球"
+        else -> "运动"
+    }
+
+    // --- Real-Time PCM AudioRecord Streaming + WAV Fallback ---
+
+    private fun handleStartRecording(result: MethodChannel.Result) {
+        if (pendingRecordStartResult != null) {
+            result.error("BUSY", "正在请求麦克风权限", null)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            pendingRecordStartResult = result
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                REQUEST_RECORD_AUDIO,
+            )
+            return
+        }
+        beginAudioRecordStreaming(result)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun beginAudioRecordStreaming(result: MethodChannel.Result) {
+        cleanupRecorder()
+        try {
+            val sampleRate = 16000
+            val channelConfig = AudioFormat.CHANNEL_IN_MONO
+            val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+            val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+            if (minBuffer <= 0) {
+                result.error("RECORD_FAILED", "设备不支持 16kHz 录音", null)
+                return
+            }
+            val chunkBytes = 3200 // 100ms @ 16kHz, 16-bit mono
+            val recorder = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                channelConfig,
+                audioFormat,
+                maxOf(minBuffer, chunkBytes * 2),
+            )
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                result.error("RECORD_FAILED", "无法初始化麦克风", null)
+                return
+            }
+
+            val output = ByteArrayOutputStream()
+            audioRecord = recorder
+            pcmBuffer = output
+            isRecording = true
+            recorder.startRecording()
+
+            val maxPcmBytes = sampleRate * 2 * 60 // 60 seconds cap
+            val thread = Thread({
+                val readBuf = ByteArray(chunkBytes)
+                while (isRecording) {
+                    val read = try {
+                        recorder.read(readBuf, 0, readBuf.size)
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    if (read <= 0) continue
+                    val slice = readBuf.copyOf(read)
+                    synchronized(output) {
+                        if (output.size() + read <= maxPcmBytes) {
+                            output.write(slice, 0, read)
+                        }
+                    }
+                    val level = computeNormalizedRms(slice)
+                    val pcmB64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+                    mainHandler.post {
+                        voiceEventSink?.success(
+                            mapOf(
+                                "event" to "chunk",
+                                "level" to level,
+                                "pcm_base64" to pcmB64,
+                            ),
+                        )
+                    }
+                }
+            }, "FitRelayVoiceStream")
+            recordingThread = thread
+            thread.start()
+            result.success(true)
+        } catch (error: Throwable) {
+            cleanupRecorder()
+            result.error("RECORD_FAILED", "无法启动录音，请检查麦克风权限后重试", error.message)
+        }
+    }
+
+    private fun computeNormalizedRms(pcm16: ByteArray): Double {
+        val sampleCount = pcm16.size / 2
+        if (sampleCount == 0) return 0.0
+        var sumSq = 0.0
+        var i = 0
+        while (i + 1 < pcm16.size) {
+            val lo = pcm16[i].toInt() and 0xFF
+            val hi = pcm16[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
+            sumSq += sample * sample
+            i += 2
+        }
+        val rms = sqrt(sumSq / sampleCount)
+        return (rms * 4.2).coerceIn(0.0, 1.0)
+    }
+
+    private fun handleStopRecording(result: MethodChannel.Result) {
+        val recorder = audioRecord
+        val output = pcmBuffer
+        val thread = recordingThread
+        isRecording = false
+        audioRecord = null
+        pcmBuffer = null
+        recordingThread = null
+
+        if (recorder == null || output == null) {
+            result.error("NOT_RECORDING", "当前没有正在进行的录音", null)
+            return
+        }
+        try {
+            recorder.stop()
+        } catch (_: Throwable) {
+        }
+        try {
+            thread?.join(600)
+        } catch (_: Throwable) {
+        }
+        try {
+            recorder.release()
+        } catch (_: Throwable) {
+        }
+
+        val pcmBytes = synchronized(output) { output.toByteArray() }
+        if (pcmBytes.size < 3200) {
+            result.error("TOO_SHORT", "说话时间太短，请再试一次", null)
+            return
+        }
+        val wavBytes = wrapPcmAsWav(pcmBytes, sampleRate = 16000, channels = 1, bitsPerSample = 16)
+        val encoded = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        result.success(
+            mapOf(
+                "audio_base64" to encoded,
+                "mime_type" to "audio/wav",
+            ),
+        )
+    }
+
+    private fun wrapPcmAsWav(
+        pcmData: ByteArray,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int,
+    ): ByteArray {
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val blockAlign = channels * bitsPerSample / 8
+        val totalDataLen = pcmData.size + 36
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(totalDataLen)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16)
+        header.putShort(1) // PCM
+        header.putShort(channels.toShort())
+        header.putInt(sampleRate)
+        header.putInt(byteRate)
+        header.putShort(blockAlign.toShort())
+        header.putShort(bitsPerSample.toShort())
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(pcmData.size)
+        return ByteArray(44 + pcmData.size).also { out ->
+            System.arraycopy(header.array(), 0, out, 0, 44)
+            System.arraycopy(pcmData, 0, out, 44, pcmData.size)
         }
     }
 
@@ -196,104 +718,27 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun handleStartRecording(result: MethodChannel.Result) {
-        if (pendingRecordStartResult != null) {
-            result.error("BUSY", "正在请求麦克风权限", null)
-            return
-        }
-        val granted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            pendingRecordStartResult = result
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.RECORD_AUDIO),
-                REQUEST_RECORD_AUDIO,
-            )
-            return
-        }
-        beginMediaRecording(result)
-    }
-
-    private fun beginMediaRecording(result: MethodChannel.Result) {
-        cleanupRecorder()
-        val outputFile = File(cacheDir, "fitrelay_voice_${System.currentTimeMillis()}.m4a")
-        try {
-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(this)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
-            }
-            recorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioSamplingRate(16000)
-                setAudioEncodingBitRate(32000)
-                setAudioChannels(1)
-                setMaxDuration(60_000)
-                setOutputFile(outputFile.absolutePath)
-                prepare()
-                start()
-            }
-            mediaRecorder = recorder
-            recordingFile = outputFile
-            result.success(true)
-        } catch (error: Throwable) {
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_HEALTH_CONNECT) {
+            val callback = pendingHealthPermissionResult ?: return
+            pendingHealthPermissionResult = null
             try {
-                outputFile.delete()
-            } catch (_: Throwable) {
+                val contract = PermissionController.createRequestPermissionResultContract()
+                val granted = contract.parseResult(resultCode, data)
+                val hasAny = granted.any { it in healthPermissions }
+                callback.success(
+                    mapOf(
+                        "granted" to hasAny,
+                        "granted_all" to granted.containsAll(healthPermissions),
+                        "granted_permissions" to granted.toList(),
+                    ),
+                )
+            } catch (error: Throwable) {
+                callback.success(mapOf("granted" to false, "error" to (error.message ?: "unknown")))
             }
-            cleanupRecorder()
-            result.error("RECORD_FAILED", "无法启动录音，请检查麦克风权限后重试", error.message)
-        }
-    }
-
-    private fun handleStopRecording(result: MethodChannel.Result) {
-        val recorder = mediaRecorder
-        val file = recordingFile
-        mediaRecorder = null
-        recordingFile = null
-        if (recorder == null || file == null) {
-            result.error("NOT_RECORDING", "当前没有正在进行的录音", null)
-            return
-        }
-        try {
-            recorder.stop()
-        } catch (_: RuntimeException) {
-            safeRelease(recorder)
-            safeDelete(file)
-            result.error("TOO_SHORT", "说话时间太短，请再试一次", null)
-            return
-        } catch (error: Throwable) {
-            safeRelease(recorder)
-            safeDelete(file)
-            result.error("RECORD_FAILED", "结束录音失败，请重试", error.message)
-            return
-        } finally {
-            safeRelease(recorder)
-        }
-
-        try {
-            val bytes = file.readBytes()
-            if (bytes.isEmpty()) {
-                result.error("TOO_SHORT", "没有录制到有效声音，请重试", null)
-                return
-            }
-            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            result.success(
-                mapOf(
-                    "audio_base64" to encoded,
-                    "mime_type" to "audio/m4a",
-                ),
-            )
-        } catch (error: Throwable) {
-            result.error("RECORD_FAILED", "读取录音失败，请重试", error.message)
-        } finally {
-            safeDelete(file)
         }
     }
 
@@ -308,37 +753,32 @@ class MainActivity : FlutterActivity() {
         pendingRecordStartResult = null
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            beginMediaRecording(callback)
+            beginAudioRecordStreaming(callback)
         } else {
             callback.error("PERMISSION_DENIED", "需要麦克风权限才能使用语音输入", null)
         }
     }
 
     private fun cleanupRecorder() {
-        val recorder = mediaRecorder
-        val file = recordingFile
-        mediaRecorder = null
-        recordingFile = null
+        isRecording = false
+        val recorder = audioRecord
+        val thread = recordingThread
+        audioRecord = null
+        recordingThread = null
+        pcmBuffer = null
         if (recorder != null) {
             try {
                 recorder.stop()
             } catch (_: Throwable) {
             }
-            safeRelease(recorder)
-        }
-        if (file != null) {
-            safeDelete(file)
-        }
-    }
-
-    private fun safeRelease(recorder: MediaRecorder) {
-        try {
-            recorder.reset()
-        } catch (_: Throwable) {
-        }
-        try {
-            recorder.release()
-        } catch (_: Throwable) {
+            try {
+                thread?.join(300)
+            } catch (_: Throwable) {
+            }
+            try {
+                recorder.release()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -353,10 +793,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         cleanupRecorder()
+        uiScope.cancel()
         super.onDestroy()
     }
 
     companion object {
         private const val REQUEST_RECORD_AUDIO = 4202
+        private const val REQUEST_HEALTH_CONNECT = 4203
     }
 }

@@ -21,6 +21,24 @@ class ParsedCheckIn {
 
   bool get isHighRisk => highRiskReason != null;
 
+  ParsedCheckIn copyWith({
+    String? rawText,
+    int? availableMinutes,
+    int? energyLevel,
+    List<Map<String, dynamic>>? pain,
+    List<String>? wantedFocus,
+    List<String>? avoidedFocus,
+  }) => ParsedCheckIn(
+    rawText: rawText ?? this.rawText,
+    availableMinutes: availableMinutes ?? this.availableMinutes,
+    energyLevel: energyLevel ?? this.energyLevel,
+    pain: pain ?? this.pain,
+    wantedFocus: wantedFocus ?? this.wantedFocus,
+    avoidedFocus: avoidedFocus ?? this.avoidedFocus,
+    highRiskReason: highRiskReason,
+    highRiskMessage: highRiskMessage,
+  );
+
   List<String> get painAreas => pain
       .map((entry) => (entry['area'] as String?) ?? '')
       .where((area) => area.isNotEmpty)

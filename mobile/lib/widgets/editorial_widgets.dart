@@ -5,131 +5,123 @@ import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
 
-/// Tiny slanted parallelogram matching Logo #23 (Twin Cadence Slash, ~17.6° slope).
-class CadenceSlashBar extends StatelessWidget {
-  const CadenceSlashBar({
+/// Soft elevated pure-white consumer card inspired by Apple Health / Bevel / Hevy.
+class SoftCard extends StatelessWidget {
+  const SoftCard({
     super.key,
-    this.width = 5,
-    this.height = 14,
-    this.color = AppColors.accent,
+    required this.child,
+    this.padding = const EdgeInsets.all(18),
+    this.color = AppColors.panel,
+    this.borderRadius = 20,
+    this.borderColor,
+    this.onTap,
   });
 
-  final double width;
-  final double height;
+  final Widget child;
+  final EdgeInsetsGeometry padding;
   final Color color;
+  final double borderRadius;
+  final Color? borderColor;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final slant = height * (19.0 / 60.0);
-    return SizedBox(
-      width: width + slant,
-      height: height,
-      child: CustomPaint(
-        painter: _CadenceSlashPainter(color: color, slant: slant),
+    final radius = BorderRadius.circular(borderRadius);
+    final decoration = BoxDecoration(
+      color: color,
+      borderRadius: radius,
+      border: Border.all(
+        color: borderColor ?? const Color(0xFFECEEF2),
+        width: borderColor != null ? 1.0 : 0.75,
       ),
+      boxShadow: AppShadows.card,
     );
-  }
-}
-
-class _CadenceSlashPainter extends CustomPainter {
-  const _CadenceSlashPainter({required this.color, required this.slant});
-
-  final Color color;
-  final double slant;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..moveTo(slant, 0)
-      ..lineTo(size.width, 0)
-      ..lineTo(size.width - slant, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.fill
-        ..isAntiAlias = true,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _CadenceSlashPainter oldDelegate) =>
-      oldDelegate.color != color || oldDelegate.slant != slant;
-}
-
-/// Subtle cropped twin-slash geometric watermark for obsidian hero surfaces.
-class BrandSlashWatermark extends StatelessWidget {
-  const BrandSlashWatermark({
-    super.key,
-    this.size = 140,
-    this.color = Colors.white,
-    this.opacity = 0.045,
-  });
-
-  final double size;
-  final Color color;
-  final double opacity;
-
-  @override
-  Widget build(BuildContext context) => IgnorePointer(
-    child: SizedBox.square(
-      dimension: size,
-      child: CustomPaint(
-        painter: _WatermarkPainter(
-          color: color.withValues(alpha: opacity),
+    if (onTap == null) {
+      return Container(padding: padding, decoration: decoration, child: child);
+    }
+    return DecoratedBox(
+      decoration: decoration,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: radius,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: radius,
+          child: Padding(padding: padding, child: child),
         ),
       ),
-    ),
-  );
-}
-
-class _WatermarkPainter extends CustomPainter {
-  const _WatermarkPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final sx = size.width / 100.0;
-    final sy = size.height / 100.0;
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-
-    final leftSlash = Path()
-      ..moveTo(46.25 * sx, 0 * sy)
-      ..lineTo(62.25 * sx, 0 * sy)
-      ..lineTo(35.0 * sx, 100 * sy)
-      ..lineTo(19.0 * sx, 100 * sy)
-      ..close();
-
-    final rightSlash = Path()
-      ..moveTo(67.75 * sx, 22 * sy)
-      ..lineTo(83.75 * sx, 22 * sy)
-      ..lineTo(63.5 * sx, 100 * sy)
-      ..lineTo(47.5 * sx, 100 * sy)
-      ..close();
-
-    canvas.drawPath(leftSlash, paint);
-    canvas.drawPath(rightSlash, paint);
+    );
   }
-
-  @override
-  bool shouldRepaint(covariant _WatermarkPainter oldDelegate) =>
-      oldDelegate.color != color;
 }
 
-/// Crisp editorial section header with optional slanted #23 accent bar.
+/// Clean rounded metric pill with soft tinted background and crisp tabular figure.
+class MetricPill extends StatelessWidget {
+  const MetricPill({
+    super.key,
+    required this.value,
+    required this.label,
+    this.tint = AppColors.panelSoft,
+    this.valueColor = AppColors.text,
+    this.valueFontSize = 22,
+  });
+
+  final String value;
+  final String label;
+  final Color tint;
+  final Color valueColor;
+  final double valueFontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+      decoration: BoxDecoration(
+        color: tint,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: valueFontSize,
+                height: 1.15,
+                fontWeight: FontWeight.w800,
+                color: valueColor,
+                letterSpacing: -0.4,
+                fontFeatures: AppTextStyles.tabular,
+              ),
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.muted,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Clean consumer section header (no red slashes, no numbered prefixes).
 class EditorialSectionHeader extends StatelessWidget {
   const EditorialSectionHeader({
     super.key,
     required this.title,
     this.meta,
     this.trailing,
-    this.showSlash = true,
+    this.showSlash = false,
   });
 
   final String title;
@@ -142,20 +134,16 @@ class EditorialSectionHeader extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        if (showSlash) ...[
-          const CadenceSlashBar(width: 4, height: 13),
-          const SizedBox(width: 7),
-        ],
         Flexible(
           child: Text(
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              fontSize: 15,
+              fontSize: 17,
               fontWeight: FontWeight.w800,
               color: AppColors.text,
-              letterSpacing: -0.2,
+              letterSpacing: -0.3,
             ),
           ),
         ),
@@ -165,9 +153,8 @@ class EditorialSectionHeader extends StatelessWidget {
             meta!,
             style: const TextStyle(
               color: AppColors.muted,
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: FontWeight.w500,
-              fontFeatures: AppTextStyles.tabular,
             ),
           ),
         ],
@@ -178,14 +165,14 @@ class EditorialSectionHeader extends StatelessWidget {
   }
 }
 
-/// Top/bottom 1px hairline-ruled metric strip with vertical dividers and tabular numerals.
+/// Rounded metric grid row using clean pill spacing instead of wireframe dividers.
 class HairlineMetricStrip extends StatelessWidget {
   const HairlineMetricStrip({
     super.key,
     required this.items,
     this.accentFirst,
-    this.valueFontSize = 28,
-    this.verticalPadding = 14,
+    this.valueFontSize = 24,
+    this.verticalPadding = 12,
   });
 
   final List<({String value, String label})> items;
@@ -195,81 +182,71 @@ class HairlineMetricStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        border: Border.symmetric(
-          horizontal: BorderSide(color: AppColors.line),
-        ),
-      ),
-      child: IntrinsicHeight(
-        child: Row(
-          children: [
-            for (var i = 0; i < items.length; i++) ...[
-              if (i > 0)
-                const VerticalDivider(
-                  width: 1,
-                  thickness: 1,
-                  color: AppColors.line,
-                  indent: 10,
-                  endIndent: 10,
-                ),
-              Expanded(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: verticalPadding,
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          items[i].value,
-                          maxLines: 1,
-                          style: TextStyle(
-                            fontSize: valueFontSize,
-                            height: 1.1,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.6,
-                            color: i == 0 && accentFirst != null
-                                ? accentFirst!
-                                : AppColors.text,
-                            fontFeatures: AppTextStyles.tabular,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        items[i].label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppColors.muted,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+    return Row(
+      children: [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) const SizedBox(width: 8),
+          Expanded(
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: verticalPadding,
               ),
-            ],
-          ],
-        ),
-      ),
+              decoration: BoxDecoration(
+                color: i == 0 && accentFirst != null
+                    ? AppColors.accentSoft
+                    : AppColors.panelSoft,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      items[i].value,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: valueFontSize,
+                        height: 1.15,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
+                        color: i == 0 && accentFirst != null
+                            ? accentFirst!
+                            : AppColors.text,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    items[i].label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
 
-/// Minimal full-bleed progress track.
+/// Smooth rounded capsule progress bar.
 class CadenceProgressBar extends StatelessWidget {
   const CadenceProgressBar({
     super.key,
     required this.value,
     this.activeColor = AppColors.accent,
-    this.trackColor = AppColors.line,
-    this.height = 3,
+    this.trackColor = AppColors.backgroundRaised,
+    this.height = 6,
   });
 
   final double value;
@@ -281,24 +258,30 @@ class CadenceProgressBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final clamped = value.clamp(0.0, 1.0);
     return LayoutBuilder(
-      builder: (context, constraints) => Container(
-        height: height,
-        width: double.infinity,
-        color: trackColor,
-        alignment: Alignment.centerLeft,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          width: constraints.maxWidth * clamped,
+      builder: (context, constraints) => ClipRRect(
+        borderRadius: BorderRadius.circular(height),
+        child: Container(
           height: height,
-          color: activeColor,
+          width: double.infinity,
+          color: trackColor,
+          alignment: Alignment.centerLeft,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            width: constraints.maxWidth * clamped,
+            height: height,
+            decoration: BoxDecoration(
+              color: activeColor,
+              borderRadius: BorderRadius.circular(height),
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-/// Custom-painted precision scale ruler for height/weight onboarding instrumentation.
+/// Soft modern draggable scale ruler for height/weight onboarding instrumentation.
 class TactileScaleRuler extends StatefulWidget {
   const TactileScaleRuler({
     super.key,
@@ -375,7 +358,6 @@ class _ScaleRulerPainter extends CustomPainter {
     final centerX = size.width / 2;
     final baselineY = size.height - 20;
 
-    // Subtle baseline rule
     canvas.drawLine(
       Offset(0, baselineY),
       Offset(size.width, baselineY),
@@ -388,34 +370,25 @@ class _ScaleRulerPainter extends CustomPainter {
     final startUnit = math.max(min, value - halfUnits);
     final endUnit = math.min(max, value + halfUnits);
 
-    final minorPaint = Paint()
-      ..color = AppColors.lineStrong
-      ..strokeWidth = 1;
-    final majorPaint = Paint()
-      ..color = AppColors.text.withValues(alpha: 0.72)
-      ..strokeWidth = 1.4;
-
     for (var u = startUnit; u <= endUnit; u++) {
       final x = centerX + (u - value) * pxPerUnit;
       final isMajor10 = u % 10 == 0;
       final isMajor5 = u % 5 == 0;
       final tickHeight = isMajor10
-          ? 28.0
+          ? 26.0
           : isMajor5
-          ? 18.0
-          : 10.0;
+          ? 16.0
+          : 9.0;
 
-      // Edge fade
       final distanceRatio = ((x - centerX).abs() / centerX).clamp(0.0, 1.0);
       final alpha = (1.0 - distanceRatio * distanceRatio * 0.85).clamp(0.0, 1.0);
 
-      final paint = isMajor5
-          ? (Paint()
-              ..color = majorPaint.color.withValues(alpha: 0.72 * alpha)
-              ..strokeWidth = isMajor10 ? 1.5 : 1.1)
-          : (Paint()
-              ..color = minorPaint.color.withValues(alpha: alpha)
-              ..strokeWidth = 1.0);
+      final paint = Paint()
+        ..color = (isMajor5 ? AppColors.text : AppColors.lineStrong).withValues(
+          alpha: (isMajor5 ? 0.55 : 0.9) * alpha,
+        )
+        ..strokeWidth = isMajor10 ? 1.8 : 1.1
+        ..strokeCap = StrokeCap.round;
 
       canvas.drawLine(
         Offset(x, baselineY),
@@ -441,19 +414,19 @@ class _ScaleRulerPainter extends CustomPainter {
       }
     }
 
-    // Precision terracotta center needle
+    // Coral center indicator pill
     final needlePaint = Paint()
       ..color = AppColors.accent
-      ..strokeWidth = 2.2
+      ..strokeWidth = 3.0
       ..strokeCap = StrokeCap.round;
     canvas.drawLine(
       Offset(centerX, baselineY + 2),
-      Offset(centerX, baselineY - 38),
+      Offset(centerX, baselineY - 36),
       needlePaint,
     );
     canvas.drawCircle(
-      Offset(centerX, baselineY - 40),
-      3.0,
+      Offset(centerX, baselineY - 39),
+      3.5,
       Paint()..color = AppColors.accent,
     );
   }

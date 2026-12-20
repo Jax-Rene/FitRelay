@@ -217,7 +217,7 @@ class _PlanScreenState extends State<PlanScreen> {
                 ListTile(
                   leading: const Icon(
                     Icons.add_circle_outline_rounded,
-                    color: AppColors.violet,
+                    color: AppColors.indigo,
                   ),
                   title: const Text('从动作库添加动作'),
                   trailing: const Icon(Icons.chevron_right_rounded),
@@ -265,103 +265,163 @@ class _PlanScreenState extends State<PlanScreen> {
           children: [
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
                 children: [
-                  Row(
-                    children: [
-                      const CadenceSlashBar(width: 4, height: 11),
-                      const SizedBox(width: 7),
-                      Text(
-                        _adjusting
-                            ? '正在重新编排'
-                            : _plan.source == 'local_fallback'
-                            ? '离线安排'
-                            : '今日推荐',
-                        style: const TextStyle(
-                          color: AppColors.accent,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.6,
+                  // Soft Overview Card
+                  SoftCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _plan.source == 'local_fallback'
+                                ? AppColors.amberSoft
+                                : AppColors.accentSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            _adjusting
+                                ? '正在重新编排'
+                                : _plan.source == 'local_fallback'
+                                ? '离线安排'
+                                : '今日推荐',
+                            style: TextStyle(
+                              color: _plan.source == 'local_fallback'
+                                  ? AppColors.amber
+                                  : AppColors.accent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 8),
+                        Text(
+                          _plan.title,
+                          style: const TextStyle(
+                            color: AppColors.text,
+                            fontSize: 22,
+                            height: 1.2,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.5,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _plan.goalSummary,
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 13,
+                            height: 1.4,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: MetricPill(
+                                value: '${_plan.estimatedMinutes}',
+                                label: '预计分钟',
+                                tint: AppColors.accentSoft,
+                                valueColor: AppColors.accent,
+                                valueFontSize: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: MetricPill(
+                                value: '$sets',
+                                label: '力量组',
+                                tint: AppColors.indigoSoft,
+                                valueColor: AppColors.indigo,
+                                valueFontSize: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: MetricPill(
+                                value: '$cardioMinutes',
+                                label: '有氧分钟',
+                                tint: AppColors.sageSoft,
+                                valueColor: AppColors.sage,
+                                valueFontSize: 20,
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_plan.coachMessage.trim().isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.panelSoft,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(
+                                  Icons.tips_and_updates_outlined,
+                                  size: 15,
+                                  color: AppColors.accent,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _plan.coachMessage,
+                                    style: const TextStyle(
+                                      color: AppColors.text,
+                                      fontSize: 12,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        if (_plan.source == 'local_fallback' &&
+                            _plan.fallbackNotice != null) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.amberSoft,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              _plan.fallbackNotice!,
+                              style: const TextStyle(
+                                color: AppColors.amber,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  EditorialSectionHeader(
+                    title: '动作安排',
+                    meta: '${_plan.exercises.length} 个动作',
                   ),
                   const SizedBox(height: 10),
-                  Text(
-                    _plan.title,
-                    style: const TextStyle(
-                      color: AppColors.text,
-                      fontSize: 30,
-                      height: 1.15,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.9,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    _plan.goalSummary,
-                    style: const TextStyle(
-                      color: AppColors.muted,
-                      fontSize: 14,
-                      height: 1.5,
-                    ),
-                  ),
-                  if (_plan.coachMessage.trim().isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
-                      decoration: const BoxDecoration(
-                        border: Border(
-                          left: BorderSide(color: AppColors.accent, width: 2.5),
-                        ),
-                      ),
-                      child: Text(
-                        _plan.coachMessage,
-                        style: const TextStyle(
-                          color: AppColors.text,
-                          fontSize: 13,
-                          height: 1.5,
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (_plan.source == 'local_fallback' &&
-                      _plan.fallbackNotice != null) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
-                      ),
-                      decoration: const BoxDecoration(
-                        color: AppColors.amberSoft,
-                        border: Border(
-                          left: BorderSide(color: AppColors.amber, width: 2.5),
-                        ),
-                      ),
-                      child: Text(
-                        _plan.fallbackNotice!,
-                        style: const TextStyle(
-                          color: AppColors.amber,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 22),
-                  HairlineMetricStrip(
-                    items: [
-                      (value: '${_plan.estimatedMinutes}', label: '预计分钟'),
-                      (value: '$sets', label: '力量组'),
-                      (value: '$cardioMinutes', label: '有氧分钟'),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  const EditorialSectionHeader(title: '动作序列', showSlash: false),
-                  const SizedBox(height: 6),
-                  const Divider(height: 1, color: AppColors.line),
                   for (var i = 0; i < _plan.exercises.length; i++) ...[
-                    _ExerciseRow(
+                    if (i > 0) const SizedBox(height: 10),
+                    _ExerciseCard(
                       index: i,
                       exercise: _plan.exercises[i],
                       onReplace: (replacement) =>
@@ -370,16 +430,21 @@ class _PlanScreenState extends State<PlanScreen> {
                           _replaceExercise(i, updated, announce: false),
                       onRemove: () => _removeExercise(i),
                     ),
-                    const Divider(height: 1, color: AppColors.line),
                   ],
                 ],
               ),
             ),
             Container(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 color: AppColors.panel,
-                border: Border(top: BorderSide(color: AppColors.line)),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF0F172A).withValues(alpha: 0.06),
+                    blurRadius: 16,
+                    offset: const Offset(0, -4),
+                  ),
+                ],
               ),
               child: Row(
                 children: [
@@ -404,6 +469,9 @@ class _PlanScreenState extends State<PlanScreen> {
                                 builder: (_) => WorkoutScreen(plan: _plan),
                               ),
                             ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.accent,
+                      ),
                       child: const Text('开始训练  →'),
                     ),
                   ),
@@ -462,8 +530,8 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 }
 
-class _ExerciseRow extends StatelessWidget {
-  const _ExerciseRow({
+class _ExerciseCard extends StatelessWidget {
+  const _ExerciseCard({
     required this.index,
     required this.exercise,
     required this.onReplace,
@@ -477,37 +545,24 @@ class _ExerciseRow extends StatelessWidget {
   final VoidCallback onRemove;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 14),
+  Widget build(BuildContext context) => SoftCard(
+    padding: const EdgeInsets.all(12),
+    borderRadius: 18,
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        SizedBox(
-          width: 24,
-          child: Text(
-            '${index + 1}'.padLeft(2, '0'),
-            style: const TextStyle(
-              color: AppColors.muted,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              fontFeatures: AppTextStyles.tabular,
+        ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            width: 70,
+            height: 70,
+            color: AppColors.panelSoft,
+            child: Image.asset(
+              exerciseImageAsset(exercise.slug),
+              width: 70,
+              height: 70,
+              fit: BoxFit.cover,
             ),
-          ),
-        ),
-        Container(
-          width: 64,
-          height: 64,
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.line),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Image.asset(
-            exerciseImageAsset(exercise.slug),
-            width: 64,
-            height: 64,
-            fit: BoxFit.cover,
           ),
         ),
         const SizedBox(width: 12),
@@ -537,18 +592,29 @@ class _ExerciseRow extends StatelessWidget {
                   fontFeatures: AppTextStyles.tabular,
                 ),
               ),
-              const SizedBox(height: 3),
-              Text(
-                exercise.isCardio
-                    ? '有氧阶段 · 稳定呼吸'
-                    : exercise.loadKg > 0
-                    ? '${_loadPrefix(exercise.loadBasis)} ${_formatWeight(exercise.loadKg)} kg'
-                    : '从轻重量开始探索',
-                style: const TextStyle(
-                  color: AppColors.accent,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: AppTextStyles.tabular,
+              const SizedBox(height: 5),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: exercise.isCardio
+                      ? AppColors.sageSoft
+                      : AppColors.accentSoft,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  exercise.isCardio
+                      ? '有氧阶段 · 稳定呼吸'
+                      : exercise.loadKg > 0
+                      ? '${_loadPrefix(exercise.loadBasis)} ${_formatWeight(exercise.loadKg)} kg'
+                      : '从轻重量开始探索',
+                  style: TextStyle(
+                    color: exercise.isCardio
+                        ? AppColors.sage
+                        : AppColors.accent,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: AppTextStyles.tabular,
+                  ),
                 ),
               ),
             ],
@@ -557,7 +623,7 @@ class _ExerciseRow extends StatelessWidget {
         IconButton(
           tooltip: '调整${exercise.name}',
           onPressed: () => _showExerciseMenu(context),
-          icon: const Icon(Icons.more_horiz, color: AppColors.muted),
+          icon: const Icon(Icons.more_horiz_rounded, color: AppColors.muted),
         ),
       ],
     ),
@@ -578,7 +644,7 @@ class _ExerciseRow extends StatelessWidget {
                 Row(
                   children: [
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(12),
                       child: Image.asset(
                         exerciseImageAsset(exercise.slug),
                         width: 52,
@@ -591,7 +657,7 @@ class _ExerciseRow extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '调整动作 ${index + 1}',
+                          '第 ${index + 1} 个动作',
                           style: const TextStyle(
                             color: AppColors.accent,
                             fontSize: 12,
@@ -780,15 +846,19 @@ class _AdjustmentRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
     decoration: BoxDecoration(
       color: AppColors.panelSoft,
-      borderRadius: BorderRadius.circular(10),
-      border: Border.all(color: AppColors.line),
+      borderRadius: BorderRadius.circular(14),
     ),
     child: Row(
       children: [
-        Expanded(child: Text(label)),
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
         IconButton(onPressed: onMinus, icon: const Icon(Icons.remove)),
         SizedBox(
           width: 72,

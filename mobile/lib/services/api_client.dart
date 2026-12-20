@@ -9,6 +9,7 @@ import '../models/exercise_catalog.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import 'checkin_parser.dart';
+import 'health_connect_service.dart';
 import 'local_planner.dart';
 import 'local_store.dart';
 
@@ -151,6 +152,18 @@ class ApiClient {
     return transcript;
   }
 
+  Future<String> authToken() => _token();
+
+  Uri liveTranscribeWebSocketUri(String token) {
+    final httpUri = Uri.parse(baseUrl);
+    final wsScheme = httpUri.scheme == 'https' ? 'wss' : 'ws';
+    return httpUri.replace(
+      scheme: wsScheme,
+      path: '/v1/coach/transcribe/live',
+      queryParameters: {'token': token},
+    );
+  }
+
   Future<PlanGenerationResult> generatePlanResult(
     String rawText, {
     int? overrideMinutes,
@@ -158,6 +171,7 @@ class ApiClient {
     List<String>? wantedFocus,
     List<String>? avoidedFocus,
     List<String>? painAreas,
+    HealthSnapshot? healthSnapshot,
   }) async {
     final parsed = CheckInParser.parse(
       rawText,
@@ -199,9 +213,17 @@ class ApiClient {
       maxCount: 50,
     );
 
+    final hasLowSleep =
+        healthSnapshot?.sleep != null &&
+        healthSnapshot!.sleep!.totalMinutes > 0 &&
+        healthSnapshot.sleep!.totalMinutes < 360;
+    final effectiveEnergy = hasLowSleep
+        ? (parsed.energyLevel > 2 ? 2 : parsed.energyLevel)
+        : parsed.energyLevel;
+
     final planningContext = WorkoutPlanningContext(
       profile: profileModel,
-      parsedCheckIn: parsed,
+      parsedCheckIn: parsed.copyWith(energyLevel: effectiveEnergy),
       daysSinceLastWorkout: daysSinceLast,
       memories: memories,
       capabilities: capabilities,
@@ -232,6 +254,8 @@ class ApiClient {
                   .take(60)
                   .map((cap) => cap.toApiJson(now))
                   .toList(),
+              if (healthSnapshot != null && healthSnapshot.hasAnyData)
+                'health_context': healthSnapshot.toApiContext(),
               'available_exercise_slugs': candidateSlugs,
             }),
           )

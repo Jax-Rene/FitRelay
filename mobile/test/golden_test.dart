@@ -27,7 +27,7 @@ ThemeData get goldenTheme => AppTheme.light.copyWith(
       foregroundColor: Colors.white,
       elevation: 0,
       minimumSize: const Size.fromHeight(52),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       textStyle: const TextStyle(
         fontFamily: 'GoldenChinese',
         fontWeight: FontWeight.w700,
@@ -39,8 +39,8 @@ ThemeData get goldenTheme => AppTheme.light.copyWith(
     style: OutlinedButton.styleFrom(
       foregroundColor: AppColors.text,
       backgroundColor: AppColors.panel,
-      side: const BorderSide(color: AppColors.lineStrong),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      side: const BorderSide(color: AppColors.line),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       textStyle: const TextStyle(
         fontFamily: 'GoldenChinese',
         fontWeight: FontWeight.w600,

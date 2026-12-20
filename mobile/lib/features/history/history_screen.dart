@@ -4,6 +4,7 @@ import '../../models/exercise_catalog.dart';
 import '../../models/workout_record.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/editorial_widgets.dart';
 import '../summary/summary_screen.dart';
 
 class HistoryScreen extends StatefulWidget {
@@ -65,10 +66,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
                     itemCount: widget.records.length,
-                    separatorBuilder: (_, _) =>
-                        const Divider(height: 1, color: AppColors.line),
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
                       final record = widget.records[index];
                       final muscles = record.completedSetsByExercise.keys
@@ -80,78 +80,80 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         '${record.completedSets} 组',
                         if (muscles.isNotEmpty) muscles.take(3).join('/'),
                       ];
-                      final month = '${record.completedAt.month}'.padLeft(
-                        2,
-                        '0',
-                      );
-                      final day = '${record.completedAt.day}'.padLeft(2, '0');
 
-                      return InkWell(
+                      return SoftCard(
+                        padding: const EdgeInsets.all(14),
+                        borderRadius: 18,
                         onTap: () => Navigator.of(context).push<void>(
                           MaterialPageRoute(
                             builder: (_) => SummaryScreen.fromRecord(record),
                           ),
                         ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          child: IntrinsicHeight(
-                            child: Row(
-                              children: [
-                                SizedBox(
-                                  width: 48,
-                                  child: Text(
-                                    '$month/$day',
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 48,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                color: AppColors.panelSoft,
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    '${record.completedAt.day}',
                                     style: const TextStyle(
                                       color: AppColors.text,
-                                      fontSize: 14,
+                                      fontSize: 18,
                                       fontWeight: FontWeight.w800,
+                                      height: 1.05,
                                       fontFeatures: AppTextStyles.tabular,
                                     ),
                                   ),
-                                ),
-                                const VerticalDivider(
-                                  width: 20,
-                                  thickness: 1,
-                                  color: AppColors.line,
-                                ),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        record.planTitle?.trim().isNotEmpty ==
-                                                true
-                                            ? record.planTitle!
-                                            : '训练记录',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w800,
-                                          fontSize: 15,
-                                          color: AppColors.text,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        subtitleParts.join(' · '),
-                                        style: const TextStyle(
-                                          color: AppColors.muted,
-                                          fontSize: 12,
-                                          fontFeatures: AppTextStyles.tabular,
-                                        ),
-                                      ),
-                                    ],
+                                  Text(
+                                    '${record.completedAt.month}月',
+                                    style: const TextStyle(
+                                      color: AppColors.muted,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                ),
-                                const Text(
-                                  '→',
-                                  style: TextStyle(
-                                    color: AppColors.muted,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    record.planTitle?.trim().isNotEmpty == true
+                                        ? record.planTitle!
+                                        : '训练记录',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 15,
+                                      color: AppColors.text,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    subtitleParts.join(' · '),
+                                    style: const TextStyle(
+                                      color: AppColors.muted,
+                                      fontSize: 12,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              color: AppColors.muted,
+                            ),
+                          ],
                         ),
                       );
                     },
@@ -164,10 +166,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
                     itemCount: sortedCaps.length,
-                    separatorBuilder: (_, _) =>
-                        const Divider(height: 1, color: AppColors.line),
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
                       final cap = sortedCaps[index];
                       final date = DateTime.fromMillisecondsSinceEpoch(
@@ -180,8 +181,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           ? ' · ${cap.typicalEffort!.label}'
                           : '';
 
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      return SoftCard(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        borderRadius: 18,
                         child: Row(
                           children: [
                             Expanded(
@@ -208,12 +213,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 ],
                               ),
                             ),
-                            Text(
-                              muscleForExercise(cap.exerciseSlug),
-                              style: const TextStyle(
-                                color: AppColors.accent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.accentSoft,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                muscleForExercise(cap.exerciseSlug),
+                                style: const TextStyle(
+                                  color: AppColors.accent,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                           ],

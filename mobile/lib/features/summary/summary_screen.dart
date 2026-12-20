@@ -9,7 +9,6 @@ import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
 
 class SummaryScreen extends StatefulWidget {
@@ -90,8 +89,6 @@ class _SummaryScreenState extends State<SummaryScreen> {
     final recordId = 'workout_${completedAt.millisecondsSinceEpoch}';
     _recordId = recordId;
 
-    // Load previous capabilities BEFORE overwriting with today's logs so
-    // comparisons are strictly grounded in real prior data.
     final prevCapabilities = await _store.loadCapabilities();
     final comparableHistory = FitRelayStore.buildComparableHistory(
       widget.setLogs,
@@ -149,8 +146,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
                 type: MemoryType.fromCode(raw['memory_type'] as String?),
                 content: (raw['content'] as String?) ?? '',
                 source: 'summary_ai',
-                confidence:
-                    ((raw['confidence'] as num?)?.toDouble() ?? 0.7).clamp(0, 1),
+                confidence: ((raw['confidence'] as num?)?.toDouble() ?? 0.7)
+                    .clamp(0, 1),
                 status: 'candidate',
                 createdAtMs: now,
                 updatedAtMs: now,
@@ -224,7 +221,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
           children: [
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
                 children: [
                   if (widget.reviewOnly) ...[
                     Align(
@@ -239,99 +236,147 @@ class _SummaryScreenState extends State<SummaryScreen> {
                         label: const Text('训练记录'),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                   ],
-                  // Receipt Masthead
-                  Row(
-                    children: [
-                      const BrandMark(size: 26, showTile: false),
-                      const SizedBox(width: 8),
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: const BoxDecoration(
-                          color: AppColors.sage,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        widget.endedEarly ? '已为你保存' : '今天完成了',
-                        style: const TextStyle(
-                          color: AppColors.sage,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.3,
-                        ),
-                      ),
-                      const Spacer(),
-                      const Text(
-                        'SESSION LOG',
-                        style: TextStyle(
-                          color: AppColors.muted,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.4,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    hasCompletedWork ? _headline : '今天先到这里，没有虚构完成数据。',
-                    style: const TextStyle(
-                      color: AppColors.text,
-                      fontSize: 26,
-                      height: 1.24,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.7,
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                  HairlineMetricStrip(
-                    items: [
-                      (
-                        value: widget.durationSeconds < 60
-                            ? '<1'
-                            : '${widget.durationSeconds ~/ 60}',
-                        label: '分钟',
-                      ),
-                      (value: '${widget.completedSets}', label: '有效组'),
-                      (
-                        value: '${widget.completedSetsByExercise.length}',
-                        label: '动作',
-                      ),
-                      (value: '${muscleSets.length}', label: '肌群'),
-                    ],
-                  ),
-                  const SizedBox(height: 22),
-                  Container(
-                    padding: const EdgeInsets.only(left: 14, top: 2, bottom: 2),
-                    decoration: const BoxDecoration(
-                      border: Border(
-                        left: BorderSide(color: AppColors.accent, width: 3),
-                      ),
-                    ),
+                  // Soft Sage Completion Hero Card
+                  SoftCard(
+                    color: hasCompletedWork
+                        ? AppColors.sageSoft
+                        : AppColors.panel,
+                    borderColor: hasCompletedWork
+                        ? AppColors.sageBorder
+                        : null,
+                    padding: const EdgeInsets.all(20),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          '本次记录',
-                          style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.6,
+                        Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: hasCompletedWork
+                                    ? AppColors.sage
+                                    : AppColors.panelSoft,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              child: Icon(
+                                hasCompletedWork
+                                    ? Icons.check_rounded
+                                    : Icons.pause_rounded,
+                                color: hasCompletedWork
+                                    ? Colors.white
+                                    : AppColors.muted,
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              widget.endedEarly ? '已为你保存' : '今天完成了',
+                              style: TextStyle(
+                                color: hasCompletedWork
+                                    ? AppColors.sage
+                                    : AppColors.muted,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          hasCompletedWork
+                              ? _headline
+                              : '今天先到这里，没有虚构完成数据。',
+                          style: const TextStyle(
+                            color: AppColors.text,
+                            fontSize: 22,
+                            height: 1.28,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.5,
                           ),
                         ),
-                        const SizedBox(height: 6),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  // 4 White Metric Tiles
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _SummaryMetricTile(
+                          value: widget.durationSeconds < 60
+                              ? '<1'
+                              : '${widget.durationSeconds ~/ 60}',
+                          label: '分钟',
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _SummaryMetricTile(
+                          value: '${widget.completedSets}',
+                          label: '有效组',
+                          valueColor: AppColors.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _SummaryMetricTile(
+                          value: '${widget.completedSetsByExercise.length}',
+                          label: '动作',
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _SummaryMetricTile(
+                          value: '${muscleSets.length}',
+                          label: '肌群',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  // Grounded Insight Card
+                  SoftCard(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                color: AppColors.accentSoft,
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: const Icon(
+                                Icons.notes_rounded,
+                                size: 14,
+                                color: AppColors.accent,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            const Text(
+                              '本次复盘',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.text,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
                         Text(
                           hasCompletedWork
                               ? _factualMessage
                               : '本次没有完成有效组，因此不会写入训练记录。',
                           style: const TextStyle(
                             color: AppColors.text,
-                            fontSize: 15,
+                            fontSize: 14,
                             height: 1.55,
                           ),
                         ),
@@ -339,12 +384,11 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     ),
                   ),
                   if (_memoryCandidates.isNotEmpty) ...[
-                    const SizedBox(height: 22),
-                    Container(
-                      decoration: const BoxDecoration(
-                        border: Border.symmetric(
-                          horizontal: BorderSide(color: AppColors.line),
-                        ),
+                    const SizedBox(height: 14),
+                    SoftCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 6,
                       ),
                       child: Column(
                         children: [
@@ -376,7 +420,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 22),
                   if (muscleSets.isNotEmpty)
                     _BodyCoverage(muscleSets: muscleSets)
                   else if (hasCompletedWork)
@@ -385,7 +429,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       style: TextStyle(color: AppColors.muted),
                     ),
                   if (widget.setLogs.isNotEmpty) ...[
-                    const SizedBox(height: 26),
+                    const SizedBox(height: 22),
                     _SetLogSection(logs: widget.setLogs),
                   ],
                 ],
@@ -393,9 +437,15 @@ class _SummaryScreenState extends State<SummaryScreen> {
             ),
             Container(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 color: AppColors.panel,
-                border: Border(top: BorderSide(color: AppColors.line)),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF0F172A).withValues(alpha: 0.06),
+                    blurRadius: 16,
+                    offset: const Offset(0, -4),
+                  ),
+                ],
               ),
               child: FilledButton(
                 onPressed: widget.reviewOnly
@@ -403,6 +453,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     : () => Navigator.of(
                         context,
                       ).popUntil((route) => route.isFirst),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.accent,
+                ),
                 child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
               ),
             ),
@@ -411,6 +464,53 @@ class _SummaryScreenState extends State<SummaryScreen> {
       ),
     );
   }
+}
+
+class _SummaryMetricTile extends StatelessWidget {
+  const _SummaryMetricTile({
+    required this.value,
+    required this.label,
+    this.valueColor = AppColors.text,
+  });
+
+  final String value;
+  final String label;
+  final Color valueColor;
+
+  @override
+  Widget build(BuildContext context) => SoftCard(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
+    borderRadius: 16,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: 22,
+              height: 1.15,
+              fontWeight: FontWeight.w800,
+              color: valueColor,
+              fontFeatures: AppTextStyles.tabular,
+            ),
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          maxLines: 1,
+          style: const TextStyle(
+            color: AppColors.muted,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _MemoryCandidateRow extends StatelessWidget {
@@ -426,10 +526,14 @@ class _MemoryCandidateRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 10),
+    padding: const EdgeInsets.symmetric(vertical: 8),
     child: Row(
       children: [
-        const CadenceSlashBar(width: 4, height: 12),
+        const Icon(
+          Icons.lightbulb_outline_rounded,
+          size: 16,
+          color: AppColors.accent,
+        ),
         const SizedBox(width: 8),
         Expanded(
           child: Text(
@@ -493,12 +597,8 @@ class _SetLogSection extends StatelessWidget {
       children: [
         const EditorialSectionHeader(title: '组数明细'),
         const SizedBox(height: 10),
-        Container(
-          decoration: const BoxDecoration(
-            border: Border.symmetric(
-              horizontal: BorderSide(color: AppColors.line),
-            ),
-          ),
+        SoftCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           child: Column(
             children: [
               for (var i = 0; i < entries.length; i++) ...[
@@ -518,7 +618,7 @@ class _SetLogSection extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       Wrap(
-                        spacing: 8,
+                        spacing: 6,
                         runSpacing: 6,
                         children: entries[i].value.map((log) {
                           final load = log.loadKg % 1 == 0
@@ -527,12 +627,23 @@ class _SetLogSection extends StatelessWidget {
                           final effort = log.effort != null
                               ? ' · ${log.effort!.label}'
                               : '';
-                          return Text(
-                            '$load kg × ${log.reps}$effort',
-                            style: const TextStyle(
-                              color: AppColors.muted,
-                              fontSize: 12,
-                              fontFeatures: AppTextStyles.tabular,
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.panelSoft,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              '$load kg × ${log.reps}$effort',
+                              style: const TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: AppTextStyles.tabular,
+                              ),
                             ),
                           );
                         }).toList(),
@@ -559,14 +670,9 @@ class _BodyCoverage extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       const EditorialSectionHeader(title: '肌群覆盖', meta: '颜色越深刺激越多'),
-      const SizedBox(height: 12),
-      Container(
-        padding: const EdgeInsets.symmetric(vertical: 18),
-        decoration: const BoxDecoration(
-          border: Border.symmetric(
-            horizontal: BorderSide(color: AppColors.line),
-          ),
-        ),
+      const SizedBox(height: 10),
+      SoftCard(
+        padding: const EdgeInsets.all(18),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
@@ -609,7 +715,7 @@ class _BodyFigure extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     children: [
       SizedBox(
-        height: 148,
+        height: 146,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -618,7 +724,7 @@ class _BodyFigure extends StatelessWidget {
                   ? 'assets/muscles/body_front.svg'
                   : 'assets/muscles/body_back.svg',
               colorFilter: const ColorFilter.mode(
-                Color(0xFFD6D4CC),
+                Color(0xFFDDE1E7),
                 BlendMode.srcIn,
               ),
             ),
@@ -654,7 +760,11 @@ class _BodyFigure extends StatelessWidget {
       const SizedBox(height: 6),
       Text(
         front ? '正面' : '背面',
-        style: const TextStyle(color: AppColors.muted, fontSize: 10),
+        style: const TextStyle(
+          color: AppColors.muted,
+          fontSize: 11,
+          fontWeight: FontWeight.w500,
+        ),
       ),
     ],
   );
@@ -680,7 +790,7 @@ class _CoverageRow extends StatelessWidget {
               style: const TextStyle(
                 color: AppColors.text,
                 fontSize: 12,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
               ),
             ),
             Text(
@@ -694,14 +804,14 @@ class _CoverageRow extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 5),
         CadenceProgressBar(
           value: ratio,
           activeColor: AppColors.accent.withValues(
-            alpha: (0.4 + ratio * 0.6).clamp(0.4, 1.0),
+            alpha: (0.45 + ratio * 0.55).clamp(0.45, 1.0),
           ),
-          trackColor: AppColors.line,
-          height: 3,
+          trackColor: AppColors.backgroundRaised,
+          height: 6,
         ),
       ],
     ),

@@ -112,25 +112,24 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
                         style: const TextStyle(
                           color: AppColors.muted,
-                          fontSize: 12,
+                          fontSize: 13,
                           fontWeight: FontWeight.w700,
                           fontFeatures: AppTextStyles.tabular,
                         ),
                       )
                     else
                       const Text(
-                        'FITRELAY',
+                        '随练',
                         style: TextStyle(
                           color: AppColors.muted,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 1.8,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     if (_page > 0)
                       TextButton.icon(
                         onPressed: _back,
-                        icon: const Icon(Icons.chevron_left, size: 16),
+                        icon: const Icon(Icons.chevron_left, size: 18),
                         label: const Text('返回'),
                         style: TextButton.styleFrom(
                           foregroundColor: AppColors.muted,
@@ -198,7 +197,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       title: '今天从合适的\n起点开始。',
                       description: '不做测试，也不要求你承诺每周练几次。',
                       onNext: _next,
-                      child: _EditorialChoiceList(
+                      child: _SoftChoiceList(
                         values: const ['刚开始', '练过一阵', '比较熟悉'],
                         descriptions: const {
                           '刚开始': '需要更多动作提示',
@@ -217,7 +216,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _EditorialChoiceList(
+                          _SoftChoiceList(
                             values: const ['暂无', '膝盖', '腰背', '肩颈'],
                             descriptions: const {
                               '暂无': '常规全动作安排',
@@ -273,13 +272,16 @@ class _SegmentedStepBar extends StatelessWidget {
       final isCurrent = index == currentIndex;
       return Expanded(
         child: Container(
-          height: 3,
-          margin: EdgeInsets.only(right: index == totalSteps - 1 ? 0 : 4),
-          color: isCurrent
-              ? AppColors.accent
-              : isDone
-              ? AppColors.text
-              : AppColors.line,
+          height: 5,
+          margin: EdgeInsets.only(right: index == totalSteps - 1 ? 0 : 5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            color: isCurrent
+                ? AppColors.accent
+                : isDone
+                ? AppColors.text
+                : AppColors.backgroundRaised,
+          ),
         ),
       );
     }),
@@ -292,111 +294,159 @@ class _WelcomePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 24),
+    padding: const EdgeInsets.only(top: 16),
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const BrandMark(size: 54, showTile: false),
-        const Spacer(),
-        const Row(
-          children: [
-            CadenceSlashBar(width: 5, height: 12),
-            SizedBox(width: 7),
-            Text(
-              '欢迎来到随练',
-              style: TextStyle(
-                color: AppColors.accent,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.4,
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const BrandMark(size: 62, showTile: true),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SizedBox(height: 20),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.accentSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text(
+                            '欢迎来到随练',
+                            style: TextStyle(
+                              color: AppColors.accent,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        const Text(
+                          '不用坚持打卡，\n每次来都能练。',
+                          style: TextStyle(
+                            color: AppColors.text,
+                            fontSize: 32,
+                            height: 1.18,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.8,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          '填一点基础情况。以后到了健身房，只要说出今天的时间和状态，就能直接开练。',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                        const SizedBox(height: 20),
+                        const SoftCard(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 6,
+                          ),
+                          child: Column(
+                            children: [
+                              _WelcomeFeatureRow(
+                                icon: Icons.bolt_rounded,
+                                iconColor: AppColors.accent,
+                                iconBg: AppColors.accentSoft,
+                                title: '20 秒生成今日计划',
+                                subtitle: '结合时间、状态和恢复情况',
+                              ),
+                              Divider(height: 1, color: AppColors.line),
+                              _WelcomeFeatureRow(
+                                icon: Icons.mic_rounded,
+                                iconColor: AppColors.indigo,
+                                iconBg: AppColors.indigoSoft,
+                                title: '一句话随时调整',
+                                subtitle: '器械被占或临时赶时间都能重排',
+                              ),
+                              Divider(height: 1, color: AppColors.line),
+                              _WelcomeFeatureRow(
+                                icon: Icons.lock_outline_rounded,
+                                iconColor: AppColors.sage,
+                                iconBg: AppColors.sageSoft,
+                                title: '每一组完整保存在本机',
+                                subtitle: '隐私安心，随时查看复盘',
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        const Text(
-          '不用坚持打卡，\n每次来都能练。',
-          style: TextStyle(
-            color: AppColors.text,
-            fontSize: 34,
-            height: 1.16,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -1.1,
           ),
         ),
-        const SizedBox(height: 14),
-        Text(
-          '填一点基础情况。以后到了健身房，只要说出今天的时间和状态，就能直接开练。',
-          style: Theme.of(context).textTheme.bodyMedium,
+        const SizedBox(height: 18),
+        FilledButton(
+          onPressed: onNext,
+          style: FilledButton.styleFrom(backgroundColor: AppColors.accent),
+          child: const Text('开始设置  →'),
         ),
-        const SizedBox(height: 28),
-        Container(
-          decoration: const BoxDecoration(
-            border: Border.symmetric(
-              horizontal: BorderSide(color: AppColors.line),
-            ),
-          ),
-          child: const Column(
-            children: [
-              _WelcomeRow(index: '01', value: '20 秒', label: '生成今日训练安排'),
-              Divider(height: 1, color: AppColors.line),
-              _WelcomeRow(index: '02', value: '1 句话', label: '随时调整动作与时长'),
-              Divider(height: 1, color: AppColors.line),
-              _WelcomeRow(index: '03', value: '每一组', label: '完整保存在本机'),
-            ],
-          ),
-        ),
-        const SizedBox(height: 28),
-        FilledButton(onPressed: onNext, child: const Text('开始设置  →')),
       ],
     ),
   );
 }
 
-class _WelcomeRow extends StatelessWidget {
-  const _WelcomeRow({
-    required this.index,
-    required this.value,
-    required this.label,
+class _WelcomeFeatureRow extends StatelessWidget {
+  const _WelcomeFeatureRow({
+    required this.icon,
+    required this.iconColor,
+    required this.iconBg,
+    required this.title,
+    required this.subtitle,
   });
 
-  final String index;
-  final String value;
-  final String label;
+  final IconData icon;
+  final Color iconColor;
+  final Color iconBg;
+  final String title;
+  final String subtitle;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 15),
+    padding: const EdgeInsets.symmetric(vertical: 12),
     child: Row(
       children: [
-        SizedBox(
-          width: 28,
-          child: Text(
-            index,
-            style: const TextStyle(
-              color: AppColors.muted,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              fontFeatures: AppTextStyles.tabular,
-            ),
+        Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: iconBg,
+            borderRadius: BorderRadius.circular(11),
           ),
+          child: Icon(icon, size: 19, color: iconColor),
         ),
-        SizedBox(
-          width: 68,
-          child: Text(
-            value,
-            style: const TextStyle(
-              color: AppColors.text,
-              fontSize: 15,
-              fontWeight: FontWeight.w800,
-              fontFeatures: AppTextStyles.tabular,
-            ),
-          ),
-        ),
+        const SizedBox(width: 12),
         Expanded(
-          child: Text(
-            label,
-            style: const TextStyle(color: AppColors.muted, fontSize: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  color: AppColors.text,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                subtitle,
+                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            ],
           ),
         ),
       ],
@@ -418,7 +468,7 @@ class _QuestionPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 24),
+    padding: const EdgeInsets.only(top: 20),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -426,18 +476,22 @@ class _QuestionPage extends StatelessWidget {
           title,
           style: const TextStyle(
             color: AppColors.text,
-            fontSize: 32,
-            height: 1.16,
+            fontSize: 30,
+            height: 1.2,
             fontWeight: FontWeight.w800,
-            letterSpacing: -1.0,
+            letterSpacing: -0.8,
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Text(description, style: Theme.of(context).textTheme.bodyMedium),
-        const SizedBox(height: 36),
+        const SizedBox(height: 30),
         child,
         const Spacer(),
-        FilledButton(onPressed: onNext, child: const Text('继续  →')),
+        FilledButton(
+          onPressed: onNext,
+          style: FilledButton.styleFrom(backgroundColor: AppColors.accent),
+          child: const Text('继续  →'),
+        ),
       ],
     ),
   );
@@ -455,7 +509,7 @@ class _GenderSelector extends StatelessWidget {
       Expanded(
         child: _GenderTile(
           label: '男',
-          code: 'M',
+          icon: Icons.male_rounded,
           selected: selected == '男',
           onTap: () => onChanged('男'),
         ),
@@ -464,7 +518,7 @@ class _GenderSelector extends StatelessWidget {
       Expanded(
         child: _GenderTile(
           label: '女',
-          code: 'F',
+          icon: Icons.female_rounded,
           selected: selected == '女',
           onTap: () => onChanged('女'),
         ),
@@ -476,73 +530,70 @@ class _GenderSelector extends StatelessWidget {
 class _GenderTile extends StatelessWidget {
   const _GenderTile({
     required this.label,
-    required this.code,
+    required this.icon,
     required this.selected,
     required this.onTap,
   });
 
   final String label;
-  final String code;
+  final IconData icon;
   final bool selected;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: selected ? AppColors.obsidian : AppColors.panel,
-    borderRadius: BorderRadius.circular(12),
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        height: 168,
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          border: Border.all(
-            color: selected ? AppColors.obsidian : AppColors.line,
-            width: selected ? 1.5 : 1,
-          ),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                if (selected)
-                  const CadenceSlashBar(width: 6, height: 14)
-                else
-                  const SizedBox(height: 14),
-                Text(
-                  code,
-                  style: TextStyle(
-                    color: selected ? Colors.white54 : AppColors.muted,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.2,
-                  ),
+  Widget build(BuildContext context) => SoftCard(
+    color: selected ? AppColors.accentSoft : AppColors.panel,
+    borderColor: selected ? AppColors.accent : null,
+    borderRadius: 22,
+    padding: const EdgeInsets.all(20),
+    onTap: onTap,
+    child: SizedBox(
+      height: 132,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: selected ? AppColors.accent : AppColors.panelSoft,
+                  borderRadius: BorderRadius.circular(14),
                 ),
-              ],
-            ),
-            const Spacer(),
-            Text(
-              label,
-              style: TextStyle(
-                color: selected ? Colors.white : AppColors.text,
-                fontSize: 32,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.6,
+                child: Icon(
+                  icon,
+                  size: 26,
+                  color: selected ? Colors.white : AppColors.muted,
+                ),
               ),
+              if (selected)
+                const Icon(
+                  Icons.check_circle_rounded,
+                  color: AppColors.accent,
+                  size: 22,
+                ),
+            ],
+          ),
+          const Spacer(),
+          Text(
+            label,
+            style: TextStyle(
+              color: selected ? AppColors.accent : AppColors.text,
+              fontSize: 30,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.5,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     ),
   );
 }
 
-class _EditorialChoiceList extends StatelessWidget {
-  const _EditorialChoiceList({
+class _SoftChoiceList extends StatelessWidget {
+  const _SoftChoiceList({
     required this.values,
     required this.selected,
     required this.onChanged,
@@ -555,98 +606,73 @@ class _EditorialChoiceList extends StatelessWidget {
   final Map<String, String> descriptions;
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: const BoxDecoration(
-      border: Border.symmetric(horizontal: BorderSide(color: AppColors.line)),
-    ),
-    child: Column(
-      children: [
-        for (var i = 0; i < values.length; i++) ...[
-          if (i > 0) const Divider(height: 1, color: AppColors.line),
-          _EditorialChoiceRow(
-            index: '0${i + 1}',
-            value: values[i],
-            description: descriptions[values[i]],
-            selected: values[i] == selected,
-            onTap: () => onChanged(values[i]),
-          ),
-        ],
+  Widget build(BuildContext context) => Column(
+    children: [
+      for (var i = 0; i < values.length; i++) ...[
+        if (i > 0) const SizedBox(height: 10),
+        _SoftChoiceCard(
+          value: values[i],
+          description: descriptions[values[i]],
+          selected: values[i] == selected,
+          onTap: () => onChanged(values[i]),
+        ),
       ],
-    ),
+    ],
   );
 }
 
-class _EditorialChoiceRow extends StatelessWidget {
-  const _EditorialChoiceRow({
-    required this.index,
+class _SoftChoiceCard extends StatelessWidget {
+  const _SoftChoiceCard({
     required this.value,
     required this.selected,
     required this.onTap,
     this.description,
   });
 
-  final String index;
   final String value;
   final String? description;
   final bool selected;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: selected ? AppColors.obsidian : Colors.transparent,
-    child: InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 30,
-              child: Text(
-                index,
+  Widget build(BuildContext context) => SoftCard(
+    color: selected ? AppColors.accentSoft : AppColors.panel,
+    borderColor: selected ? AppColors.accent : null,
+    borderRadius: 18,
+    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+    onTap: onTap,
+    child: Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                value,
                 style: TextStyle(
-                  color: selected ? AppColors.accent : AppColors.muted,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: AppTextStyles.tabular,
+                  color: selected ? AppColors.accent : AppColors.text,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
-            ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    value,
-                    style: TextStyle(
-                      color: selected ? Colors.white : AppColors.text,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  if (description != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      description!,
-                      style: TextStyle(
-                        color: selected ? Colors.white70 : AppColors.muted,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (selected)
-              const CadenceSlashBar(width: 5, height: 14)
-            else
-              const Text(
-                '→',
-                style: TextStyle(color: AppColors.lineStrong, fontSize: 16),
-              ),
-          ],
+              if (description != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  description!,
+                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+              ],
+            ],
+          ),
         ),
-      ),
+        Icon(
+          selected
+              ? Icons.check_circle_rounded
+              : Icons.radio_button_unchecked_rounded,
+          color: selected ? AppColors.accent : AppColors.lineStrong,
+          size: 22,
+        ),
+      ],
     ),
   );
 }
@@ -667,66 +693,69 @@ class _ScaleInstrument extends StatelessWidget {
   final ValueChanged<int> onChanged;
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      const SizedBox(height: 8),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.baseline,
-        textBaseline: TextBaseline.alphabetic,
-        children: [
-          Text(
-            '$value',
-            style: const TextStyle(
-              fontSize: 60,
-              height: 1.0,
-              fontWeight: FontWeight.w800,
-              color: AppColors.text,
-              letterSpacing: -2.0,
-              fontFeatures: AppTextStyles.tabular,
+  Widget build(BuildContext context) => SoftCard(
+    padding: const EdgeInsets.fromLTRB(18, 28, 18, 24),
+    borderRadius: 24,
+    child: Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(
+              '$value',
+              style: const TextStyle(
+                fontSize: 58,
+                height: 1.0,
+                fontWeight: FontWeight.w800,
+                color: AppColors.text,
+                letterSpacing: -1.8,
+                fontFeatures: AppTextStyles.tabular,
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            unit,
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: AppColors.muted,
+            const SizedBox(width: 8),
+            Text(
+              unit,
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: AppColors.muted,
+              ),
             ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 24),
-      TactileScaleRuler(
-        value: value,
-        min: min,
-        max: max,
-        onChanged: onChanged,
-      ),
-      const SizedBox(height: 28),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _StepButton(
-            icon: Icons.remove,
-            tooltip: '减少',
-            onTap: () => onChanged((value - 1).clamp(min, max)),
-          ),
-          const SizedBox(width: 24),
-          const Text(
-            '左右拖动标尺微调',
-            style: TextStyle(color: AppColors.muted, fontSize: 12),
-          ),
-          const SizedBox(width: 24),
-          _StepButton(
-            icon: Icons.add,
-            tooltip: '增加',
-            onTap: () => onChanged((value + 1).clamp(min, max)),
-          ),
-        ],
-      ),
-    ],
+          ],
+        ),
+        const SizedBox(height: 22),
+        TactileScaleRuler(
+          value: value,
+          min: min,
+          max: max,
+          onChanged: onChanged,
+        ),
+        const SizedBox(height: 24),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _StepButton(
+              icon: Icons.remove_rounded,
+              tooltip: '减少',
+              onTap: () => onChanged((value - 1).clamp(min, max)),
+            ),
+            const SizedBox(width: 20),
+            const Text(
+              '左右拖动标尺微调',
+              style: TextStyle(color: AppColors.muted, fontSize: 12),
+            ),
+            const SizedBox(width: 20),
+            _StepButton(
+              icon: Icons.add_rounded,
+              tooltip: '增加',
+              onTap: () => onChanged((value + 1).clamp(min, max)),
+            ),
+          ],
+        ),
+      ],
+    ),
   );
 }
 
@@ -742,16 +771,15 @@ class _StepButton extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => IconButton.outlined(
+  Widget build(BuildContext context) => IconButton(
     tooltip: tooltip,
     onPressed: onTap,
-    icon: Icon(icon, size: 20),
+    icon: Icon(icon, size: 22),
     style: IconButton.styleFrom(
-      backgroundColor: AppColors.panel,
+      backgroundColor: AppColors.panelSoft,
       foregroundColor: AppColors.text,
-      side: const BorderSide(color: AppColors.lineStrong),
       minimumSize: const Size(48, 48),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      shape: const CircleBorder(),
     ),
   );
 }
@@ -770,86 +798,89 @@ class _BirthdayPicker extends StatelessWidget {
   Widget build(BuildContext context) {
     final birthday = profile.birthday;
     final daysInMonth = DateUtils.getDaysInMonth(birthday.year, birthday.month);
-    return Column(
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              flex: 135,
-              child: _BirthdayField(
-                label: '年份',
-                value: birthday.year,
-                values: List.generate(73, (index) => 2008 - index),
-                onChanged: (year) => _updateDate(
-                  year ?? birthday.year,
-                  birthday.month,
-                  birthday.day,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              flex: 80,
-              child: _BirthdayField(
-                label: '月份',
-                value: birthday.month,
-                values: List.generate(12, (index) => index + 1),
-                onChanged: (month) => _updateDate(
-                  birthday.year,
-                  month ?? birthday.month,
-                  birthday.day,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              flex: 80,
-              child: _BirthdayField(
-                label: '日期',
-                value: birthday.day.clamp(1, daysInMonth),
-                values: List.generate(daysInMonth, (index) => index + 1),
-                onChanged: (day) => _updateDate(
-                  birthday.year,
-                  birthday.month,
-                  day ?? birthday.day,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 28),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(vertical: 18),
-          decoration: const BoxDecoration(
-            border: Border.symmetric(
-              horizontal: BorderSide(color: AppColors.line),
-            ),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
+    return SoftCard(
+      padding: const EdgeInsets.all(20),
+      borderRadius: 22,
+      child: Column(
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              const Text(
-                '当前年龄',
-                style: TextStyle(color: AppColors.muted, fontSize: 14),
+              Expanded(
+                flex: 135,
+                child: _BirthdayField(
+                  label: '年份',
+                  value: birthday.year,
+                  values: List.generate(73, (index) => 2008 - index),
+                  onChanged: (year) => _updateDate(
+                    year ?? birthday.year,
+                    birthday.month,
+                    birthday.day,
+                  ),
+                ),
               ),
-              Text(
-                '${profile.ageAt(referenceDate)} 岁',
-                style: const TextStyle(
-                  color: AppColors.text,
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.6,
-                  fontFeatures: AppTextStyles.tabular,
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 80,
+                child: _BirthdayField(
+                  label: '月份',
+                  value: birthday.month,
+                  values: List.generate(12, (index) => index + 1),
+                  onChanged: (month) => _updateDate(
+                    birthday.year,
+                    month ?? birthday.month,
+                    birthday.day,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 80,
+                child: _BirthdayField(
+                  label: '日期',
+                  value: birthday.day.clamp(1, daysInMonth),
+                  values: List.generate(daysInMonth, (index) => index + 1),
+                  onChanged: (day) => _updateDate(
+                    birthday.year,
+                    birthday.month,
+                    day ?? birthday.day,
+                  ),
                 ),
               ),
             ],
           ),
-        ),
-      ],
+          const SizedBox(height: 22),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              color: AppColors.panelSoft,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                const Text(
+                  '当前年龄',
+                  style: TextStyle(color: AppColors.muted, fontSize: 14),
+                ),
+                Text(
+                  '${profile.ageAt(referenceDate)} 岁',
+                  style: const TextStyle(
+                    color: AppColors.text,
+                    fontSize: 24,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.4,
+                    fontFeatures: AppTextStyles.tabular,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -881,31 +912,31 @@ class _BirthdayField extends StatelessWidget {
         label,
         style: const TextStyle(
           color: AppColors.muted,
-          fontSize: 11,
+          fontSize: 12,
           fontWeight: FontWeight.w600,
         ),
       ),
-      const SizedBox(height: 7),
+      const SizedBox(height: 6),
       DropdownButtonFormField<int>(
         initialValue: value,
         isExpanded: true,
         dropdownColor: AppColors.panel,
         icon: const Icon(
-          Icons.keyboard_arrow_down,
+          Icons.keyboard_arrow_down_rounded,
           color: AppColors.muted,
           size: 18,
         ),
         decoration: InputDecoration(
           filled: true,
-          fillColor: AppColors.panel,
+          fillColor: AppColors.panelSoft,
           contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(14),
             borderSide: const BorderSide(color: AppColors.line),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
-            borderSide: const BorderSide(color: AppColors.text, width: 1.4),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: AppColors.accent, width: 1.5),
           ),
         ),
         style: DefaultTextStyle.of(context).style.copyWith(
@@ -941,7 +972,7 @@ class _OptionalNotePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 24),
+    padding: const EdgeInsets.only(top: 20),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -949,27 +980,21 @@ class _OptionalNotePage extends StatelessWidget {
           '还有什么想\n补充的吗？',
           style: TextStyle(
             color: AppColors.text,
-            fontSize: 32,
-            height: 1.16,
+            fontSize: 30,
+            height: 1.2,
             fontWeight: FontWeight.w800,
-            letterSpacing: -1.0,
+            letterSpacing: -0.8,
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Text(
           '可以写下训练目标、喜欢或不喜欢的动作。这一步完全可选。',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
-        const SizedBox(height: 26),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(4),
-          decoration: const BoxDecoration(
-            color: AppColors.panel,
-            border: Border.symmetric(
-              horizontal: BorderSide(color: AppColors.line),
-            ),
-          ),
+        const SizedBox(height: 24),
+        SoftCard(
+          padding: const EdgeInsets.all(6),
+          borderRadius: 20,
           child: TextField(
             controller: controller,
             minLines: 4,
@@ -990,7 +1015,7 @@ class _OptionalNotePage extends StatelessWidget {
           child: OutlinedButton.icon(
             onPressed: onVoice,
             icon: const Icon(
-              Icons.mic_none_rounded,
+              Icons.mic_rounded,
               color: AppColors.accent,
               size: 18,
             ),
@@ -998,7 +1023,11 @@ class _OptionalNotePage extends StatelessWidget {
           ),
         ),
         const Spacer(),
-        FilledButton(onPressed: onDone, child: const Text('保存并进入  →')),
+        FilledButton(
+          onPressed: onDone,
+          style: FilledButton.styleFrom(backgroundColor: AppColors.accent),
+          child: const Text('保存并进入  →'),
+        ),
       ],
     ),
   );
