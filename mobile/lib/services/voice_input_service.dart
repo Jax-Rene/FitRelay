@@ -52,7 +52,7 @@ class MethodChannelVoiceInputService implements VoiceInputService {
         'stopRecording',
       );
       final base64 = (result?['audio_base64'] as String?)?.trim() ?? '';
-      final mimeType = (result?['mime_type'] as String?)?.trim() ?? 'audio/mp4';
+      final mimeType = (result?['mime_type'] as String?)?.trim() ?? 'audio/m4a';
       if (base64.isEmpty) {
         throw const VoiceInputException('没有录制到有效声音，请重试。');
       }

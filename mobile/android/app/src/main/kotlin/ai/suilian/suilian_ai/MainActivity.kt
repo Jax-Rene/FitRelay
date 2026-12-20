@@ -287,7 +287,7 @@ class MainActivity : FlutterActivity() {
             result.success(
                 mapOf(
                     "audio_base64" to encoded,
-                    "mime_type" to "audio/mp4",
+                    "mime_type" to "audio/m4a",
                 ),
             )
         } catch (error: Throwable) {
