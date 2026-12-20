@@ -301,9 +301,9 @@ jobs:
           archive="/tmp/fitrelay-${FITRELAY_SHA}.tar.gz"
           apk_tmp="/tmp/fitrelay-latest-${FITRELAY_SHA}.apk"
 
-          mkdir -p "$release" /opt/fitrelay/data
+          mkdir -p "$release" /opt/fitrelay/downloads
           tar -xzf "$archive" -C "$release"
-          install -m 644 "$apk_tmp" /opt/fitrelay/data/FitRelay-latest.apk
+          install -m 644 "$apk_tmp" /opt/fitrelay/downloads/FitRelay-latest.apk
           rm -f "$apk_tmp"
           ln -sfn "$release" /opt/fitrelay/current
 

@@ -5,10 +5,13 @@ services:
     restart: unless-stopped
     env_file:
       - /opt/fitrelay/shared/.env
+    environment:
+      APP_APK_PATH: /app/downloads/FitRelay-latest.apk
     ports:
       - "127.0.0.1:18080:8080"
     volumes:
       - /opt/fitrelay/data:/app/data
+      - /opt/fitrelay/downloads:/app/downloads:ro
     healthcheck:
       test:
         - CMD
