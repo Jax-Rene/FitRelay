@@ -374,7 +374,7 @@ class _WelcomePage extends StatelessWidget {
                                 icon: Icons.lock_outline_rounded,
                                 iconColor: AppColors.sage,
                                 iconBg: AppColors.sageSoft,
-                                title: '每一组完整保存在本机',
+                                title: '每一组训练完整记录',
                                 subtitle: '隐私安心，随时查看复盘',
                               ),
                             ],
