@@ -5,14 +5,14 @@ import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
 
-/// Soft elevated consumer card inspired by Apple Health / Bevel / Hevy.
+/// Flat architectural container with crisp hairline border and zero drop shadow.
 class SoftCard extends StatelessWidget {
   const SoftCard({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(18),
+    this.padding = const EdgeInsets.all(16),
     this.color,
-    this.borderRadius = 20,
+    this.borderRadius = 8,
     this.borderColor,
     this.onTap,
   });
@@ -35,7 +35,6 @@ class SoftCard extends StatelessWidget {
         color: borderColor ?? c.cardBorder,
         width: borderColor != null ? 1.0 : 0.75,
       ),
-      boxShadow: c.cardShadows,
     );
     if (onTap == null) {
       return Container(padding: padding, decoration: decoration, child: child);
@@ -55,7 +54,7 @@ class SoftCard extends StatelessWidget {
   }
 }
 
-/// Clean rounded metric pill with soft tinted background and crisp tabular figure.
+/// Clean borderless editorial stat cell with crisp tabular figure.
 class MetricPill extends StatelessWidget {
   const MetricPill({
     super.key,
@@ -75,12 +74,8 @@ class MetricPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-      decoration: BoxDecoration(
-        color: tint ?? c.panelSoft,
-        borderRadius: BorderRadius.circular(14),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -168,89 +163,92 @@ class EditorialSectionHeader extends StatelessWidget {
   }
 }
 
-/// Rounded metric grid row using clean pill spacing instead of wireframe dividers.
+/// True hairline editorial stat strip separated by 1px horizontal/vertical dividers.
 class HairlineMetricStrip extends StatelessWidget {
   const HairlineMetricStrip({
     super.key,
     required this.items,
     this.accentFirst,
+    this.valueColors,
     this.valueFontSize = 24,
     this.verticalPadding = 12,
   });
 
   final List<({String value, String label})> items;
   final Color? accentFirst;
+  final List<Color?>? valueColors;
   final double valueFontSize;
   final double verticalPadding;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return Row(
-      children: [
-        for (var i = 0; i < items.length; i++) ...[
-          if (i > 0) const SizedBox(width: 8),
-          Expanded(
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: 8,
-                vertical: verticalPadding,
-              ),
-              decoration: BoxDecoration(
-                color: i == 0 && accentFirst != null
-                    ? c.accentSoft
-                    : c.panelSoft,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      items[i].value,
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: valueFontSize,
-                        height: 1.15,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.4,
-                        color: i == 0 && accentFirst != null
-                            ? accentFirst!
-                            : c.text,
-                        fontFeatures: AppTextStyles.tabular,
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.symmetric(horizontal: BorderSide(color: c.line)),
+      ),
+      padding: EdgeInsets.symmetric(vertical: verticalPadding),
+      child: Row(
+        children: [
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) Container(width: 1, height: 32, color: c.line),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        items[i].value,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: valueFontSize,
+                          height: 1.15,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.4,
+                          color:
+                              (valueColors != null && i < valueColors!.length
+                                  ? valueColors![i]
+                                  : null) ??
+                              (i == 0 && accentFirst != null
+                                  ? accentFirst!
+                                  : c.text),
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    items[i].label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: c.muted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
+                    const SizedBox(height: 3),
+                    Text(
+                      items[i].label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
+          ],
         ],
-      ],
+      ),
     );
   }
 }
 
-/// Smooth rounded capsule progress bar.
+/// Crisp athletic hairline progress bar.
 class CadenceProgressBar extends StatelessWidget {
   const CadenceProgressBar({
     super.key,
     required this.value,
     this.activeColor,
     this.trackColor,
-    this.height = 6,
+    this.height = 3,
   });
 
   final double value;
@@ -262,9 +260,10 @@ class CadenceProgressBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     final clamped = value.clamp(0.0, 1.0);
+    final radius = BorderRadius.circular(height / 2);
     return LayoutBuilder(
       builder: (context, constraints) => ClipRRect(
-        borderRadius: BorderRadius.circular(height),
+        borderRadius: radius,
         child: Container(
           height: height,
           width: double.infinity,
@@ -277,7 +276,7 @@ class CadenceProgressBar extends StatelessWidget {
             height: height,
             decoration: BoxDecoration(
               color: activeColor ?? c.accent,
-              borderRadius: BorderRadius.circular(height),
+              borderRadius: radius,
             ),
           ),
         ),

@@ -295,187 +295,113 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     ),
                     const SizedBox(height: 10),
                   ],
-                  // Soft Sage Completion Hero Card
-                  SoftCard(
-                    color: hasCompletedWork
-                        ? context.colors.sageSoft
-                        : context.colors.panel,
-                    borderColor: hasCompletedWork
-                        ? context.colors.sageBorder
-                        : null,
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: hasCompletedWork
-                                    ? context.colors.sage
-                                    : context.colors.panelSoft,
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                              child: Icon(
-                                hasCompletedWork
-                                    ? Icons.check_rounded
-                                    : Icons.pause_rounded,
-                                color: hasCompletedWork
-                                    ? Colors.white
-                                    : context.colors.muted,
-                                size: 20,
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              widget.endedEarly ? '已为你保存' : '今天完成了',
-                              style: TextStyle(
-                                color: hasCompletedWork
-                                    ? context.colors.sage
-                                    : context.colors.muted,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 14),
-                        Text(
-                          hasCompletedWork
-                              ? _headline
-                              : '今天先到这里，没有虚构完成数据。',
-                          style: TextStyle(
-                            color: context.colors.text,
-                            fontSize: 22,
-                            height: 1.28,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  // 4 White Metric Tiles
+                  // Flat Editorial Completion Header
                   Row(
                     children: [
-                      Expanded(
-                        child: _SummaryMetricTile(
-                          value: widget.durationSeconds < 60
-                              ? '<1'
-                              : '${widget.durationSeconds ~/ 60}',
-                          label: '分钟',
-                        ),
+                      Icon(
+                        hasCompletedWork
+                            ? Icons.check_circle_rounded
+                            : Icons.pause_circle_outline_rounded,
+                        color: hasCompletedWork
+                            ? context.colors.sage
+                            : context.colors.muted,
+                        size: 20,
                       ),
                       const SizedBox(width: 8),
-                      Expanded(
-                        child: _SummaryMetricTile(
-                          value: '${widget.completedSets}',
-                          label: '有效组',
-                          valueColor: context.colors.accent,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _SummaryMetricTile(
-                          value: '${widget.completedSetsByExercise.length}',
-                          label: '动作',
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _SummaryMetricTile(
-                          value: '${muscleSets.length}',
-                          label: '肌群',
+                      Text(
+                        widget.endedEarly ? '已为你保存' : '今天完成了',
+                        style: TextStyle(
+                          color: hasCompletedWork
+                              ? context.colors.sage
+                              : context.colors.muted,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 14),
-                  // Grounded Insight Card
-                  SoftCard(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: context.colors.accentSoft,
-                                borderRadius: BorderRadius.circular(7),
-                              ),
-                              child: Icon(
-                                Icons.notes_rounded,
-                                size: 14,
-                                color: context.colors.accent,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '本次复盘',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                color: context.colors.text,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          hasCompletedWork
-                              ? _factualMessage
-                              : '本次没有完成有效组，因此不会写入训练记录。',
-                          style: TextStyle(
-                            color: context.colors.text,
-                            fontSize: 14,
-                            height: 1.55,
-                          ),
-                        ),
-                      ],
+                  const SizedBox(height: 8),
+                  Text(
+                    hasCompletedWork
+                        ? _headline
+                        : '今天先到这里，没有虚构完成数据。',
+                    style: TextStyle(
+                      color: context.colors.text,
+                      fontSize: 24,
+                      height: 1.25,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  // Flat 4-Column Hairline Metric Strip
+                  HairlineMetricStrip(
+                    items: [
+                      (
+                        value: widget.durationSeconds < 60
+                            ? '<1'
+                            : '${widget.durationSeconds ~/ 60}',
+                        label: '分钟',
+                      ),
+                      (value: '${widget.completedSets}', label: '有效组'),
+                      (
+                        value: '${widget.completedSetsByExercise.length}',
+                        label: '动作',
+                      ),
+                      (value: '${muscleSets.length}', label: '肌群'),
+                    ],
+                    valueColors: [null, context.colors.accent, null, null],
+                    valueFontSize: 22,
+                    verticalPadding: 12,
+                  ),
+                  const SizedBox(height: 18),
+                  // Editorial Review Note
+                  Text(
+                    '本次复盘',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: context.colors.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    hasCompletedWork
+                        ? _factualMessage
+                        : '本次没有完成有效组，因此不会写入训练记录。',
+                    style: TextStyle(
+                      color: context.colors.text,
+                      fontSize: 15,
+                      height: 1.55,
                     ),
                   ),
                   if (_memoryCandidates.isNotEmpty) ...[
                     const SizedBox(height: 14),
-                    SoftCard(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 6,
+                    Divider(height: 1, color: context.colors.line),
+                    for (var i = 0; i < _memoryCandidates.length; i++) ...[
+                      if (i > 0) Divider(height: 1, color: context.colors.line),
+                      _MemoryCandidateRow(
+                        candidate: _memoryCandidates[i],
+                        onIgnore: () => setState(() {
+                          _memoryCandidates = _memoryCandidates
+                              .where((m) => m.id != _memoryCandidates[i].id)
+                              .toList();
+                        }),
+                        onConfirm: () async {
+                          final cand = _memoryCandidates[i];
+                          await _store.saveMemory(
+                            cand.copyWith(status: 'confirmed'),
+                          );
+                          if (!mounted) return;
+                          setState(() {
+                            _memoryCandidates = _memoryCandidates
+                                .where((m) => m.id != cand.id)
+                                .toList();
+                          });
+                        },
                       ),
-                      child: Column(
-                        children: [
-                          for (var i = 0; i < _memoryCandidates.length; i++) ...[
-                            if (i > 0)
-                              Divider(height: 1, color: context.colors.line),
-                            _MemoryCandidateRow(
-                              candidate: _memoryCandidates[i],
-                              onIgnore: () => setState(() {
-                                _memoryCandidates = _memoryCandidates
-                                    .where((m) => m.id != _memoryCandidates[i].id)
-                                    .toList();
-                              }),
-                              onConfirm: () async {
-                                final cand = _memoryCandidates[i];
-                                await _store.saveMemory(
-                                  cand.copyWith(status: 'confirmed'),
-                                );
-                                if (!mounted) return;
-                                setState(() {
-                                  _memoryCandidates = _memoryCandidates
-                                      .where((m) => m.id != cand.id)
-                                      .toList();
-                                });
-                              },
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
+                    ],
+                    Divider(height: 1, color: context.colors.line),
                   ],
                   const SizedBox(height: 22),
                   if (muscleSets.isNotEmpty)
@@ -522,53 +448,6 @@ class _SummaryScreenState extends State<SummaryScreen> {
       ),
     );
   }
-}
-
-class _SummaryMetricTile extends StatelessWidget {
-  const _SummaryMetricTile({
-    required this.value,
-    required this.label,
-    this.valueColor,
-  });
-
-  final String value;
-  final String label;
-  final Color? valueColor;
-
-  @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
-    borderRadius: 16,
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            value,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: 22,
-              height: 1.15,
-              fontWeight: FontWeight.w800,
-              color: valueColor ?? context.colors.text,
-              fontFeatures: AppTextStyles.tabular,
-            ),
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          label,
-          maxLines: 1,
-          style: TextStyle(
-            color: context.colors.muted,
-            fontSize: 11,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-      ],
-    ),
-  );
 }
 
 class _MemoryCandidateRow extends StatelessWidget {
@@ -654,65 +533,50 @@ class _SetLogSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const EditorialSectionHeader(title: '组数明细'),
-        const SizedBox(height: 10),
-        SoftCard(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          child: Column(
-            children: [
-              for (var i = 0; i < entries.length; i++) ...[
-                if (i > 0) Divider(height: 1, color: context.colors.line),
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        entries[i].key,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14,
-                          color: context.colors.text,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: entries[i].value.map((log) {
-                          final load = log.loadKg % 1 == 0
-                              ? log.loadKg.toStringAsFixed(0)
-                              : log.loadKg.toStringAsFixed(1);
-                          final effort = log.effort != null
-                              ? ' · ${log.effort!.label}'
-                              : '';
-                          return Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: context.colors.panelSoft,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              '$load kg × ${log.reps}$effort',
-                              style: TextStyle(
-                                color: context.colors.muted,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                fontFeatures: AppTextStyles.tabular,
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ],
+        const SizedBox(height: 8),
+        Divider(height: 1, color: context.colors.line),
+        for (var i = 0; i < entries.length; i++) ...[
+          if (i > 0) Divider(height: 1, color: context.colors.line),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  entries[i].key,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                    color: context.colors.text,
                   ),
                 ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  children: entries[i].value.map((log) {
+                    final load = log.loadKg % 1 == 0
+                        ? log.loadKg.toStringAsFixed(0)
+                        : log.loadKg.toStringAsFixed(1);
+                    final effort = log.effort != null
+                        ? ' · ${log.effort!.label}'
+                        : '';
+                    return Text(
+                      '$load kg × ${log.reps}$effort',
+                      style: TextStyle(
+                        color: context.colors.muted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    );
+                  }).toList(),
+                ),
               ],
-            ],
+            ),
           ),
-        ),
+        ],
+        Divider(height: 1, color: context.colors.line),
       ],
     );
   }
@@ -729,8 +593,13 @@ class _BodyCoverage extends StatelessWidget {
     children: [
       const EditorialSectionHeader(title: '肌群覆盖', meta: '颜色越深刺激越多'),
       const SizedBox(height: 10),
-      SoftCard(
-        padding: const EdgeInsets.all(18),
+      Container(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        decoration: BoxDecoration(
+          border: Border.symmetric(
+            horizontal: BorderSide(color: context.colors.line),
+          ),
+        ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [

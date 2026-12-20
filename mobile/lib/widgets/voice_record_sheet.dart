@@ -404,7 +404,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: c.panelSoft,
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(
                   color: _liveReady && _phase == _VoicePhase.recording
                       ? c.accentBorder
@@ -511,8 +511,9 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                   vertical: 14,
                 ),
                 decoration: BoxDecoration(
-                  color: c.accentSoft,
-                  borderRadius: BorderRadius.circular(18),
+                  color: c.panelSoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: c.line),
                 ),
                 child: Row(
                   children: [

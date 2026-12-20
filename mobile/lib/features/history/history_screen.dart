@@ -4,7 +4,6 @@ import '../../models/exercise_catalog.dart';
 import '../../models/workout_record.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/editorial_widgets.dart';
 import '../summary/summary_screen.dart';
 
 class HistoryScreen extends StatefulWidget {
@@ -155,10 +154,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         background: Container(
                           alignment: Alignment.centerRight,
                           padding: const EdgeInsets.symmetric(horizontal: 22),
-                          decoration: BoxDecoration(
-                            color: context.colors.danger,
-                            borderRadius: BorderRadius.circular(18),
-                          ),
+                          color: context.colors.danger,
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -181,9 +177,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         ),
                         confirmDismiss: (_) => _showDeleteConfirmDialog(),
                         onDismissed: (_) => _performDelete(record),
-                        child: SoftCard(
-                          padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
-                          borderRadius: 18,
+                        child: InkWell(
                           onTap: () => Navigator.of(context).push<void>(
                             MaterialPageRoute(
                               builder: (_) => SummaryScreen.fromRecord(
@@ -192,40 +186,43 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               ),
                             ),
                           ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 48,
-                                height: 48,
-                                decoration: BoxDecoration(
-                                  color: context.colors.panelSoft,
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Text(
-                                      '${record.completedAt.day}',
-                                      style: TextStyle(
-                                        color: context.colors.text,
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w800,
-                                        height: 1.05,
-                                        fontFeatures: AppTextStyles.tabular,
-                                      ),
-                                    ),
-                                    Text(
-                                      '${record.completedAt.month}月',
-                                      style: TextStyle(
-                                        color: context.colors.muted,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            decoration: BoxDecoration(
+                              border: Border(
+                                bottom: BorderSide(color: context.colors.line),
                               ),
-                              const SizedBox(width: 12),
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 44,
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        '${record.completedAt.day}',
+                                        style: TextStyle(
+                                          color: context.colors.text,
+                                          fontSize: 20,
+                                          fontWeight: FontWeight.w800,
+                                          height: 1.05,
+                                          fontFeatures: AppTextStyles.tabular,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${record.completedAt.month}月',
+                                        style: TextStyle(
+                                          color: context.colors.muted,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -260,9 +257,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                   size: 19,
                                   color: context.colors.muted,
                                 ),
-                                onPressed: () => _confirmAndDelete(record),
-                              ),
-                            ],
+                                  onPressed: () => _confirmAndDelete(record),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       );
@@ -291,12 +289,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           ? ' · ${cap.typicalEffort!.label}'
                           : '';
 
-                      return SoftCard(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 14,
+                      return Container(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(color: context.colors.line),
+                          ),
                         ),
-                        borderRadius: 18,
                         child: Row(
                           children: [
                             Expanded(
@@ -323,22 +322,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 ],
                               ),
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: context.colors.accentSoft,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                muscleForExercise(cap.exerciseSlug),
-                                style: TextStyle(
-                                  color: context.colors.accent,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                            Text(
+                              muscleForExercise(cap.exerciseSlug),
+                              style: TextStyle(
+                                color: context.colors.accent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
                           ],

@@ -347,17 +347,18 @@ class _WelcomePage extends StatelessWidget {
                           style: Theme.of(context).textTheme.bodyMedium,
                         ),
                         const SizedBox(height: 20),
-                        SoftCard(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 6,
+                        Container(
+                          decoration: BoxDecoration(
+                            border: Border.symmetric(
+                              horizontal: BorderSide(color: context.colors.line),
+                            ),
                           ),
                           child: Column(
                             children: [
                               _WelcomeFeatureRow(
                                 icon: Icons.bolt_rounded,
                                 iconColor: context.colors.accent,
-                                iconBg: context.colors.accentSoft,
+                                iconBg: Colors.transparent,
                                 title: '20 秒生成今日计划',
                                 subtitle: '结合时间、状态和恢复情况',
                               ),
@@ -365,7 +366,7 @@ class _WelcomePage extends StatelessWidget {
                               _WelcomeFeatureRow(
                                 icon: Icons.mic_rounded,
                                 iconColor: context.colors.indigo,
-                                iconBg: context.colors.indigoSoft,
+                                iconBg: Colors.transparent,
                                 title: '一句话随时调整',
                                 subtitle: '器械被占或临时赶时间都能重排',
                               ),
@@ -373,7 +374,7 @@ class _WelcomePage extends StatelessWidget {
                               _WelcomeFeatureRow(
                                 icon: Icons.lock_outline_rounded,
                                 iconColor: context.colors.sage,
-                                iconBg: context.colors.sageSoft,
+                                iconBg: Colors.transparent,
                                 title: '每一组训练完整记录',
                                 subtitle: '隐私安心，随时查看复盘',
                               ),
@@ -419,19 +420,11 @@ class _WelcomeFeatureRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 12),
+    padding: const EdgeInsets.symmetric(vertical: 14),
     child: Row(
       children: [
-        Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: iconBg,
-            borderRadius: BorderRadius.circular(11),
-          ),
-          child: Icon(icon, size: 19, color: iconColor),
-        ),
-        const SizedBox(width: 12),
+        Icon(icon, size: 20, color: iconColor),
+        const SizedBox(width: 14),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -549,36 +542,28 @@ class _GenderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SoftCard(
     color: selected ? context.colors.accentSoft : context.colors.panel,
-    borderColor: selected ? context.colors.accent : null,
-    borderRadius: 22,
-    padding: const EdgeInsets.all(20),
+    borderColor: selected ? context.colors.accent : context.colors.line,
+    borderRadius: 8,
+    padding: const EdgeInsets.all(18),
     onTap: onTap,
     child: SizedBox(
-      height: 132,
+      height: 120,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: selected ? context.colors.accent : context.colors.panelSoft,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(
-                  icon,
-                  size: 26,
-                  color: selected ? Colors.white : context.colors.muted,
-                ),
+              Icon(
+                icon,
+                size: 28,
+                color: selected ? context.colors.accent : context.colors.muted,
               ),
               if (selected)
                 Icon(
                   Icons.check_circle_rounded,
                   color: context.colors.accent,
-                  size: 22,
+                  size: 20,
                 ),
             ],
           ),
@@ -643,9 +628,9 @@ class _SoftChoiceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SoftCard(
     color: selected ? context.colors.accentSoft : context.colors.panel,
-    borderColor: selected ? context.colors.accent : null,
-    borderRadius: 18,
-    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+    borderColor: selected ? context.colors.accent : context.colors.line,
+    borderRadius: 8,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
     onTap: onTap,
     child: Row(
       children: [
@@ -699,9 +684,11 @@ class _ScaleInstrument extends StatelessWidget {
   final ValueChanged<int> onChanged;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    padding: const EdgeInsets.fromLTRB(18, 28, 18, 24),
-    borderRadius: 24,
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 28),
+    decoration: BoxDecoration(
+      border: Border.symmetric(horizontal: BorderSide(color: context.colors.line)),
+    ),
     child: Column(
       children: [
         Row(
@@ -804,89 +791,86 @@ class _BirthdayPicker extends StatelessWidget {
   Widget build(BuildContext context) {
     final birthday = profile.birthday;
     final daysInMonth = DateUtils.getDaysInMonth(birthday.year, birthday.month);
-    return SoftCard(
-      padding: const EdgeInsets.all(20),
-      borderRadius: 22,
-      child: Column(
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+    return Column(
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              flex: 135,
+              child: _BirthdayField(
+                label: '年份',
+                value: birthday.year,
+                values: List.generate(73, (index) => 2008 - index),
+                onChanged: (year) => _updateDate(
+                  year ?? birthday.year,
+                  birthday.month,
+                  birthday.day,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 80,
+              child: _BirthdayField(
+                label: '月份',
+                value: birthday.month,
+                values: List.generate(12, (index) => index + 1),
+                onChanged: (month) => _updateDate(
+                  birthday.year,
+                  month ?? birthday.month,
+                  birthday.day,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 80,
+              child: _BirthdayField(
+                label: '日期',
+                value: birthday.day.clamp(1, daysInMonth),
+                values: List.generate(daysInMonth, (index) => index + 1),
+                onChanged: (day) => _updateDate(
+                  birthday.year,
+                  birthday.month,
+                  day ?? birthday.day,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          decoration: BoxDecoration(
+            border: Border.symmetric(
+              horizontal: BorderSide(color: context.colors.line),
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
             children: [
-              Expanded(
-                flex: 135,
-                child: _BirthdayField(
-                  label: '年份',
-                  value: birthday.year,
-                  values: List.generate(73, (index) => 2008 - index),
-                  onChanged: (year) => _updateDate(
-                    year ?? birthday.year,
-                    birthday.month,
-                    birthday.day,
-                  ),
-                ),
+              Text(
+                '当前年龄',
+                style: TextStyle(color: context.colors.muted, fontSize: 14),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 80,
-                child: _BirthdayField(
-                  label: '月份',
-                  value: birthday.month,
-                  values: List.generate(12, (index) => index + 1),
-                  onChanged: (month) => _updateDate(
-                    birthday.year,
-                    month ?? birthday.month,
-                    birthday.day,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 80,
-                child: _BirthdayField(
-                  label: '日期',
-                  value: birthday.day.clamp(1, daysInMonth),
-                  values: List.generate(daysInMonth, (index) => index + 1),
-                  onChanged: (day) => _updateDate(
-                    birthday.year,
-                    birthday.month,
-                    day ?? birthday.day,
-                  ),
+              Text(
+                '${profile.ageAt(referenceDate)} 岁',
+                style: TextStyle(
+                  color: context.colors.text,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
+                  fontFeatures: AppTextStyles.tabular,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 22),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: context.colors.panelSoft,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(
-                  '当前年龄',
-                  style: TextStyle(color: context.colors.muted, fontSize: 14),
-                ),
-                Text(
-                  '${profile.ageAt(referenceDate)} 岁',
-                  style: TextStyle(
-                    color: context.colors.text,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.4,
-                    fontFeatures: AppTextStyles.tabular,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -937,11 +921,11 @@ class _BirthdayField extends StatelessWidget {
           fillColor: context.colors.panelSoft,
           contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
             borderSide: BorderSide(color: context.colors.line),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
             borderSide: BorderSide(color: context.colors.accent, width: 1.5),
           ),
         ),
@@ -998,21 +982,13 @@ class _OptionalNotePage extends StatelessWidget {
           style: Theme.of(context).textTheme.bodyMedium,
         ),
         const SizedBox(height: 24),
-        SoftCard(
-          padding: const EdgeInsets.all(6),
-          borderRadius: 20,
-          child: TextField(
-            controller: controller,
-            minLines: 4,
-            maxLines: 6,
-            textInputAction: TextInputAction.done,
-            decoration: const InputDecoration(
-              hintText: '例如：想增肌，偏好器械，不喜欢跑步',
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              fillColor: Colors.transparent,
-            ),
+        TextField(
+          controller: controller,
+          minLines: 4,
+          maxLines: 6,
+          textInputAction: TextInputAction.done,
+          decoration: const InputDecoration(
+            hintText: '例如：想增肌，偏好器械，不喜欢跑步',
           ),
         ),
         const SizedBox(height: 14),
