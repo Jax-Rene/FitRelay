@@ -71,9 +71,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text(
+            child: Text(
               '删除',
-              style: TextStyle(color: AppColors.danger),
+              style: TextStyle(color: context.colors.danger),
             ),
           ),
         ],
@@ -111,12 +111,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('训练历史'),
-          bottom: const TabBar(
-            indicatorColor: AppColors.accent,
+          bottom: TabBar(
+            indicatorColor: context.colors.accent,
             indicatorWeight: 2.5,
-            labelColor: AppColors.text,
-            unselectedLabelColor: AppColors.muted,
-            dividerColor: AppColors.line,
+            labelColor: context.colors.text,
+            unselectedLabelColor: context.colors.muted,
+            dividerColor: context.colors.line,
             labelStyle: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
             tabs: [
               Tab(text: '训练记录'),
@@ -127,10 +127,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
         body: TabBarView(
           children: [
             _records.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
                       '完成第一次训练后，记录会出现在这里。',
-                      style: TextStyle(color: AppColors.muted),
+                      style: TextStyle(color: context.colors.muted),
                     ),
                   )
                 : ListView.separated(
@@ -156,7 +156,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           alignment: Alignment.centerRight,
                           padding: const EdgeInsets.symmetric(horizontal: 22),
                           decoration: BoxDecoration(
-                            color: AppColors.danger,
+                            color: context.colors.danger,
                             borderRadius: BorderRadius.circular(18),
                           ),
                           child: const Row(
@@ -198,7 +198,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 width: 48,
                                 height: 48,
                                 decoration: BoxDecoration(
-                                  color: AppColors.panelSoft,
+                                  color: context.colors.panelSoft,
                                   borderRadius: BorderRadius.circular(14),
                                 ),
                                 child: Column(
@@ -206,8 +206,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                   children: [
                                     Text(
                                       '${record.completedAt.day}',
-                                      style: const TextStyle(
-                                        color: AppColors.text,
+                                      style: TextStyle(
+                                        color: context.colors.text,
                                         fontSize: 18,
                                         fontWeight: FontWeight.w800,
                                         height: 1.05,
@@ -216,8 +216,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                     ),
                                     Text(
                                       '${record.completedAt.month}月',
-                                      style: const TextStyle(
-                                        color: AppColors.muted,
+                                      style: TextStyle(
+                                        color: context.colors.muted,
                                         fontSize: 10,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -235,17 +235,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                               true
                                           ? record.planTitle!
                                           : '训练记录',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontWeight: FontWeight.w800,
                                         fontSize: 15,
-                                        color: AppColors.text,
+                                        color: context.colors.text,
                                       ),
                                     ),
                                     const SizedBox(height: 3),
                                     Text(
                                       subtitleParts.join(' · '),
-                                      style: const TextStyle(
-                                        color: AppColors.muted,
+                                      style: TextStyle(
+                                        color: context.colors.muted,
                                         fontSize: 12,
                                         fontFeatures: AppTextStyles.tabular,
                                       ),
@@ -255,10 +255,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               ),
                               IconButton(
                                 tooltip: '删除记录',
-                                icon: const Icon(
+                                icon: Icon(
                                   Icons.delete_outline_rounded,
                                   size: 19,
-                                  color: AppColors.muted,
+                                  color: context.colors.muted,
                                 ),
                                 onPressed: () => _confirmAndDelete(record),
                               ),
@@ -269,10 +269,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     },
                   ),
             sortedCaps.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
                       '记录带重量的有效组后，动作能力会自动更新。',
-                      style: TextStyle(color: AppColors.muted),
+                      style: TextStyle(color: context.colors.muted),
                     ),
                   )
                 : ListView.separated(
@@ -305,17 +305,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 children: [
                                   Text(
                                     exerciseNameForSlug(cap.exerciseSlug),
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontWeight: FontWeight.w800,
                                       fontSize: 15,
-                                      color: AppColors.text,
+                                      color: context.colors.text,
                                     ),
                                   ),
                                   const SizedBox(height: 3),
                                   Text(
                                     '$loadLabel kg × ${cap.lastReps} 次$effortLabel · ${date.month}/${date.day}',
-                                    style: const TextStyle(
-                                      color: AppColors.muted,
+                                    style: TextStyle(
+                                      color: context.colors.muted,
                                       fontSize: 12,
                                       fontFeatures: AppTextStyles.tabular,
                                     ),
@@ -329,13 +329,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 vertical: 4,
                               ),
                               decoration: BoxDecoration(
-                                color: AppColors.accentSoft,
+                                color: context.colors.accentSoft,
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: Text(
                                 muscleForExercise(cap.exerciseSlug),
-                                style: const TextStyle(
-                                  color: AppColors.accent,
+                                style: TextStyle(
+                                  color: context.colors.accent,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
                                 ),

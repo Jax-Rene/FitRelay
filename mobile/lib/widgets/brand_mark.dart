@@ -12,9 +12,13 @@ class BrandMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final mark = CustomPaint(
       size: Size.square(showTile ? size * 0.72 : size),
-      painter: const _TwinSlashPainter(),
+      painter: _TwinSlashPainter(
+        primaryColor: c.text,
+        accentColor: c.accent,
+      ),
     );
     if (!showTile) return mark;
     return Container(
@@ -22,10 +26,10 @@ class BrandMark extends StatelessWidget {
       height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: c.panel,
         borderRadius: BorderRadius.circular(size * 0.24),
-        border: Border.all(color: const Color(0xFFECEEF2)),
-        boxShadow: AppShadows.soft,
+        border: Border.all(color: c.cardBorder),
+        boxShadow: c.softShadows,
       ),
       child: mark,
     );
@@ -33,7 +37,13 @@ class BrandMark extends StatelessWidget {
 }
 
 class _TwinSlashPainter extends CustomPainter {
-  const _TwinSlashPainter();
+  const _TwinSlashPainter({
+    required this.primaryColor,
+    required this.accentColor,
+  });
+
+  final Color primaryColor;
+  final Color accentColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -57,19 +67,21 @@ class _TwinSlashPainter extends CustomPainter {
     canvas.drawPath(
       leftSlash,
       Paint()
-        ..color = AppColors.text
+        ..color = primaryColor
         ..style = PaintingStyle.fill
         ..isAntiAlias = true,
     );
     canvas.drawPath(
       rightSlash,
       Paint()
-        ..color = AppColors.accent
+        ..color = accentColor
         ..style = PaintingStyle.fill
         ..isAntiAlias = true,
     );
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _TwinSlashPainter oldDelegate) =>
+      oldDelegate.primaryColor != primaryColor ||
+      oldDelegate.accentColor != accentColor;
 }

@@ -171,7 +171,7 @@ class _AccountScreenState extends State<AccountScreen> {
     final saved = await showModalBottomSheet<UserProfile>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.panel,
+      backgroundColor: context.colors.panel,
       builder: (sheetContext) => StatefulBuilder(
         builder: (context, setSheetState) => Padding(
           padding: EdgeInsets.only(
@@ -224,9 +224,9 @@ class _AccountScreenState extends State<AccountScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  const Text(
+                  Text(
                     '训练经验',
-                    style: TextStyle(color: AppColors.muted, fontSize: 12),
+                    style: TextStyle(color: context.colors.muted, fontSize: 12),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -241,9 +241,9 @@ class _AccountScreenState extends State<AccountScreen> {
                     }).toList(),
                   ),
                   const SizedBox(height: 12),
-                  const Text(
+                  Text(
                     '训练环境',
-                    style: TextStyle(color: AppColors.muted, fontSize: 12),
+                    style: TextStyle(color: context.colors.muted, fontSize: 12),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -258,9 +258,9 @@ class _AccountScreenState extends State<AccountScreen> {
                     }).toList(),
                   ),
                   const SizedBox(height: 12),
-                  const Text(
+                  Text(
                     '需要避开的部位',
-                    style: TextStyle(color: AppColors.muted, fontSize: 12),
+                    style: TextStyle(color: context.colors.muted, fontSize: 12),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -450,9 +450,9 @@ class _AccountScreenState extends State<AccountScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text(
+            child: Text(
               '确认清空',
-              style: TextStyle(color: AppColors.danger),
+              style: TextStyle(color: context.colors.danger),
             ),
           ),
         ],
@@ -510,12 +510,12 @@ class _AccountScreenState extends State<AccountScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           '我的训练档案',
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
-                            color: AppColors.text,
+                            color: context.colors.text,
                           ),
                         ),
                         const SizedBox(height: 3),
@@ -523,8 +523,8 @@ class _AccountScreenState extends State<AccountScreen> {
                           profile == null
                               ? '完善身高体重与训练偏好，推荐更贴合你'
                               : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
-                          style: const TextStyle(
-                            color: AppColors.muted,
+                          style: TextStyle(
+                            color: context.colors.muted,
                             fontSize: 12,
                             fontFeatures: AppTextStyles.tabular,
                           ),
@@ -554,13 +554,13 @@ class _AccountScreenState extends State<AccountScreen> {
                         width: 40,
                         height: 40,
                         decoration: BoxDecoration(
-                          color: AppColors.indigoSoft,
+                          color: context.colors.indigoSoft,
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.favorite_rounded,
                           size: 20,
-                          color: AppColors.indigo,
+                          color: context.colors.indigo,
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -568,19 +568,19 @@ class _AccountScreenState extends State<AccountScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
+                            Text(
                               'Android Health Connect',
                               style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w800,
-                                color: AppColors.text,
+                                color: context.colors.text,
                               ),
                             ),
                             const SizedBox(height: 2),
                             Text(
                               _healthSubtitle(),
-                              style: const TextStyle(
-                                color: AppColors.muted,
+                              style: TextStyle(
+                                color: context.colors.muted,
                                 fontSize: 12,
                                 height: 1.4,
                               ),
@@ -598,7 +598,8 @@ class _AccountScreenState extends State<AccountScreen> {
                           child: FilledButton(
                             onPressed: _syncingHealth ? null : _syncHealthNow,
                             style: FilledButton.styleFrom(
-                              backgroundColor: AppColors.indigo,
+                              backgroundColor: context.colors.indigo,
+                        foregroundColor: Colors.white,
                               minimumSize: const Size.fromHeight(44),
                             ),
                             child: Text(_syncingHealth ? '同步中…' : '立即同步'),
@@ -609,7 +610,8 @@ class _AccountScreenState extends State<AccountScreen> {
                           child: FilledButton(
                             onPressed: _authorizeHealth,
                             style: FilledButton.styleFrom(
-                              backgroundColor: AppColors.indigo,
+                              backgroundColor: context.colors.indigo,
+                        foregroundColor: Colors.white,
                               minimumSize: const Size.fromHeight(44),
                             ),
                             child: const Text('授权读取健康数据'),
@@ -646,12 +648,12 @@ class _AccountScreenState extends State<AccountScreen> {
             SoftCard(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: _memories.isEmpty
-                  ? const Padding(
+                  ? Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
                       child: Text(
                         '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
                         style: TextStyle(
-                          color: AppColors.muted,
+                          color: context.colors.muted,
                           fontSize: 13,
                           height: 1.5,
                         ),
@@ -661,7 +663,7 @@ class _AccountScreenState extends State<AccountScreen> {
                       children: [
                         for (var i = 0; i < _memories.length; i++) ...[
                           if (i > 0)
-                            const Divider(height: 1, color: AppColors.line),
+                            Divider(height: 1, color: context.colors.line),
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             child: Row(
@@ -672,13 +674,13 @@ class _AccountScreenState extends State<AccountScreen> {
                                     vertical: 3,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: AppColors.accentSoft,
+                                    color: context.colors.accentSoft,
                                     borderRadius: BorderRadius.circular(8),
                                   ),
                                   child: Text(
                                     _memories[i].type.label,
-                                    style: const TextStyle(
-                                      color: AppColors.accent,
+                                    style: TextStyle(
+                                      color: context.colors.accent,
                                       fontSize: 11,
                                       fontWeight: FontWeight.w700,
                                     ),
@@ -688,28 +690,28 @@ class _AccountScreenState extends State<AccountScreen> {
                                 Expanded(
                                   child: Text(
                                     _memories[i].content,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 13,
-                                      color: AppColors.text,
+                                      color: context.colors.text,
                                     ),
                                   ),
                                 ),
                                 IconButton(
                                   tooltip: '编辑记忆',
-                                  icon: const Icon(
+                                  icon: Icon(
                                     Icons.edit_outlined,
                                     size: 17,
-                                    color: AppColors.muted,
+                                    color: context.colors.muted,
                                   ),
                                   onPressed: () =>
                                       _addOrEditMemory(_memories[i]),
                                 ),
                                 IconButton(
                                   tooltip: '删除记忆',
-                                  icon: const Icon(
+                                  icon: Icon(
                                     Icons.delete_outline_rounded,
                                     size: 17,
-                                    color: AppColors.danger,
+                                    color: context.colors.danger,
                                   ),
                                   onPressed: () async {
                                     await _store.deleteMemory(_memories[i].id);
@@ -724,22 +726,100 @@ class _AccountScreenState extends State<AccountScreen> {
                     ),
             ),
             const SizedBox(height: 22),
-            const EditorialSectionHeader(title: '连接与版本'),
+            const EditorialSectionHeader(title: '外观与连接'),
             const SizedBox(height: 10),
             SoftCard(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12, bottom: 10),
+                    child: Text(
+                      '外观模式',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.text,
+                      ),
+                    ),
+                  ),
+                  ValueListenableBuilder<ThemeMode>(
+                    valueListenable: AppThemeController.mode,
+                    builder: (context, currentMode, _) => Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: context.colors.panelSoft,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          children: [
+                            for (final option in const [
+                              (mode: ThemeMode.system, label: '跟随系统'),
+                              (mode: ThemeMode.light, label: '浅色'),
+                              (mode: ThemeMode.dark, label: '深色'),
+                            ])
+                              Expanded(
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  decoration: BoxDecoration(
+                                    color: currentMode == option.mode
+                                        ? context.colors.panel
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(11),
+                                    boxShadow: currentMode == option.mode
+                                        ? context.colors.softShadows
+                                        : null,
+                                  ),
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    borderRadius: BorderRadius.circular(11),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(11),
+                                      onTap: () => AppThemeController.setMode(
+                                        option.mode,
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 9,
+                                        ),
+                                        child: Text(
+                                          option.label,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight:
+                                                currentMode == option.mode
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: currentMode == option.mode
+                                                ? context.colors.text
+                                                : context.colors.muted,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Divider(height: 1, color: context.colors.line),
                   _SettingsRow(
                     title: '当前 API Key',
                     value: _maskedApiKey,
                   ),
-                  const Divider(height: 1, color: AppColors.line),
+                  Divider(height: 1, color: context.colors.line),
                   const _SettingsRow(
                     title: '服务端地址',
                     subtitle: ApiClient.productionBaseUrl,
                   ),
-                  const Divider(height: 1, color: AppColors.line),
+                  Divider(height: 1, color: context.colors.line),
                   _SettingsRow(
                     title: '检查更新',
                     subtitle: _versionLabel,
@@ -748,9 +828,9 @@ class _AccountScreenState extends State<AccountScreen> {
                             dimension: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(
+                        : Icon(
                             Icons.chevron_right_rounded,
-                            color: AppColors.muted,
+                            color: context.colors.muted,
                           ),
                     onTap: _checkingUpdate ? null : _checkForUpdate,
                   ),
@@ -767,24 +847,24 @@ class _AccountScreenState extends State<AccountScreen> {
                   _SettingsRow(
                     title: '导出训练数据',
                     subtitle: '包含资料、记忆、训练记录和动作能力',
-                    trailing: const Icon(
+                    trailing: Icon(
                       Icons.chevron_right_rounded,
-                      color: AppColors.muted,
+                      color: context.colors.muted,
                     ),
                     onTap: _exportJson,
                   ),
-                  const Divider(height: 1, color: AppColors.line),
+                  Divider(height: 1, color: context.colors.line),
                   _SettingsRow(
                     title: '清空全部训练数据',
-                    titleColor: AppColors.danger,
+                    titleColor: context.colors.danger,
                     subtitle: '重置历史、记忆与恢复进度',
-                    trailing: const Icon(
+                    trailing: Icon(
                       Icons.chevron_right_rounded,
-                      color: AppColors.danger,
+                      color: context.colors.danger,
                     ),
                     onTap: _clearData,
                   ),
-                  const Divider(height: 1, color: AppColors.line),
+                  Divider(height: 1, color: context.colors.line),
                   const _SettingsRow(
                     title: '隐私说明',
                     subtitle: '位置仅用于获取本地天气；健康数据仅只读用于调整建议；语音仅用于即时转写，不保存录音',
@@ -814,7 +894,7 @@ class _SettingsRow extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.value,
-    this.titleColor = AppColors.text,
+    this.titleColor,
     this.trailing,
     this.onTap,
   });
@@ -822,7 +902,7 @@ class _SettingsRow extends StatelessWidget {
   final String title;
   final String? subtitle;
   final String? value;
-  final Color titleColor;
+  final Color? titleColor;
   final Widget? trailing;
   final VoidCallback? onTap;
 
@@ -841,15 +921,15 @@ class _SettingsRow extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
-                    color: titleColor,
+                    color: titleColor ?? context.colors.text,
                   ),
                 ),
                 if (subtitle != null) ...[
                   const SizedBox(height: 3),
                   Text(
                     subtitle!,
-                    style: const TextStyle(
-                      color: AppColors.muted,
+                    style: TextStyle(
+                      color: context.colors.muted,
                       fontSize: 12,
                       height: 1.4,
                       fontFeatures: AppTextStyles.tabular,
@@ -862,8 +942,8 @@ class _SettingsRow extends StatelessWidget {
           if (value != null)
             Text(
               value!,
-              style: const TextStyle(
-                color: AppColors.muted,
+              style: TextStyle(
+                color: context.colors.muted,
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
                 fontFeatures: AppTextStyles.tabular,

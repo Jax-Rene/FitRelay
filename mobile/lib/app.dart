@@ -29,7 +29,11 @@ class _SuilianAppState extends State<SuilianApp> {
   }
 
   Future<void> _restore() async {
-    final preferences = await SharedPreferences.getInstance();
+    final results = await Future.wait([
+      SharedPreferences.getInstance(),
+      AppThemeController.load(),
+    ]);
+    final preferences = results[0] as SharedPreferences;
     if (!mounted) return;
     setState(() {
       _loggedIn = preferences.getBool('local_session_active') ?? false;
@@ -64,20 +68,25 @@ class _SuilianAppState extends State<SuilianApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: '随练',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.light,
-      home: !_ready
-          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-          : !_loggedIn
-          ? LoginScreen(onLogin: _loginWithKey)
-          : _onboardingCompleted
-          ? HomeScreen(onLogout: _logout, apiClient: _apiClient)
-          : OnboardingScreen(
-              onCompleted: _completeOnboarding,
-              apiClient: _apiClient,
-            ),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: AppThemeController.mode,
+      builder: (context, themeMode, _) => MaterialApp(
+        title: '随练',
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.light,
+        darkTheme: AppTheme.dark,
+        themeMode: themeMode,
+        home: !_ready
+            ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+            : !_loggedIn
+            ? LoginScreen(onLogin: _loginWithKey)
+            : _onboardingCompleted
+            ? HomeScreen(onLogout: _logout, apiClient: _apiClient)
+            : OnboardingScreen(
+                onCompleted: _completeOnboarding,
+                apiClient: _apiClient,
+              ),
+      ),
     );
   }
 }
