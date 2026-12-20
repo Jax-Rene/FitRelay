@@ -23,8 +23,9 @@ import (
 )
 
 type server struct {
-	db *sql.DB
-	ai aiClient
+	db          *sql.DB
+	ai          aiClient
+	transcriber audioTranscriber
 }
 
 type planRequest struct {
@@ -115,11 +116,16 @@ func main() {
 		log.Fatal(err)
 	}
 
-	s := &server{db: db, ai: newAIClientFromEnv()}
+	s := &server{db: db, ai: newAIClientFromEnv(), transcriber: newGeminiTranscriberFromEnv()}
 	if s.ai != nil {
 		log.Printf("suilian api ai provider=%s model=%s", s.ai.providerName(), s.ai.modelName())
 	} else {
 		log.Printf("suilian api ai provider=rules (deterministic fallback only)")
+	}
+	if s.transcriber != nil {
+		log.Printf("suilian api voice provider=%s model=%s", s.transcriber.providerName(), s.transcriber.modelName())
+	} else {
+		log.Printf("suilian api voice disabled (GEMINI_API_KEY not configured)")
 	}
 	httpServer := &http.Server{Addr: env("HTTP_ADDR", ":8080"), Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -144,6 +150,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/coach/plans", s.withAuth(s.plan))
 	mux.HandleFunc("POST /v1/coach/adjustments", s.withAuth(s.adjust))
 	mux.HandleFunc("POST /v1/coach/summaries", s.withAuth(s.summary))
+	mux.HandleFunc("POST /v1/coach/transcribe", s.withAuth(s.transcribe))
 	return cors(mux)
 }
 
@@ -154,13 +161,17 @@ func (s *server) health(w http.ResponseWriter, _ *http.Request) {
 func (s *server) demoStatus(w http.ResponseWriter, _ *http.Request) {
 	var installations int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM installations`).Scan(&installations)
-	aiStatus := "deterministic rules"
+	aiStatus := "确定性规则"
 	if s.ai != nil {
 		aiStatus = fmt.Sprintf("%s / %s", s.ai.providerName(), s.ai.modelName())
 	}
+	voiceStatus := "未配置 GEMINI_API_KEY"
+	if s.transcriber != nil {
+		voiceStatus = fmt.Sprintf("%s / %s", s.transcriber.providerName(), s.transcriber.modelName())
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>随练 AI API 状态</title><style>
-	:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0f1115;color:#f3f5f0;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.wrap{max-width:920px;margin:0 auto;padding:64px 28px}.brand{display:flex;align-items:center;gap:14px;font-weight:800;font-size:20px}.logo{display:grid;width:46px;height:46px;place-items:center;border-radius:14px;background:#d8ff3e;color:#11130d;font-size:22px}.ok{margin:70px 0 34px;color:#d8ff3e;font-size:13px;font-weight:800;letter-spacing:.12em}.hero{font-size:54px;line-height:1.05;letter-spacing:-.04em;max-width:700px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:42px}.card{padding:22px;border:1px solid #2d3239;border-radius:18px;background:#181b20}.card b{display:block;font-size:28px;color:#d8ff3e}.card span{color:#929aa4;font-size:12px}.routes{margin-top:28px;padding:24px;border-radius:18px;background:#171b12;border:1px solid #3f4925}.routes h2{margin-top:0}.route{display:flex;justify-content:space-between;padding:12px 0;border-top:1px solid #303724;color:#cdd4bd}.route code{color:#d8ff3e}.footer{margin-top:28px;color:#6f7781;font-size:12px}@media(max-width:650px){.hero{font-size:38px}.grid{grid-template-columns:1fr}.wrap{padding-top:36px}}</style></head><body><main class="wrap"><div class="brand"><span class="logo">随</span>随练 AI · API</div><div class="ok">● SERVICE HEALTHY</div><h1 class="hero">客户端与服务端，<br>已经真正连起来。</h1><section class="grid"><div class="card"><b>OK</b><span>健康检查</span></div><div class="card"><b>%d</b><span>测试安装记录</span></div><div class="card"><b>SQLite</b><span>元数据持久化</span></div></section><section class="routes"><h2>已验证接口</h2><div class="route"><code>POST /v1/installations</code><span>安装鉴权</span></div><div class="route"><code>POST /v1/coach/plans</code><span>生成计划</span></div><div class="route"><code>POST /v1/coach/adjustments</code><span>调整计划</span></div><div class="route"><code>POST /v1/coach/summaries</code><span>事实总结</span></div></section><p class="footer">当前 AI 编排引擎：%s。无大模型密钥时自动使用确定性规则。</p></main></body></html>`, installations, aiStatus)
+	fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>随练 API 状态</title><style>
+	:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f6f6f3;color:#141413;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.wrap{max-width:860px;margin:0 auto;padding:56px 24px}.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:18px;letter-spacing:-.02em}.logo{display:grid;width:36px;height:36px;place-items:center;border-radius:10px;background:#141413;color:#fff;font-size:16px;font-weight:700}.ok{margin:56px 0 20px;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:#e9f5ef;color:#2a7b57;font-size:12px;font-weight:600;letter-spacing:.04em}.hero{font-size:44px;line-height:1.12;letter-spacing:-.035em;margin:0;max-width:640px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:36px}.card{padding:20px;border:1px solid #e5e5df;border-radius:14px;background:#fff}.card b{display:block;font-size:24px;color:#141413;font-variant-numeric:tabular-nums}.card span{display:block;margin-top:6px;color:#6e6e68;font-size:12px}.routes{margin-top:20px;padding:24px;border-radius:14px;background:#fff;border:1px solid #e5e5df}.routes h2{margin:0 0 12px;font-size:14px;color:#6e6e68;font-weight:600}.route{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid #efefea;color:#141413}.route code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#d94f2a}.route span{color:#6e6e68;font-size:13px}.footer{margin-top:20px;color:#6e6e68;font-size:12px;line-height:1.6}@media(max-width:650px){.hero{font-size:32px}.grid{grid-template-columns:1fr}.wrap{padding-top:32px}}</style></head><body><main class="wrap"><div class="brand"><span class="logo">随</span>随练 · API</div><div class="ok">● SERVICE HEALTHY</div><h1 class="hero">服务运行正常，<br>已准备好连接客户端。</h1><section class="grid"><div class="card"><b>OK</b><span>健康检查</span></div><div class="card"><b>%d</b><span>安装记录</span></div><div class="card"><b>SQLite</b><span>元数据存储</span></div></section><section class="routes"><h2>可用接口</h2><div class="route"><code>POST /v1/installations</code><span>API Key 验证</span></div><div class="route"><code>POST /v1/coach/plans</code><span>生成计划</span></div><div class="route"><code>POST /v1/coach/adjustments</code><span>调整计划</span></div><div class="route"><code>POST /v1/coach/summaries</code><span>事实总结</span></div><div class="route"><code>POST /v1/coach/transcribe</code><span>语音转写</span></div></section><p class="footer">计划引擎：%s<br>语音转写：%s</p></main></body></html>`, installations, aiStatus, voiceStatus)
 }
 
 func (s *server) install(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +185,7 @@ func (s *server) install(w http.ResponseWriter, r *http.Request) {
 	}
 	inviteCode := strings.TrimSpace(request.InviteCode)
 	if inviteCode == "" || strings.TrimSpace(request.AppVersion) == "" {
-		writeError(w, http.StatusBadRequest, "invalid_installation", "邀请码或版本信息无效。", "", false)
+		writeError(w, http.StatusBadRequest, "invalid_installation", "API Key 无效或格式不正确。", "", false)
 		return
 	}
 	now := time.Now().UnixMilli()
@@ -193,11 +204,11 @@ func (s *server) install(w http.ResponseWriter, r *http.Request) {
 		tokenHash(inviteCode),
 	).Scan(&inviteID, &maxActivations, &activationCount, &expiresAt, &revokedAt)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_installation", "邀请码或版本信息无效。", "", false)
+		writeError(w, http.StatusBadRequest, "invalid_installation", "API Key 无效或格式不正确。", "", false)
 		return
 	}
 	if revokedAt.Valid || (expiresAt.Valid && expiresAt.Int64 <= now) || activationCount >= maxActivations {
-		writeError(w, http.StatusBadRequest, "invalid_installation", "邀请码已失效或达到使用上限。", "", false)
+		writeError(w, http.StatusBadRequest, "invalid_installation", "API Key 已失效或达到使用上限。", "", false)
 		return
 	}
 	if _, err := tx.Exec(`UPDATE invite_codes SET activation_count=activation_count+1, updated_at_ms=? WHERE id=?`, now, inviteID); err != nil {
@@ -583,25 +594,83 @@ func envInt(key string, fallback int) int {
 
 type installationIDKey struct{}
 
-func (s *server) recordAIRun(r *http.Request, requestID, endpoint, status string, latency time.Duration) {
+func (s *server) recordAIRunWithProvider(r *http.Request, requestID, endpoint, provider, model, status string, latency time.Duration) {
 	installationID, _ := r.Context().Value(installationIDKey{}).(string)
 	now := time.Now().UnixMilli()
 	validationStatus := "passed"
 	errorCode := ""
-	if status == "fallback" {
+	if status == "fallback" || status == "failed" {
 		validationStatus = "failed"
 		errorCode = "provider_or_validation_failure"
 	}
+	_, _ = s.db.Exec(`INSERT INTO ai_runs(id, installation_id, request_id, endpoint, provider, model, prompt_version, status, validation_status, latency_ms, error_code, created_at_ms, completed_at_ms)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(request_id) DO UPDATE SET status=excluded.status, validation_status=excluded.validation_status, latency_ms=excluded.latency_ms, error_code=excluded.error_code, completed_at_ms=excluded.completed_at_ms`,
+		"air_"+randomToken(12), installationID, requestID, endpoint, provider, model, "v1", status, validationStatus, latency.Milliseconds(), errorCode, now, now)
+}
+
+func (s *server) recordAIRun(r *http.Request, requestID, endpoint, status string, latency time.Duration) {
 	provider := ""
 	model := ""
 	if s.ai != nil {
 		provider = s.ai.providerName()
 		model = s.ai.modelName()
 	}
-	_, _ = s.db.Exec(`INSERT INTO ai_runs(id, installation_id, request_id, endpoint, provider, model, prompt_version, status, validation_status, latency_ms, error_code, created_at_ms, completed_at_ms)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(request_id) DO UPDATE SET status=excluded.status, validation_status=excluded.validation_status, latency_ms=excluded.latency_ms, error_code=excluded.error_code, completed_at_ms=excluded.completed_at_ms`,
-		"air_"+randomToken(12), installationID, requestID, endpoint, provider, model, "v1", status, validationStatus, latency.Milliseconds(), errorCode, now, now)
+	s.recordAIRunWithProvider(r, requestID, endpoint, provider, model, status, latency)
+}
+
+func (s *server) transcribe(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+	var request struct {
+		RequestID   string `json:"request_id"`
+		AudioBase64 string `json:"audio_base64"`
+		MimeType    string `json:"mime_type"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6<<20))
+	if err := decoder.Decode(&request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "音频请求格式无效。", "", false)
+		return
+	}
+	audioB64 := strings.TrimSpace(request.AudioBase64)
+	if audioB64 == "" {
+		writeError(w, http.StatusUnprocessableEntity, "invalid_audio", "音频内容为空，请重新录制。", request.RequestID, false)
+		return
+	}
+	if _, err := base64.StdEncoding.DecodeString(audioB64); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "invalid_audio", "音频编码格式无效。", request.RequestID, false)
+		return
+	}
+	mimeType := normalizeAudioMimeType(request.MimeType)
+	if s.transcriber == nil {
+		writeError(w, http.StatusServiceUnavailable, "voice_not_configured", "服务端尚未配置 Gemini 语音密钥（GEMINI_API_KEY），请先使用文字输入。", request.RequestID, false)
+		return
+	}
+	started := time.Now()
+	transcript, err := s.transcriber.transcribeAudio(r.Context(), audioB64, mimeType)
+	if err != nil {
+		log.Printf("voice transcribe failed request_id=%s reason=%v", request.RequestID, err)
+		s.recordAIRunWithProvider(r, request.RequestID, "transcribe", s.transcriber.providerName(), s.transcriber.modelName(), "failed", time.Since(started))
+		writeError(w, http.StatusBadGateway, "transcribe_failed", "语音识别暂时失败，请重试或改用文字输入。", request.RequestID, true)
+		return
+	}
+	if request.RequestID != "" {
+		s.recordAIRunWithProvider(r, request.RequestID, "transcribe", s.transcriber.providerName(), s.transcriber.modelName(), "succeeded", time.Since(started))
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"request_id": request.RequestID,
+		"transcript": transcript,
+		"provider":   s.transcriber.providerName(),
+		"model":      s.transcriber.modelName(),
+	})
+}
+
+func normalizeAudioMimeType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "audio/mp4", "audio/m4a", "audio/aac", "audio/mpeg", "audio/mp3", "audio/wav", "audio/ogg", "audio/webm":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "audio/mp4"
+	}
 }
 
 func migrate(db *sql.DB) error {
@@ -654,6 +723,28 @@ func seedInviteCodes(db *sql.DB) error {
 		)
 		if err != nil {
 			return fmt.Errorf("seed invite code: %w", err)
+		}
+	}
+	// Precomputed SHA-256 hashes of personal access keys (never store plaintext keys in git).
+	hashes := []string{
+		"535fbbe70562ece8938093a0a498d45ca865f94255a35b1b77581f11742908f7",
+	}
+	if extraHashes := strings.TrimSpace(os.Getenv("INVITE_CODE_HASHES")); extraHashes != "" {
+		for _, part := range strings.Split(extraHashes, ",") {
+			h := strings.ToLower(strings.TrimSpace(part))
+			if len(h) == 64 {
+				hashes = append(hashes, h)
+			}
+		}
+	}
+	for _, h := range hashes {
+		_, err := db.Exec(
+			`INSERT OR IGNORE INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms)
+			 VALUES(?,?,?,10000,0,?,?)`,
+			"inv_h_"+h[:12], h, "key", now, now,
+		)
+		if err != nil {
+			return fmt.Errorf("seed invite code hash: %w", err)
 		}
 	}
 	return nil

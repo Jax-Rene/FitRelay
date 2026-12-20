@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/app.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
@@ -13,18 +15,55 @@ import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
 void main() {
-  testWidgets('new users sign in with one tap before profile setup', (
+  testWidgets('new users authenticate with API key before profile setup', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const SuilianApp());
-    await tester.pumpAndSettle();
-    expect(find.text('本机一键登录'), findsOneWidget);
-    expect(find.text('无需手机号 · 无需验证码'), findsOneWidget);
+    final mockHttp = MockClient((request) async {
+      if (request.url.path == '/v1/installations') {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        if (body['invite_code'] == 'TEST-VALID-KEY') {
+          return http.Response(
+            jsonEncode({
+              'installation_id': 'ins_widget',
+              'access_token': 'widget-test-token-12345678901234567890',
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'error': {'code': 'invalid_installation', 'message': 'API Key 无效'},
+          }),
+          400,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final apiClient = ApiClient(client: mockHttp, baseUrl: 'http://api.test');
 
-    await tester.tap(find.text('本机一键登录'));
+    await tester.pumpWidget(SuilianApp(apiClient: apiClient));
     await tester.pumpAndSettle();
-    expect(find.text('欢迎来到随练 AI'), findsOneWidget);
+    expect(find.byKey(const Key('api_key_input')), findsOneWidget);
+    expect(find.text('进入'), findsOneWidget);
+
+    // Invalid key shows inline error and stays on login.
+    await tester.enterText(find.byKey(const Key('api_key_input')), 'BAD-KEY');
+    await tester.tap(find.byKey(const Key('login_submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('API Key 无效'), findsOneWidget);
+    expect(find.text('欢迎来到随练'), findsNothing);
+
+    // Valid key proceeds to onboarding.
+    await tester.enterText(
+      find.byKey(const Key('api_key_input')),
+      'TEST-VALID-KEY',
+    );
+    await tester.tap(find.byKey(const Key('login_submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('欢迎来到随练'), findsOneWidget);
     expect(find.text('不用坚持打卡，\n每次来都能练。'), findsOneWidget);
 
     await tester.tap(find.text('开始设置  →'));
@@ -54,7 +93,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: HomeScreen(
           date: now,
           environmentService: _FakeEnvironmentService(),
@@ -93,7 +132,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: HomeScreen(
           date: today,
           environmentService: _FakeEnvironmentService(),
@@ -171,7 +210,7 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: MediaQuery(
           data: media,
           child: HomeScreen(
@@ -186,7 +225,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: MediaQuery(
           data: media,
           child: WorkoutScreen(plan: fallbackPlan(60)),

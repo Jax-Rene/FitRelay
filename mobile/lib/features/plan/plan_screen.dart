@@ -177,8 +177,8 @@ class _PlanScreenState extends State<PlanScreen> {
                 const SizedBox(height: 14),
                 ListTile(
                   leading: const Icon(
-                    Icons.auto_awesome_rounded,
-                    color: AppColors.lime,
+                    Icons.edit_note_rounded,
+                    color: AppColors.text,
                   ),
                   title: const Text('一句话调整'),
                   subtitle: const Text('例如：今天累了、换掉某动作或缩短时间'),
@@ -191,7 +191,7 @@ class _PlanScreenState extends State<PlanScreen> {
                 ListTile(
                   leading: const Icon(
                     Icons.spa_outlined,
-                    color: AppColors.sky,
+                    color: AppColors.sage,
                   ),
                   title: const Text('轻松一点'),
                   subtitle: const Text('减少组数并小幅下调参考重量'),
@@ -204,7 +204,7 @@ class _PlanScreenState extends State<PlanScreen> {
                 ListTile(
                   leading: const Icon(
                     Icons.directions_run_rounded,
-                    color: AppColors.orange,
+                    color: AppColors.accent,
                   ),
                   title: Text(hasCardio ? '取消有氧部分' : '添加 15 分钟有氧'),
                   trailing: const Icon(Icons.chevron_right),
@@ -269,11 +269,13 @@ class _PlanScreenState extends State<PlanScreen> {
                     _adjusting
                         ? '正在重新编排'
                         : _plan.source == 'local_fallback'
-                        ? '本机计划'
-                        : 'AI 教练计划',
+                        ? '本机安排'
+                        : '今日推荐',
                     style: const TextStyle(
-                      color: AppColors.lime,
-                      fontWeight: FontWeight.w800,
+                      color: AppColors.accent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.4,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -300,17 +302,17 @@ class _PlanScreenState extends State<PlanScreen> {
                         vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF232119),
+                        color: AppColors.amberSoft,
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: AppColors.orange.withValues(alpha: .4),
+                          color: AppColors.amber.withValues(alpha: .35),
                         ),
                       ),
                       child: Row(
                         children: [
                           const Icon(
                             Icons.offline_bolt_outlined,
-                            color: AppColors.orange,
+                            color: AppColors.amber,
                             size: 16,
                           ),
                           const SizedBox(width: 8),
@@ -318,8 +320,8 @@ class _PlanScreenState extends State<PlanScreen> {
                             child: Text(
                               _plan.fallbackNotice!,
                               style: const TextStyle(
-                                color: AppColors.orange,
-                                fontSize: 11,
+                                color: AppColors.amber,
+                                fontSize: 12,
                               ),
                             ),
                           ),
@@ -362,18 +364,22 @@ class _PlanScreenState extends State<PlanScreen> {
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 10, 22, 18),
+            Container(
+              padding: const EdgeInsets.fromLTRB(22, 12, 22, 18),
+              decoration: const BoxDecoration(
+                color: AppColors.panel,
+                border: Border(top: BorderSide(color: AppColors.line)),
+              ),
               child: Row(
                 children: [
                   Expanded(
                     child: OutlinedButton(
                       onPressed: _adjusting ? null : _showAdjustments,
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(56),
-                        side: const BorderSide(color: AppColors.line),
+                        minimumSize: const Size.fromHeight(54),
+                        side: const BorderSide(color: AppColors.lineStrong),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: BorderRadius.circular(14),
                         ),
                       ),
                       child: Text(_adjusting ? '调整中…' : '调整计划'),
@@ -456,9 +462,14 @@ class _Metric extends StatelessWidget {
     children: [
       Text(
         value,
-        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+        style: const TextStyle(
+          fontSize: 24,
+          fontWeight: FontWeight.w800,
+          color: AppColors.text,
+          fontFeatures: AppTextStyles.tabular,
+        ),
       ),
-      Text(label, style: const TextStyle(color: AppColors.muted, fontSize: 10)),
+      Text(label, style: const TextStyle(color: AppColors.muted, fontSize: 11)),
     ],
   );
 }
@@ -478,22 +489,29 @@ class _ExerciseRow extends StatelessWidget {
   final VoidCallback onRemove;
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 12),
-    decoration: const BoxDecoration(
-      border: Border(top: BorderSide(color: Color(0xFF23262D))),
+    margin: const EdgeInsets.only(bottom: 10),
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: AppColors.panel,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: AppColors.line),
     ),
     child: Row(
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(13),
-          child: ColoredBox(
-            color: const Color(0xFFE6E8E2),
-            child: Image.asset(
-              exerciseImageAsset(exercise.slug),
-              width: 66,
-              height: 66,
-              fit: BoxFit.cover,
-            ),
+        Container(
+          width: 66,
+          height: 66,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppColors.line),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Image.asset(
+            exerciseImageAsset(exercise.slug),
+            width: 66,
+            height: 66,
+            fit: BoxFit.cover,
           ),
         ),
         const SizedBox(width: 12),
@@ -504,47 +522,62 @@ class _ExerciseRow extends StatelessWidget {
               Row(
                 children: [
                   Container(
-                    width: 21,
-                    height: 21,
+                    width: 20,
+                    height: 20,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF252C1D),
-                      borderRadius: BorderRadius.circular(7),
+                      color: AppColors.panelSoft,
+                      borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
                       '${index + 1}',
                       style: const TextStyle(
-                        color: AppColors.lime,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
+                        color: AppColors.text,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 7),
-                  Text(
-                    exercise.name,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 15,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      exercise.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                        color: AppColors.text,
+                      ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 4),
               Text(
                 exercise.isCardio
                     ? '${exercise.cardioMinutes} 分钟 · 可以说完整句子的强度'
                     : '${exercise.sets} 组 × ${exercise.repsMin}–${exercise.repsMax} 次 · 休息 ${exercise.restSeconds} 秒',
-                style: const TextStyle(color: AppColors.muted, fontSize: 11),
+                style: const TextStyle(
+                  color: AppColors.muted,
+                  fontSize: 12,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 3),
               Text(
                 exercise.isCardio
                     ? '有氧阶段 · 保持稳定呼吸'
                     : exercise.loadKg > 0
                     ? '${_loadPrefix(exercise.loadBasis)} ${_formatWeight(exercise.loadKg)} kg'
                     : '从轻重量开始探索',
-                style: const TextStyle(color: AppColors.lime, fontSize: 11),
+                style: const TextStyle(
+                  color: AppColors.accent,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
               ),
             ],
           ),
@@ -588,8 +621,9 @@ class _ExerciseRow extends StatelessWidget {
                         Text(
                           '调整动作 ${index + 1}',
                           style: const TextStyle(
-                            color: AppColors.lime,
-                            fontSize: 11,
+                            color: AppColors.accent,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                         Text(
@@ -622,7 +656,7 @@ class _ExerciseRow extends StatelessWidget {
                   onTap: () => _openAdjustment(context, sheetContext),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.close, color: Color(0xFFFF928C)),
+                  leading: const Icon(Icons.close, color: AppColors.danger),
                   title: const Text('从计划中移除'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _confirmRemove(context, sheetContext),

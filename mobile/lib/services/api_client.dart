@@ -43,25 +43,112 @@ class ApiClient {
     final cached = preferences.getString('access_token');
     final cachedOrigin = preferences.getString('access_token_origin');
     if (cached != null && cachedOrigin == baseUrl) return cached;
+    final apiKey = preferences.getString('saved_api_key') ?? 'EARLY-ACCESS-001';
     final response = await _client
         .post(
           Uri.parse('$baseUrl/v1/installations'),
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({
-            'invite_code': 'EARLY-ACCESS-001',
+            'invite_code': apiKey,
             'platform': 'android',
-            'app_version': '0.2.0',
+            'app_version': '0.3.0',
           }),
         )
         .timeout(const Duration(seconds: 15));
     if (response.statusCode != 201) {
-      throw ApiException('无法初始化客户端', response.statusCode);
+      throw ApiException('无法验证 API Key', response.statusCode);
     }
     final payload = jsonDecode(response.body) as Map<String, dynamic>;
     final token = payload['access_token'] as String;
     await preferences.setString('access_token', token);
     await preferences.setString('access_token_origin', baseUrl);
     return token;
+  }
+
+  Future<void> loginWithApiKey(String apiKey) async {
+    final trimmed = apiKey.trim();
+    if (trimmed.isEmpty) {
+      throw const ApiException('请输入 API Key', 400);
+    }
+    http.Response response;
+    try {
+      response = await _client
+          .post(
+            Uri.parse('$baseUrl/v1/installations'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'invite_code': trimmed,
+              'platform': 'android',
+              'app_version': '0.3.0',
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+    } catch (_) {
+      throw const ApiException('无法连接服务器，请检查网络后重试', 0);
+    }
+    if (response.statusCode != 201) {
+      String message = 'API Key 无效，请核对后重试';
+      try {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final error = decoded['error'] as Map<String, dynamic>?;
+        final serverMessage = error?['message'] as String?;
+        if (serverMessage != null && serverMessage.trim().isNotEmpty) {
+          message = serverMessage.trim();
+        }
+      } catch (_) {}
+      throw ApiException(message, response.statusCode);
+    }
+    final payload = jsonDecode(response.body) as Map<String, dynamic>;
+    final token = payload['access_token'] as String;
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString('access_token', token);
+    await preferences.setString('access_token_origin', baseUrl);
+    await preferences.setString('saved_api_key', trimmed);
+    await preferences.setBool('local_session_active', true);
+  }
+
+  Future<String> transcribeAudio(
+    String audioBase64, {
+    String mimeType = 'audio/mp4',
+  }) async {
+    final token = await _token();
+    http.Response response;
+    try {
+      response = await _client
+          .post(
+            Uri.parse('$baseUrl/v1/coach/transcribe'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'request_id': 'tr_${DateTime.now().microsecondsSinceEpoch}',
+              'audio_base64': audioBase64,
+              'mime_type': mimeType,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+    } catch (_) {
+      throw const ApiException('语音识别请求超时或网络异常，请重试或改用文字输入', 0);
+    }
+    if (response.statusCode != 200) {
+      String message = '语音识别暂时不可用，请先使用文字输入';
+      try {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final error = decoded['error'] as Map<String, dynamic>?;
+        final serverMessage = error?['message'] as String?;
+        if (serverMessage != null && serverMessage.trim().isNotEmpty) {
+          message = serverMessage.trim();
+        }
+      } catch (_) {}
+      throw ApiException(message, response.statusCode);
+    }
+    final payload = jsonDecode(response.body) as Map<String, dynamic>;
+    final transcript = (payload['transcript'] as String?)?.trim() ?? '';
+    if (transcript.isEmpty) {
+      throw const ApiException('没有听清内容，请再说一次', 422);
+    }
+    return transcript;
   }
 
   Future<PlanGenerationResult> generatePlanResult(
@@ -119,7 +206,7 @@ class ApiClient {
       memories: memories,
       capabilities: capabilities,
       muscleStates: muscleStates,
-      fallbackNotice: '离线或 AI 教练暂不可用，已使用本机规则生成今日计划。',
+      fallbackNotice: '离线或服务端暂不可用，已使用本机规则生成今日安排。',
     );
 
     try {
@@ -164,7 +251,7 @@ class ApiClient {
       final plan = WorkoutPlan.fromEnvelope(body);
       if (plan.source != 'ai' && plan.source != 'repaired_ai') {
         final fallback = await _localPlanner.generate(planningContext);
-        onFallback?.call(const ApiException('AI 生成结果未通过安全校验，已切换本机规则', 503));
+        onFallback?.call(const ApiException('生成结果未通过安全校验，已切换本机规则', 503));
         return fallback;
       }
       return WorkoutPlanResult(plan);

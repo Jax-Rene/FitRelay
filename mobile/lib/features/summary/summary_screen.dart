@@ -237,33 +237,29 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Container(
-                      width: 52,
-                      height: 52,
+                      width: 48,
+                      height: 48,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: AppColors.lime,
-                        borderRadius: BorderRadius.circular(16),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0x2ED8FF3E),
-                            blurRadius: 24,
-                            spreadRadius: 2,
-                          ),
-                        ],
+                        color: AppColors.sageSoft,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.sageBorder),
                       ),
                       child: const Icon(
                         Icons.check_rounded,
-                        color: Color(0xFF11130D),
-                        size: 30,
+                        color: AppColors.sage,
+                        size: 26,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 20),
                   Text(
                     widget.endedEarly ? '已为你保存' : '今天完成了',
                     style: const TextStyle(
-                      color: AppColors.lime,
-                      fontWeight: FontWeight.w800,
+                      color: AppColors.sage,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.3,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -271,37 +267,51 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     hasCompletedWork ? _headline : '今天先到这里，没有虚构完成数据。',
                     style: Theme.of(context).textTheme.displaySmall,
                   ),
-                  const SizedBox(height: 28),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _Stat(
-                        widget.durationSeconds < 60
-                            ? '<1'
-                            : '${widget.durationSeconds ~/ 60}',
-                        '分钟',
-                      ),
-                      _Stat('${widget.completedSets}', '有效组'),
-                      _Stat('${widget.completedSetsByExercise.length}', '动作'),
-                      _Stat('${muscleSets.length}', '肌群'),
-                    ],
+                  const SizedBox(height: 24),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 16,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.panel,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.line),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _Stat(
+                          widget.durationSeconds < 60
+                              ? '<1'
+                              : '${widget.durationSeconds ~/ 60}',
+                          '分钟',
+                        ),
+                        _Stat('${widget.completedSets}', '有效组'),
+                        _Stat('${widget.completedSetsByExercise.length}', '动作'),
+                        _Stat('${muscleSets.length}', '肌群'),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 26),
+                  const SizedBox(height: 16),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(18),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF20251A),
-                      borderRadius: BorderRadius.circular(18),
+                      color: AppColors.panelSoft,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.line),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          '一个真实记录',
+                          '本次记录',
                           style: TextStyle(
-                            color: AppColors.lime,
-                            fontWeight: FontWeight.w800,
+                            color: AppColors.muted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.5,
                           ),
                         ),
                         const SizedBox(height: 8),
@@ -309,7 +319,11 @@ class _SummaryScreenState extends State<SummaryScreen> {
                           hasCompletedWork
                               ? _factualMessage
                               : '本次没有完成有效组，因此不会写入训练记录。',
-                          style: const TextStyle(height: 1.6),
+                          style: const TextStyle(
+                            color: AppColors.text,
+                            fontSize: 15,
+                            height: 1.55,
+                          ),
                         ),
                       ],
                     ),
@@ -514,9 +528,9 @@ class _BodyCoverage extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      color: const Color(0xFF171A1F),
+      color: AppColors.panel,
       border: Border.all(color: AppColors.line),
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(16),
     ),
     child: Column(
       children: [
@@ -525,11 +539,15 @@ class _BodyCoverage extends StatelessWidget {
           children: [
             Text(
               '肌群覆盖',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: AppColors.text,
+              ),
             ),
             Text(
-              '颜色越深，本次刺激越多',
-              style: TextStyle(color: AppColors.lime, fontSize: 10),
+              '颜色越深，刺激越多',
+              style: TextStyle(color: AppColors.muted, fontSize: 11),
             ),
           ],
         ),
@@ -584,7 +602,7 @@ class _BodyFigure extends StatelessWidget {
                   ? 'assets/muscles/body_front.svg'
                   : 'assets/muscles/body_back.svg',
               colorFilter: const ColorFilter.mode(
-                Color(0xFF818892),
+                Color(0xFFC8C8C0),
                 BlendMode.srcIn,
               ),
             ),
@@ -608,7 +626,7 @@ class _BodyFigure extends StatelessWidget {
                     child: SvgPicture.asset(
                       'assets/muscles/$asset',
                       colorFilter: const ColorFilter.mode(
-                        AppColors.lime,
+                        AppColors.accent,
                         BlendMode.srcIn,
                       ),
                     ),
@@ -642,7 +660,7 @@ class _CoverageRow extends StatelessWidget {
             width: 8,
             height: 8,
             decoration: BoxDecoration(
-              color: AppColors.lime,
+              color: AppColors.accent,
               borderRadius: BorderRadius.circular(3),
             ),
           ),
@@ -671,15 +689,21 @@ class _Stat extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Text(
           value,
-          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900),
+          style: const TextStyle(
+            fontSize: 26,
+            fontWeight: FontWeight.w800,
+            color: AppColors.text,
+            fontFeatures: AppTextStyles.tabular,
+          ),
         ),
+        const SizedBox(height: 2),
         Text(
           label,
-          style: const TextStyle(color: AppColors.muted, fontSize: 11),
+          style: const TextStyle(color: AppColors.muted, fontSize: 12),
         ),
       ],
     );

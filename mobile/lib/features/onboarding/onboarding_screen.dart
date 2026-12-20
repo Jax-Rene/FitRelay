@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../../models/user_profile.dart';
+import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/voice_record_sheet.dart';
 
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({
@@ -11,12 +13,14 @@ class OnboardingScreen extends StatefulWidget {
     required this.onCompleted,
     this.referenceDate,
     this.voiceInputService,
+    this.apiClient,
     this.store,
   });
 
   final VoidCallback onCompleted;
   final DateTime? referenceDate;
   final VoiceInputService? voiceInputService;
+  final ApiClient? apiClient;
   final FitRelayStore? store;
 
   @override
@@ -29,27 +33,26 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final _noteController = TextEditingController();
   final _profile = UserProfile();
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  late final ApiClient _apiClient =
+      widget.apiClient ?? ApiClient(store: _store);
   late final VoiceInputService _voiceInputService =
       widget.voiceInputService ?? const MethodChannelVoiceInputService();
   int _page = 0;
 
   Future<void> _recordNoteByVoice() async {
-    final result = await _voiceInputService.listen(
+    final transcript = await showVoiceRecordSheet(
+      context,
+      apiClient: _apiClient,
+      voiceService: _voiceInputService,
       prompt: '说说你的训练目标、器械偏好或想避开的动作',
     );
-    if (!mounted) return;
-    if (result.hasText) {
-      setState(() {
-        final existing = _noteController.text.trim();
-        _noteController.text = existing.isEmpty
-            ? result.transcript!
-            : '$existing ${result.transcript!}';
-      });
-    } else if (result.errorMessage != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(result.errorMessage!)),
-      );
-    }
+    if (!mounted || transcript == null || transcript.trim().isEmpty) return;
+    setState(() {
+      final existing = _noteController.text.trim();
+      _noteController.text = existing.isEmpty
+          ? transcript.trim()
+          : '$existing ${transcript.trim()}';
+    });
   }
 
   void _next() {
@@ -58,7 +61,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       return;
     }
     _controller.nextPage(
-      duration: const Duration(milliseconds: 260),
+      duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
     );
   }
@@ -66,7 +69,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   void _back() {
     if (_page == 0) return;
     _controller.previousPage(
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 200),
       curve: Curves.easeOutCubic,
     );
   }
@@ -92,21 +95,21 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     return Scaffold(
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 14, 22, 18),
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 22),
           child: Column(
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(3),
+                borderRadius: BorderRadius.circular(2),
                 child: LinearProgressIndicator(
                   minHeight: 3,
                   value: (_page + 1) / _totalPages,
                   backgroundColor: AppColors.line,
-                  color: AppColors.lime,
+                  color: AppColors.text,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               SizedBox(
-                height: 42,
+                height: 40,
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -114,9 +117,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       Text(
                         '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
                         style: const TextStyle(
-                          color: AppColors.lime,
+                          color: AppColors.muted,
                           fontSize: 12,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: AppTextStyles.tabular,
                         ),
                       )
                     else
@@ -215,7 +219,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             '需要避开的部位',
                             style: TextStyle(
                               color: AppColors.muted,
-                              fontSize: 11,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                           const SizedBox(height: 10),
@@ -225,12 +230,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             onChanged: (value) =>
                                 setState(() => _profile.limitation = value),
                           ),
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 14),
                           const Text(
                             '身体不适或处于康复期时，请先咨询医生或康复师。',
                             style: TextStyle(
-                              color: Color(0xFF6F7680),
-                              fontSize: 11,
+                              color: AppColors.muted,
+                              fontSize: 12,
                               height: 1.5,
                             ),
                           ),
@@ -256,77 +261,102 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 class _WelcomePage extends StatelessWidget {
   const _WelcomePage({required this.onNext});
   final VoidCallback onNext;
+
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 42),
+    padding: const EdgeInsets.only(top: 28),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(18),
-          child: Image.asset(
-            'assets/branding/logo.webp',
-            width: 62,
-            height: 62,
-            fit: BoxFit.cover,
+        Container(
+          width: 48,
+          height: 48,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: AppColors.text,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Text(
+            '随',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              height: 1,
+            ),
           ),
         ),
         const Spacer(),
         const Text(
-          '欢迎来到随练 AI',
-          style: TextStyle(color: AppColors.lime, fontWeight: FontWeight.w800),
+          '欢迎来到随练',
+          style: TextStyle(
+            color: AppColors.accent,
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.4,
+          ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Text(
           '不用坚持打卡，\n每次来都能练。',
           style: Theme.of(context).textTheme.displaySmall,
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Text(
-          '告诉我一点基础情况。以后到了健身房，只要说时间和状态，就能直接开练。',
+          '填一点基础情况。以后到了健身房，只要说出今天的时间和状态，就能直接开练。',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
-        const SizedBox(height: 18),
-        const _WelcomeValue(value: '20 秒', label: '生成今天的训练'),
-        const SizedBox(height: 8),
-        const _WelcomeValue(value: '1 句话', label: '随时调整计划'),
-        const SizedBox(height: 8),
-        const _WelcomeValue(value: '每一组', label: '都会被记住'),
-        const SizedBox(height: 22),
+        const SizedBox(height: 24),
+        Container(
+          decoration: BoxDecoration(
+            color: AppColors.panel,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.line),
+          ),
+          child: const Column(
+            children: [
+              _WelcomeRow(value: '20 秒', label: '生成今天的训练安排'),
+              Divider(height: 1, color: AppColors.line),
+              _WelcomeRow(value: '1 句话', label: '随时调整动作与时长'),
+              Divider(height: 1, color: AppColors.line),
+              _WelcomeRow(value: '每一组', label: '完整保存在本机'),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
         FilledButton(onPressed: onNext, child: const Text('开始设置  →')),
       ],
     ),
   );
 }
 
-class _WelcomeValue extends StatelessWidget {
-  const _WelcomeValue({required this.value, required this.label});
+class _WelcomeRow extends StatelessWidget {
+  const _WelcomeRow({required this.value, required this.label});
 
   final String value;
   final String label;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    decoration: BoxDecoration(
-      color: const Color(0xFF171A1F),
-      border: Border.all(color: const Color(0xFF292D34)),
-      borderRadius: BorderRadius.circular(13),
-    ),
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
     child: Row(
       children: [
         SizedBox(
-          width: 76,
+          width: 72,
           child: Text(
             value,
             style: const TextStyle(
               color: AppColors.text,
-              fontWeight: FontWeight.w900,
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              fontFeatures: AppTextStyles.tabular,
             ),
           ),
         ),
-        Text(label, style: const TextStyle(color: AppColors.muted)),
+        Text(
+          label,
+          style: const TextStyle(color: AppColors.muted, fontSize: 14),
+        ),
       ],
     ),
   );
@@ -343,14 +373,15 @@ class _QuestionPage extends StatelessWidget {
   final String description;
   final Widget child;
   final VoidCallback onNext;
+
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 28),
+    padding: const EdgeInsets.only(top: 24),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(title, style: Theme.of(context).textTheme.displaySmall),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         Text(description, style: Theme.of(context).textTheme.bodyMedium),
         const SizedBox(height: 28),
         child,
@@ -370,13 +401,14 @@ class _ChoiceRow extends StatelessWidget {
   final List<String> values;
   final String selected;
   final ValueChanged<String> onChanged;
+
   @override
   Widget build(BuildContext context) => Row(
     children: values
         .map(
           (value) => Expanded(
             child: Padding(
-              padding: EdgeInsets.only(right: value == values.last ? 0 : 10),
+              padding: EdgeInsets.only(right: value == values.last ? 0 : 12),
               child: _ChoiceTile(
                 value: value,
                 selected: value == selected,
@@ -400,6 +432,7 @@ class _ChoiceList extends StatelessWidget {
   final String selected;
   final ValueChanged<String> onChanged;
   final Map<String, String> descriptions;
+
   @override
   Widget build(BuildContext context) => Column(
     children: values
@@ -436,31 +469,33 @@ class _CompactChoiceRow extends StatelessWidget {
         .map(
           (value) => Expanded(
             child: Padding(
-              padding: EdgeInsets.only(right: value == values.last ? 0 : 7),
-              child: InkWell(
-                onTap: () => onChanged(value),
+              padding: EdgeInsets.only(right: value == values.last ? 0 : 8),
+              child: Material(
+                color: value == selected ? AppColors.text : AppColors.panel,
                 borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  height: 46,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: value == selected
-                        ? const Color(0xFF22291A)
-                        : AppColors.panel,
-                    border: Border.all(
-                      color: value == selected
-                          ? AppColors.lime
-                          : AppColors.line,
+                child: InkWell(
+                  onTap: () => onChanged(value),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    height: 48,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: value == selected
+                            ? AppColors.text
+                            : AppColors.line,
+                      ),
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    value,
-                    style: TextStyle(
-                      color: value == selected
-                          ? AppColors.lime
-                          : AppColors.text,
-                      fontWeight: FontWeight.w700,
+                    child: Text(
+                      value,
+                      style: TextStyle(
+                        color: value == selected
+                            ? Colors.white
+                            : AppColors.text,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
                     ),
                   ),
                 ),
@@ -485,63 +520,71 @@ class _ChoiceTile extends StatelessWidget {
   final VoidCallback onTap;
   final bool compact;
   final String? description;
+
   @override
-  Widget build(BuildContext context) => InkWell(
-    onTap: onTap,
-    borderRadius: BorderRadius.circular(18),
-    child: Container(
-      height: compact ? 62 : 120,
-      padding: const EdgeInsets.symmetric(horizontal: 18),
-      decoration: BoxDecoration(
-        color: selected ? const Color(0xFF22291A) : AppColors.panel,
-        border: Border.all(color: selected ? AppColors.lime : AppColors.line),
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Row(
-        mainAxisAlignment: compact
-            ? MainAxisAlignment.spaceBetween
-            : MainAxisAlignment.center,
-        children: [
-          if (compact && description != null)
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    value,
-                    style: TextStyle(
-                      color: selected ? AppColors.lime : AppColors.text,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
+  Widget build(BuildContext context) => Material(
+    color: AppColors.panel,
+    borderRadius: BorderRadius.circular(16),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        height: compact ? 68 : 112,
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: selected ? AppColors.text : AppColors.line,
+            width: selected ? 1.8 : 1,
+          ),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          mainAxisAlignment: compact
+              ? MainAxisAlignment.spaceBetween
+              : MainAxisAlignment.center,
+          children: [
+            if (compact && description != null)
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      value,
+                      style: const TextStyle(
+                        color: AppColors.text,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    description!,
-                    style: const TextStyle(
-                      color: AppColors.muted,
-                      fontSize: 11,
+                    const SizedBox(height: 2),
+                    Text(
+                      description!,
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 12,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
+              )
+            else
+              Text(
+                value,
+                style: TextStyle(
+                  color: AppColors.text,
+                  fontSize: compact ? 16 : 22,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
-            )
-          else
-            Text(
-              value,
-              style: TextStyle(
-                color: selected ? AppColors.lime : AppColors.text,
-                fontSize: compact ? 16 : 22,
-                fontWeight: FontWeight.w800,
+            if (compact)
+              Icon(
+                selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                color: selected ? AppColors.text : AppColors.lineStrong,
+                size: 22,
               ),
-            ),
-          if (compact)
-            Icon(
-              Icons.check_circle,
-              color: selected ? AppColors.lime : AppColors.line,
-            ),
-        ],
+          ],
+        ),
       ),
     ),
   );
@@ -560,6 +603,7 @@ class _NumberStepper extends StatelessWidget {
   final int min;
   final int max;
   final ValueChanged<int> onChanged;
+
   @override
   Widget build(BuildContext context) => Container(
     height: 112,
@@ -567,7 +611,7 @@ class _NumberStepper extends StatelessWidget {
     decoration: BoxDecoration(
       color: AppColors.panel,
       border: Border.all(color: AppColors.line),
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(18),
     ),
     child: Row(
       children: [
@@ -582,12 +626,21 @@ class _NumberStepper extends StatelessWidget {
               children: [
                 TextSpan(
                   text: '  $unit',
-                  style: const TextStyle(fontSize: 13, color: AppColors.muted),
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.muted,
+                  ),
                 ),
               ],
             ),
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 42, fontWeight: FontWeight.w800),
+            style: const TextStyle(
+              fontSize: 40,
+              fontWeight: FontWeight.w800,
+              color: AppColors.text,
+              fontFeatures: AppTextStyles.tabular,
+            ),
           ),
         ),
         _StepButton(
@@ -603,6 +656,7 @@ class _StepButton extends StatelessWidget {
   const _StepButton({required this.icon, required this.onTap});
   final IconData icon;
   final VoidCallback onTap;
+
   @override
   Widget build(BuildContext context) => IconButton.filled(
     onPressed: onTap,
@@ -610,7 +664,8 @@ class _StepButton extends StatelessWidget {
     style: IconButton.styleFrom(
       backgroundColor: AppColors.panelSoft,
       foregroundColor: AppColors.text,
-      minimumSize: const Size(58, 58),
+      minimumSize: const Size(54, 54),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
     ),
   );
 }
@@ -624,6 +679,7 @@ class _BirthdayPicker extends StatelessWidget {
   final UserProfile profile;
   final DateTime referenceDate;
   final VoidCallback onChanged;
+
   @override
   Widget build(BuildContext context) {
     final birthday = profile.birthday;
@@ -679,20 +735,25 @@ class _BirthdayPicker extends StatelessWidget {
         const SizedBox(height: 14),
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           decoration: BoxDecoration(
             color: AppColors.panel,
+            border: Border.all(color: AppColors.line),
             borderRadius: BorderRadius.circular(14),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('当前年龄', style: TextStyle(color: AppColors.muted)),
+              const Text(
+                '当前年龄',
+                style: TextStyle(color: AppColors.muted, fontSize: 14),
+              ),
               Text(
                 '${profile.ageAt(referenceDate)} 岁',
                 style: const TextStyle(
-                  color: AppColors.lime,
+                  color: AppColors.text,
                   fontWeight: FontWeight.w800,
+                  fontFeatures: AppTextStyles.tabular,
                 ),
               ),
             ],
@@ -725,16 +786,16 @@ class _BirthdayField extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     children: [
-      Text(label, style: const TextStyle(color: AppColors.muted, fontSize: 11)),
+      Text(label, style: const TextStyle(color: AppColors.muted, fontSize: 12)),
       const SizedBox(height: 7),
       DropdownButtonFormField<int>(
         initialValue: value,
         isExpanded: true,
-        dropdownColor: AppColors.panelSoft,
+        dropdownColor: AppColors.panel,
         icon: const Icon(Icons.keyboard_arrow_down, color: AppColors.muted),
         decoration: InputDecoration(
           filled: true,
-          fillColor: const Color(0xFF1C2025),
+          fillColor: AppColors.panel,
           contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
@@ -742,13 +803,14 @@ class _BirthdayField extends StatelessWidget {
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: AppColors.lime),
+            borderSide: const BorderSide(color: AppColors.text, width: 1.5),
           ),
         ),
         style: const TextStyle(
           color: AppColors.text,
-          fontSize: 18,
-          fontWeight: FontWeight.w800,
+          fontSize: 17,
+          fontWeight: FontWeight.w700,
+          fontFeatures: AppTextStyles.tabular,
         ),
         items: values
             .map(
@@ -777,24 +839,24 @@ class _OptionalNotePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 28),
+    padding: const EdgeInsets.only(top: 24),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('还有什么想让\n我了解的吗？', style: Theme.of(context).textTheme.displaySmall),
-        const SizedBox(height: 14),
+        Text('还有什么想\n补充的吗？', style: Theme.of(context).textTheme.displaySmall),
+        const SizedBox(height: 12),
         Text(
-          '可以补充训练目标、喜欢或不喜欢的动作。这一步完全可选。',
+          '可以写下训练目标、喜欢或不喜欢的动作。这一步完全可选。',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
         const SizedBox(height: 22),
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
-            color: const Color(0xFF1C2217),
-            border: Border.all(color: const Color(0xFF485528)),
-            borderRadius: BorderRadius.circular(20),
+            color: AppColors.panel,
+            border: Border.all(color: AppColors.line),
+            borderRadius: BorderRadius.circular(16),
           ),
           child: TextField(
             controller: controller,
@@ -804,6 +866,9 @@ class _OptionalNotePage extends StatelessWidget {
             decoration: const InputDecoration(
               hintText: '例如：想增肌，偏好器械，不喜欢跑步',
               border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              fillColor: Colors.transparent,
             ),
           ),
         ),
@@ -812,12 +877,16 @@ class _OptionalNotePage extends StatelessWidget {
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
             onPressed: onVoice,
-            icon: const Icon(Icons.mic_none_rounded, color: AppColors.lime),
+            icon: const Icon(
+              Icons.mic_none_rounded,
+              color: AppColors.accent,
+              size: 18,
+            ),
             label: const Text('语音补充偏好'),
           ),
         ),
         const Spacer(),
-        FilledButton(onPressed: onDone, child: const Text('保存并开始训练  →')),
+        FilledButton(onPressed: onDone, child: const Text('保存并进入  →')),
       ],
     ),
   );

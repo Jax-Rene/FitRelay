@@ -20,7 +20,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: WorkoutScreen(plan: fallbackPlan(60)),
       ),
     );
@@ -69,7 +69,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: HomeScreen(
           date: DateTime(2026, 7, 24),
           environmentService: _DummyEnvironment(),
@@ -92,7 +92,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: AppTheme.dark,
+        theme: AppTheme.light,
         home: WorkoutScreen(plan: fallbackPlan(60)),
       ),
     );
