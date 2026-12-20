@@ -155,7 +155,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                     border: Border.all(color: AppColors.accentBorder),
                   ),
                   child: Text(
-                    'v${_release.versionName} · Build ${_release.versionCode}',
+                    'v${_release.versionName} · Build ${effectiveBuildNumber(_release.versionCode)}',
                     style: const TextStyle(
                       color: AppColors.accent,
                       fontSize: 12,

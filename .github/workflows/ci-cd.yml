@@ -107,6 +107,7 @@ jobs:
           flutter build apk \
             --release \
             --split-per-abi \
+            --build-name="1.0.$GITHUB_RUN_NUMBER" \
             --build-number="$GITHUB_RUN_NUMBER" \
             --dart-define=API_BASE_URL="$API_BASE_URL"
 
@@ -218,7 +219,7 @@ jobs:
         run: |
           test "${API_BASE_URL#https://}" != "$API_BASE_URL" || { echo "API_BASE_URL must use https://"; exit 1; }
           python3 - <<'PY'
-          import datetime, hashlib, json, os, re, subprocess
+          import datetime, glob, hashlib, json, os, re, shutil, subprocess
 
           apk_path = "fitrelay-apk/app-arm64-v8a-release.apk"
           with open(apk_path, "rb") as f:
@@ -226,9 +227,27 @@ jobs:
           sha256 = hashlib.sha256(data).hexdigest()
           size = len(data)
 
-          pubspec = open("mobile/pubspec.yaml", encoding="utf-8").read()
-          m = re.search(r"^version:\s*([^+\s]+)", pubspec, re.M)
-          version_name = m.group(1) if m else "1.0.0"
+          run_number = int(os.environ["RUN_NUMBER"])
+          version_name = f"1.0.{run_number}"
+          version_code = 2000 + run_number
+
+          aapt2 = shutil.which("aapt2")
+          if not aapt2:
+              android_root = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
+              candidates = sorted(glob.glob(os.path.join(android_root, "build-tools", "*", "aapt2"))) if android_root else []
+              if candidates:
+                  aapt2 = candidates[-1]
+          if aapt2:
+              try:
+                  badging = subprocess.check_output([aapt2, "dump", "badging", apk_path], text=True, errors="replace")
+                  m_code = re.search(r"versionCode='(\d+)'", badging)
+                  m_name = re.search(r"versionName='([^']+)'", badging)
+                  if m_code:
+                      version_code = int(m_code.group(1))
+                  if m_name:
+                      version_name = m_name.group(1)
+              except Exception as exc:
+                  print(f"Warning: aapt2 dump failed ({exc}); using fallback {version_name} ({version_code})")
 
           try:
               notes = subprocess.check_output(
@@ -240,7 +259,7 @@ jobs:
           base_url = os.environ["API_BASE_URL"].rstrip("/")
           repo = os.environ["REPOSITORY"]
           manifest = {
-              "version_code": int(os.environ["RUN_NUMBER"]),
+              "version_code": version_code,
               "version_name": version_name,
               "commit": os.environ["COMMIT_SHA"][:7],
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
