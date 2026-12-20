@@ -4,6 +4,7 @@ import '../../models/exercise_catalog.dart';
 import '../../models/workout_record.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/motion_widgets.dart';
 import '../summary/summary_screen.dart';
 
 class HistoryScreen extends StatefulWidget {
@@ -148,45 +149,49 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         if (muscles.isNotEmpty) muscles.take(3).join('/'),
                       ];
 
-                      return Dismissible(
-                        key: ValueKey(record.id),
-                        direction: DismissDirection.endToStart,
-                        background: Container(
-                          alignment: Alignment.centerRight,
-                          padding: const EdgeInsets.symmetric(horizontal: 22),
-                          color: context.colors.danger,
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.delete_outline_rounded,
-                                color: Colors.white,
-                                size: 20,
-                              ),
-                              SizedBox(width: 6),
-                              Text(
-                                '删除',
-                                style: TextStyle(
+                      return StaggeredEntrance(
+                        index: index,
+                        child: Dismissible(
+                          key: ValueKey(record.id),
+                          direction: DismissDirection.endToStart,
+                          background: Container(
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.symmetric(horizontal: 22),
+                            color: context.colors.danger,
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.delete_outline_rounded,
                                   color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 14,
+                                  size: 20,
                                 ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        confirmDismiss: (_) => _showDeleteConfirmDialog(),
-                        onDismissed: (_) => _performDelete(record),
-                        child: InkWell(
-                          onTap: () => Navigator.of(context).push<void>(
-                            MaterialPageRoute(
-                              builder: (_) => SummaryScreen.fromRecord(
-                                record,
-                                store: _store,
-                              ),
+                                SizedBox(width: 6),
+                                Text(
+                                  '删除',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          child: Container(
+                          confirmDismiss: (_) => _showDeleteConfirmDialog(),
+                          onDismissed: (_) => _performDelete(record),
+                          child: TactilePress(
+                            haptic: true,
+                            child: InkWell(
+                              onTap: () => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => SummaryScreen.fromRecord(
+                                    record,
+                                    store: _store,
+                                  ),
+                                ),
+                              ),
+                              child: Container(
                             padding: const EdgeInsets.symmetric(vertical: 14),
                             decoration: BoxDecoration(
                               border: Border(
@@ -262,6 +267,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               ],
                             ),
                           ),
+                            ),
+                          ),
                         ),
                       );
                     },
@@ -289,8 +296,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           ? ' · ${cap.typicalEffort!.label}'
                           : '';
 
-                      return Container(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      return StaggeredEntrance(
+                        index: index,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
                         decoration: BoxDecoration(
                           border: Border(
                             bottom: BorderSide(color: context.colors.line),
@@ -331,6 +340,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               ),
                             ),
                           ],
+                        ),
                         ),
                       );
                     },

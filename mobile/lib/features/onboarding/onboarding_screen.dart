@@ -7,6 +7,7 @@ import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/motion_widgets.dart';
 import '../../widgets/voice_record_sheet.dart';
 
 class OnboardingScreen extends StatefulWidget {
@@ -107,25 +108,31 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    if (_page > 0)
-                      Text(
-                        '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
-                        style: TextStyle(
-                          color: context.colors.muted,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      )
-                    else
-                      Text(
-                        '随练',
-                        style: TextStyle(
-                          color: context.colors.muted,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      child: _page > 0
+                          ? Text(
+                              '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
+                              key: ValueKey('step_$_page'),
+                              style: TextStyle(
+                                color: context.colors.muted,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: AppTextStyles.tabular,
+                              ),
+                            )
+                          : Text(
+                              '随练',
+                              key: const ValueKey('step_0'),
+                              style: TextStyle(
+                                color: context.colors.muted,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                    ),
                     if (_page > 0)
                       TextButton.icon(
                         onPressed: _back,
@@ -271,7 +278,9 @@ class _SegmentedStepBar extends StatelessWidget {
       final isDone = index < currentIndex;
       final isCurrent = index == currentIndex;
       return Expanded(
-        child: Container(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
           height: 5,
           margin: EdgeInsets.only(right: index == totalSteps - 1 ? 0 : 5),
           decoration: BoxDecoration(
@@ -307,7 +316,11 @@ class _WelcomePage extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const BrandMark(size: 62, showTile: true),
+                    const BrandMark(
+                      size: 62,
+                      showTile: true,
+                      animateEntrance: true,
+                    ),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -390,13 +403,16 @@ class _WelcomePage extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 18),
-        FilledButton(
-          onPressed: onNext,
-          style: FilledButton.styleFrom(
-            backgroundColor: context.colors.accent,
-            foregroundColor: Colors.white,
+        TactilePress(
+          haptic: true,
+          child: FilledButton(
+            onPressed: onNext,
+            style: FilledButton.styleFrom(
+              backgroundColor: context.colors.accent,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('开始设置  →'),
           ),
-          child: const Text('开始设置  →'),
         ),
       ],
     ),
@@ -483,13 +499,16 @@ class _QuestionPage extends StatelessWidget {
         const SizedBox(height: 30),
         child,
         const Spacer(),
-        FilledButton(
-          onPressed: onNext,
-          style: FilledButton.styleFrom(
-            backgroundColor: context.colors.accent,
-            foregroundColor: Colors.white,
+        TactilePress(
+          haptic: true,
+          child: FilledButton(
+            onPressed: onNext,
+            style: FilledButton.styleFrom(
+              backgroundColor: context.colors.accent,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('继续  →'),
           ),
-          child: const Text('继续  →'),
         ),
       ],
     ),
@@ -540,13 +559,16 @@ class _GenderTile extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => SoftCard(
-    color: selected ? context.colors.accentSoft : context.colors.panel,
-    borderColor: selected ? context.colors.accent : context.colors.line,
-    borderRadius: 8,
-    padding: const EdgeInsets.all(18),
-    onTap: onTap,
-    child: SizedBox(
+  Widget build(BuildContext context) => TactilePress(
+    haptic: true,
+    pressedScale: 0.96,
+    child: SoftCard(
+      color: selected ? context.colors.accentSoft : context.colors.panel,
+      borderColor: selected ? context.colors.accent : context.colors.line,
+      borderRadius: 8,
+      padding: const EdgeInsets.all(18),
+      onTap: onTap,
+      child: SizedBox(
       height: 120,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -579,6 +601,7 @@ class _GenderTile extends StatelessWidget {
           ),
         ],
       ),
+    ),
     ),
   );
 }
@@ -696,8 +719,10 @@ class _ScaleInstrument extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
           children: [
-            Text(
+            AnimatedValueText(
               '$value',
+              slideOffset: 4.0,
+              duration: const Duration(milliseconds: 140),
               style: TextStyle(
                 fontSize: 58,
                 height: 1.0,
@@ -1005,13 +1030,16 @@ class _OptionalNotePage extends StatelessWidget {
           ),
         ),
         const Spacer(),
-        FilledButton(
-          onPressed: onDone,
-          style: FilledButton.styleFrom(
-            backgroundColor: context.colors.accent,
-            foregroundColor: Colors.white,
+        TactilePress(
+          haptic: true,
+          child: FilledButton(
+            onPressed: onDone,
+            style: FilledButton.styleFrom(
+              backgroundColor: context.colors.accent,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('保存并进入  →'),
           ),
-          child: const Text('保存并进入  →'),
         ),
       ],
     ),

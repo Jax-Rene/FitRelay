@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../models/exercise_catalog.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/motion_widgets.dart';
 import '../../widgets/muscle_body_map.dart';
 
 class ExerciseLibraryScreen extends StatefulWidget {
@@ -136,8 +138,10 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                                   materialTapTargetSize:
                                       MaterialTapTargetSize.shrinkWrap,
                                   selected: _muscle == muscle,
-                                  onSelected: (_) =>
-                                      setState(() => _muscle = muscle),
+                                  onSelected: (_) {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _muscle = muscle);
+                                  },
                                 ),
                               ),
                             )
@@ -159,8 +163,10 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                               materialTapTargetSize:
                                   MaterialTapTargetSize.shrinkWrap,
                               selected: _equipment == null,
-                              onSelected: (_) =>
-                                  setState(() => _equipment = null),
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _equipment = null);
+                              },
                             ),
                           ),
                           ...ExerciseEquipment.values
@@ -179,11 +185,15 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                                     materialTapTargetSize:
                                         MaterialTapTargetSize.shrinkWrap,
                                     selected: _equipment == equipment,
-                                    onSelected: (_) => setState(
-                                      () => _equipment = _equipment == equipment
-                                          ? null
-                                          : equipment,
-                                    ),
+                                    onSelected: (_) {
+                                      HapticFeedback.selectionClick();
+                                      setState(
+                                        () => _equipment =
+                                            _equipment == equipment
+                                            ? null
+                                            : equipment,
+                                      );
+                                    },
                                   ),
                                 ),
                               ),
@@ -205,8 +215,10 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                               materialTapTargetSize:
                                   MaterialTapTargetSize.shrinkWrap,
                               selected: _category == null,
-                              onSelected: (_) =>
-                                  setState(() => _category = null),
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _category = null);
+                              },
                             ),
                           ),
                           ...ExerciseCategory.values
@@ -225,11 +237,14 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                                     materialTapTargetSize:
                                         MaterialTapTargetSize.shrinkWrap,
                                     selected: _category == category,
-                                    onSelected: (_) => setState(
-                                      () => _category = _category == category
-                                          ? null
-                                          : category,
-                                    ),
+                                    onSelected: (_) {
+                                      HapticFeedback.selectionClick();
+                                      setState(
+                                        () => _category = _category == category
+                                            ? null
+                                            : category,
+                                      );
+                                    },
                                   ),
                                 ),
                               ),
@@ -274,13 +289,19 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                   itemCount: results.length,
                   separatorBuilder: (_, _) =>
                       Divider(height: 1, color: context.colors.line),
-                  itemBuilder: (context, index) => _ExerciseCard(
-                    entry: results[index],
-                    selected: results[index].slug == widget.currentSlug,
-                    onTap: () => _showDetails(results[index]),
-                    onSelect: widget.selectionMode
-                        ? () => Navigator.pop(context, results[index])
-                        : null,
+                  itemBuilder: (context, index) => StaggeredEntrance(
+                    index: index,
+                    child: TactilePress(
+                      haptic: true,
+                      child: _ExerciseCard(
+                        entry: results[index],
+                        selected: results[index].slug == widget.currentSlug,
+                        onTap: () => _showDetails(results[index]),
+                        onSelect: widget.selectionMode
+                            ? () => Navigator.pop(context, results[index])
+                            : null,
+                      ),
+                    ),
                   ),
                 ),
               ),

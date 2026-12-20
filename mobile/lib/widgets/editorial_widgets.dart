@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
+import 'motion_widgets.dart';
 
 /// Flat architectural container with crisp hairline border and zero drop shadow.
 class SoftCard extends StatelessWidget {
@@ -172,6 +173,7 @@ class HairlineMetricStrip extends StatelessWidget {
     this.valueColors,
     this.valueFontSize = 24,
     this.verticalPadding = 12,
+    this.animateValues = false,
   });
 
   final List<({String value, String label})> items;
@@ -179,6 +181,7 @@ class HairlineMetricStrip extends StatelessWidget {
   final List<Color?>? valueColors;
   final double valueFontSize;
   final double verticalPadding;
+  final bool animateValues;
 
   @override
   Widget build(BuildContext context) {
@@ -200,23 +203,38 @@ class HairlineMetricStrip extends StatelessWidget {
                   children: [
                     FittedBox(
                       fit: BoxFit.scaleDown,
-                      child: Text(
-                        items[i].value,
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: valueFontSize,
-                          height: 1.15,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.4,
-                          color:
-                              (valueColors != null && i < valueColors!.length
-                                  ? valueColors![i]
-                                  : null) ??
-                              (i == 0 && accentFirst != null
-                                  ? accentFirst!
-                                  : c.text),
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
+                      child: Builder(
+                        builder: (context) {
+                          final valueStyle = TextStyle(
+                            fontSize: valueFontSize,
+                            height: 1.15,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.4,
+                            color:
+                                (valueColors != null && i < valueColors!.length
+                                    ? valueColors![i]
+                                    : null) ??
+                                (i == 0 && accentFirst != null
+                                    ? accentFirst!
+                                    : c.text),
+                            fontFeatures: AppTextStyles.tabular,
+                          );
+                          final parsed = animateValues
+                              ? int.tryParse(items[i].value)
+                              : null;
+                          if (parsed != null && parsed >= 0) {
+                            return AnimatedCountUp(
+                              target: parsed,
+                              maxLines: 1,
+                              style: valueStyle,
+                            );
+                          }
+                          return Text(
+                            items[i].value,
+                            maxLines: 1,
+                            style: valueStyle,
+                          );
+                        },
                       ),
                     ),
                     const SizedBox(height: 3),

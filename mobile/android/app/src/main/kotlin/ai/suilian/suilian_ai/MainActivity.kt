@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.health.connect.HealthConnectManager
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -13,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.view.WindowManager
@@ -63,6 +65,7 @@ class MainActivity : FlutterActivity() {
     private var pcmBuffer: ByteArrayOutputStream? = null
     private var pendingRecordStartResult: MethodChannel.Result? = null
     private var pendingHealthPermissionResult: MethodChannel.Result? = null
+    private var healthPermissionRequestStartedAtMs: Long = 0L
 
     private val healthPermissions: Set<String> = setOf(
         HealthPermission.getReadPermission(SleepSessionRecord::class),
@@ -187,6 +190,11 @@ class MainActivity : FlutterActivity() {
                         result.error("CACHE_DIR_FAILED", error.message, null)
                     }
                 }
+                "canInstallPackages" -> {
+                    val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                        packageManager.canRequestPackageInstalls()
+                    result.success(allowed)
+                }
                 "installApk" -> {
                     val path = call.argument<String>("path") ?: ""
                     val expectedSha = call.argument<String>("expected_sha256")?.trim()?.lowercase() ?: ""
@@ -211,6 +219,74 @@ class MainActivity : FlutterActivity() {
 
     // --- Health Connect ---
 
+    private suspend fun getEffectiveGrantedHealthPermissions(client: HealthConnectClient): Set<String> {
+        val controllerGranted = runCatching {
+            client.permissionController.getGrantedPermissions()
+        }.getOrDefault(emptySet())
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return controllerGranted
+        }
+        val platformGranted = healthPermissions.filter {
+            ContextCompat.checkSelfPermission(this@MainActivity, it) == PackageManager.PERMISSION_GRANTED
+        }
+        return controllerGranted + platformGranted
+    }
+
+    private fun healthSettingsIntents(forResult: Boolean): List<Intent> {
+        val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            listOf(
+                Intent(HealthConnectManager.ACTION_MANAGE_HEALTH_PERMISSIONS).apply {
+                    putExtra(Intent.EXTRA_PACKAGE_NAME, packageName)
+                },
+                Intent("android.health.connect.action.HEALTH_HOME_SETTINGS"),
+                Intent(Settings.ACTION_SECURITY_SETTINGS),
+            )
+        } else {
+            listOf(
+                Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS),
+                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata")),
+                Intent(Settings.ACTION_SECURITY_SETTINGS),
+            )
+        }
+        return if (forResult) {
+            raw
+        } else {
+            raw.map { intent -> intent.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) } }
+        }
+    }
+
+    private fun launchHealthPermissionSettingsForResult(callback: MethodChannel.Result) {
+        pendingHealthPermissionResult = callback
+        for (intent in healthSettingsIntents(forResult = true)) {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_HEALTH_CONNECT_SETTINGS)
+                return
+            } catch (_: Throwable) {
+            }
+        }
+        pendingHealthPermissionResult = null
+        callback.success(
+            mapOf(
+                "granted" to false,
+                "opened_settings" to false,
+            ),
+        )
+    }
+
+    private fun healthPermissionResultMap(
+        granted: Set<String>,
+        openedSettings: Boolean = false,
+    ): Map<String, Any> = buildMap {
+        val hasAny = granted.any { it in healthPermissions }
+        put("granted", hasAny)
+        put("granted_all", granted.containsAll(healthPermissions))
+        put("granted_permissions", granted.toList())
+        if (openedSettings) {
+            put("opened_settings", true)
+        }
+    }
+
     private fun handleHealthGetStatus(result: MethodChannel.Result) {
         uiScope.launch {
             try {
@@ -219,7 +295,7 @@ class MainActivity : FlutterActivity() {
                     when (sdkStatus) {
                         HealthConnectClient.SDK_AVAILABLE -> {
                             val client = HealthConnectClient.getOrCreate(this@MainActivity)
-                            val granted = client.permissionController.getGrantedPermissions()
+                            val granted = getEffectiveGrantedHealthPermissions(client)
                             val hasAny = granted.any { it in healthPermissions }
                             mapOf(
                                 "available" to true,
@@ -275,15 +351,53 @@ class MainActivity : FlutterActivity() {
             )
             return
         }
-        try {
-            val contract = PermissionController.createRequestPermissionResultContract()
-            val intent = contract.createIntent(this, healthPermissions)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val syncGranted = healthPermissions.filter {
+                ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+            }.toSet()
+            if (syncGranted.isNotEmpty()) {
+                result.success(healthPermissionResultMap(syncGranted))
+                return
+            }
             pendingHealthPermissionResult = result
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_HEALTH_CONNECT)
-        } catch (error: Throwable) {
-            pendingHealthPermissionResult = null
-            result.error("HEALTH_AUTH_FAILED", error.message ?: "无法打开健康连接授权页面", null)
+            healthPermissionRequestStartedAtMs = SystemClock.elapsedRealtime()
+            try {
+                ActivityCompat.requestPermissions(
+                    this,
+                    healthPermissions.toTypedArray(),
+                    REQUEST_HEALTH_CONNECT_PERMISSIONS,
+                )
+            } catch (_: Throwable) {
+                launchHealthPermissionSettingsForResult(result)
+            }
+            return
+        }
+
+        uiScope.launch {
+            val alreadyGranted = withContext(Dispatchers.IO) {
+                runCatching {
+                    val client = HealthConnectClient.getOrCreate(this@MainActivity)
+                    getEffectiveGrantedHealthPermissions(client)
+                }.getOrDefault(emptySet())
+            }
+            if (alreadyGranted.any { it in healthPermissions }) {
+                result.success(healthPermissionResultMap(alreadyGranted))
+                return@launch
+            }
+            try {
+                val contract = PermissionController.createRequestPermissionResultContract()
+                val intent = contract.createIntent(this@MainActivity, healthPermissions)
+                if (intent.action == "androidx.activity.result.contract.action.REQUEST_PERMISSIONS") {
+                    launchHealthPermissionSettingsForResult(result)
+                    return@launch
+                }
+                pendingHealthPermissionResult = result
+                healthPermissionRequestStartedAtMs = SystemClock.elapsedRealtime()
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_HEALTH_CONNECT)
+            } catch (_: Throwable) {
+                launchHealthPermissionSettingsForResult(result)
+            }
         }
     }
 
@@ -296,7 +410,7 @@ class MainActivity : FlutterActivity() {
                         return@withContext null
                     }
                     val client = HealthConnectClient.getOrCreate(this@MainActivity)
-                    val granted = client.permissionController.getGrantedPermissions()
+                    val granted = getEffectiveGrantedHealthPermissions(client)
                     if (granted.none { it in healthPermissions }) {
                         return@withContext null
                     }
@@ -441,27 +555,15 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleHealthOpenSettings(result: MethodChannel.Result) {
-        try {
-            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                Intent("android.health.connect.action.HEALTH_HOME_SETTINGS")
-            } else {
-                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.apps.healthdata"))
-            }.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            result.success(true)
-        } catch (_: Throwable) {
+        for (intent in healthSettingsIntents(forResult = false)) {
             try {
-                val fallback = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(fallback)
+                startActivity(intent)
                 result.success(true)
-            } catch (error: Throwable) {
-                result.error("OPEN_SETTINGS_FAILED", error.message, null)
+                return
+            } catch (_: Throwable) {
             }
         }
+        result.error("OPEN_SETTINGS_FAILED", "无法打开健康连接设置页面", null)
     }
 
     private fun exerciseTypeLabel(type: Int): String = when (type) {
@@ -724,20 +826,41 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_HEALTH_CONNECT) {
             val callback = pendingHealthPermissionResult ?: return
-            pendingHealthPermissionResult = null
-            try {
+            val elapsedMs = SystemClock.elapsedRealtime() - healthPermissionRequestStartedAtMs
+            val parsedGranted = try {
                 val contract = PermissionController.createRequestPermissionResultContract()
-                val granted = contract.parseResult(resultCode, data)
-                val hasAny = granted.any { it in healthPermissions }
-                callback.success(
-                    mapOf(
-                        "granted" to hasAny,
-                        "granted_all" to granted.containsAll(healthPermissions),
-                        "granted_permissions" to granted.toList(),
-                    ),
-                )
-            } catch (error: Throwable) {
-                callback.success(mapOf("granted" to false, "error" to (error.message ?: "unknown")))
+                contract.parseResult(resultCode, data)
+            } catch (_: Throwable) {
+                emptySet()
+            }
+            uiScope.launch {
+                val effectiveGranted = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val client = HealthConnectClient.getOrCreate(this@MainActivity)
+                        getEffectiveGrantedHealthPermissions(client)
+                    }.getOrDefault(emptySet())
+                } + parsedGranted
+                if (effectiveGranted.any { it in healthPermissions }) {
+                    pendingHealthPermissionResult = null
+                    callback.success(healthPermissionResultMap(effectiveGranted))
+                } else if (elapsedMs < HEALTH_DIALOG_FAST_DISMISS_MS) {
+                    launchHealthPermissionSettingsForResult(callback)
+                } else {
+                    pendingHealthPermissionResult = null
+                    callback.success(healthPermissionResultMap(effectiveGranted))
+                }
+            }
+        } else if (requestCode == REQUEST_HEALTH_CONNECT_SETTINGS) {
+            val callback = pendingHealthPermissionResult ?: return
+            pendingHealthPermissionResult = null
+            uiScope.launch {
+                val effectiveGranted = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val client = HealthConnectClient.getOrCreate(this@MainActivity)
+                        getEffectiveGrantedHealthPermissions(client)
+                    }.getOrDefault(emptySet())
+                }
+                callback.success(healthPermissionResultMap(effectiveGranted, openedSettings = true))
             }
         }
     }
@@ -748,6 +871,35 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_HEALTH_CONNECT_PERMISSIONS) {
+            val callback = pendingHealthPermissionResult ?: return
+            val elapsedMs = SystemClock.elapsedRealtime() - healthPermissionRequestStartedAtMs
+            val grantedFromResults = buildSet {
+                for (i in permissions.indices) {
+                    if (i < grantResults.size && grantResults[i] == PackageManager.PERMISSION_GRANTED) {
+                        add(permissions[i])
+                    }
+                }
+            }
+            uiScope.launch {
+                val effectiveGranted = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val client = HealthConnectClient.getOrCreate(this@MainActivity)
+                        getEffectiveGrantedHealthPermissions(client)
+                    }.getOrDefault(emptySet())
+                } + grantedFromResults
+                if (effectiveGranted.any { it in healthPermissions }) {
+                    pendingHealthPermissionResult = null
+                    callback.success(healthPermissionResultMap(effectiveGranted))
+                } else if (elapsedMs < HEALTH_DIALOG_FAST_DISMISS_MS) {
+                    launchHealthPermissionSettingsForResult(callback)
+                } else {
+                    pendingHealthPermissionResult = null
+                    callback.success(healthPermissionResultMap(effectiveGranted))
+                }
+            }
+            return
+        }
         if (requestCode != REQUEST_RECORD_AUDIO) return
         val callback = pendingRecordStartResult ?: return
         pendingRecordStartResult = null
@@ -800,5 +952,8 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val REQUEST_RECORD_AUDIO = 4202
         private const val REQUEST_HEALTH_CONNECT = 4203
+        private const val REQUEST_HEALTH_CONNECT_PERMISSIONS = 4204
+        private const val REQUEST_HEALTH_CONNECT_SETTINGS = 4205
+        private const val HEALTH_DIALOG_FAST_DISMISS_MS = 1200L
     }
 }
