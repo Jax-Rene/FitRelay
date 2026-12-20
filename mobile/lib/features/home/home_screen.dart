@@ -9,8 +9,10 @@ import '../../services/api_client.dart';
 import '../../services/checkin_parser.dart';
 import '../../services/environment_service.dart';
 import '../../services/local_store.dart';
+import '../../services/update_service.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/update_dialog.dart';
 import '../../widgets/voice_record_sheet.dart';
 import '../account/account_screen.dart';
 import '../exercise_library/exercise_library_screen.dart';
@@ -27,6 +29,8 @@ class HomeScreen extends StatefulWidget {
     this.environmentService,
     this.apiClient,
     this.voiceInputService,
+    this.updateService,
+    this.autoCheckUpdate = true,
     this.store,
   });
 
@@ -35,6 +39,8 @@ class HomeScreen extends StatefulWidget {
   final EnvironmentService? environmentService;
   final ApiClient? apiClient;
   final VoiceInputService? voiceInputService;
+  final UpdateService? updateService;
+  final bool autoCheckUpdate;
   final FitRelayStore? store;
 
   @override
@@ -62,12 +68,37 @@ class _HomeScreenState extends State<HomeScreen> {
       widget.apiClient ?? ApiClient(store: _store);
   late final VoiceInputService _voiceInputService =
       widget.voiceInputService ?? const MethodChannelVoiceInputService();
+  late final UpdateService _updateService =
+      widget.updateService ?? UpdateService(baseUrl: _apiClient.baseUrl);
+  bool _updateChecked = false;
 
   @override
   void initState() {
     super.initState();
     FitRelayStore.revision.addListener(_onStoreChanged);
     _restore();
+    if (widget.autoCheckUpdate) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_updateChecked) {
+          _updateChecked = true;
+          _checkForUpdateSilently();
+        }
+      });
+    }
+  }
+
+  Future<void> _checkForUpdateSilently() async {
+    try {
+      final result = await _updateService.checkForUpdate();
+      if (!mounted || result == null || !result.hasUpdate) return;
+      await showUpdateDialog(
+        context,
+        result: result,
+        updateService: _updateService,
+      );
+    } catch (_) {
+      // Silent background check: ignore offline/transient failures.
+    }
   }
 
   void _onStoreChanged() {

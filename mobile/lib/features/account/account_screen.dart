@@ -6,13 +6,21 @@ import '../../models/coach_memory.dart';
 import '../../models/user_profile.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
+import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/update_dialog.dart';
 
 class AccountScreen extends StatefulWidget {
-  const AccountScreen({super.key, required this.onLogout, this.store});
+  const AccountScreen({
+    super.key,
+    required this.onLogout,
+    this.store,
+    this.updateService,
+  });
 
   final Future<void> Function() onLogout;
   final FitRelayStore? store;
+  final UpdateService? updateService;
 
   @override
   State<AccountScreen> createState() => _AccountScreenState();
@@ -20,9 +28,13 @@ class AccountScreen extends StatefulWidget {
 
 class _AccountScreenState extends State<AccountScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  late final UpdateService _updateService =
+      widget.updateService ?? UpdateService();
   UserProfile? _profile;
   List<CoachMemory> _memories = const [];
   String _maskedApiKey = '未设置';
+  String _versionLabel = '当前版本';
+  bool _checkingUpdate = false;
 
   @override
   void initState() {
@@ -35,9 +47,11 @@ class _AccountScreenState extends State<AccountScreen> {
       _store.loadProfile(),
       _store.loadMemories(),
       SharedPreferences.getInstance(),
+      _updateService.currentVersion(),
     ]);
     if (!mounted) return;
     final prefs = results[2] as SharedPreferences;
+    final version = results[3] as AppVersionInfo?;
     final rawKey = prefs.getString('saved_api_key')?.trim() ?? '';
     final masked = rawKey.isEmpty
         ? '未设置'
@@ -48,7 +62,43 @@ class _AccountScreenState extends State<AccountScreen> {
       _profile = results[0] as UserProfile;
       _memories = results[1] as List<CoachMemory>;
       _maskedApiKey = masked;
+      _versionLabel = version?.displayLabel ?? '开发版';
     });
+  }
+
+  Future<void> _checkForUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    try {
+      final result = await _updateService.checkForUpdate(ignoreSkipped: true);
+      if (!mounted) return;
+      if (result == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前环境暂不支持自动检查更新')),
+        );
+        return;
+      }
+      if (result.hasUpdate) {
+        await showUpdateDialog(
+          context,
+          result: result,
+          updateService: _updateService,
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('当前已是最新版本（${result.current.displayLabel}）')),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
   }
 
   Future<void> _editProfile() async {
@@ -533,6 +583,28 @@ class _AccountScreenState extends State<AccountScreen> {
                       ApiClient.productionBaseUrl,
                       style: TextStyle(fontSize: 12),
                     ),
+                  ),
+                  const Divider(height: 1, color: AppColors.line),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.system_update_outlined,
+                      color: AppColors.text,
+                    ),
+                    title: const Text('检查更新'),
+                    subtitle: Text(
+                      _versionLabel,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                    trailing: _checkingUpdate
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.chevron_right_rounded),
+                    onTap: _checkingUpdate ? null : _checkForUpdate,
                   ),
                 ],
               ),

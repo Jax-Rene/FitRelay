@@ -146,6 +146,8 @@ func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /demo", s.demoStatus)
+	mux.HandleFunc("GET /v1/app/version", s.appVersion)
+	mux.HandleFunc("GET /v1/app/download", s.appDownload)
 	mux.HandleFunc("POST /v1/installations", s.install)
 	mux.HandleFunc("POST /v1/coach/plans", s.withAuth(s.plan))
 	mux.HandleFunc("POST /v1/coach/adjustments", s.withAuth(s.adjust))
@@ -156,6 +158,96 @@ func (s *server) routes() http.Handler {
 
 func (s *server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+type appReleaseManifest struct {
+	VersionCode  int    `json:"version_code"`
+	VersionName  string `json:"version_name"`
+	Commit       string `json:"commit,omitempty"`
+	PublishedAt  string `json:"published_at,omitempty"`
+	ReleaseNotes string `json:"release_notes"`
+	APKSizeBytes int64  `json:"apk_size_bytes"`
+	APKSHA256    string `json:"apk_sha256,omitempty"`
+	DownloadURL  string `json:"download_url"`
+	FallbackURL  string `json:"fallback_url"`
+}
+
+func defaultAppAPKPath() string {
+	return env("APP_APK_PATH", dir(env("DATABASE_PATH", "./data/app.db"))+"/FitRelay-latest.apk")
+}
+
+func loadAppManifest() appReleaseManifest {
+	fallbackRelease := "https://github.com/Jax-Rene/FitRelay/releases/download/latest-dev/FitRelay-latest.apk"
+	manifest := appReleaseManifest{
+		VersionCode:  1,
+		VersionName:  "1.0.0",
+		ReleaseNotes: "日常体验优化与问题修复。",
+		DownloadURL:  fallbackRelease,
+		FallbackURL:  fallbackRelease,
+	}
+	candidates := []string{
+		env("APP_RELEASE_MANIFEST_PATH", "/app/release-manifest.json"),
+		"./release-manifest.json",
+	}
+	for _, path := range candidates {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if json.Unmarshal(data, &manifest) == nil {
+			break
+		}
+	}
+	if codeStr := strings.TrimSpace(os.Getenv("LATEST_ANDROID_VERSION_CODE")); codeStr != "" {
+		if code, err := strconv.Atoi(codeStr); err == nil && code > 0 {
+			manifest.VersionCode = code
+		}
+	}
+	if name := strings.TrimSpace(os.Getenv("LATEST_ANDROID_VERSION_NAME")); name != "" {
+		manifest.VersionName = name
+	}
+	if dl := strings.TrimSpace(os.Getenv("LATEST_ANDROID_APK_URL")); dl != "" {
+		manifest.DownloadURL = dl
+	}
+	if notes := strings.TrimSpace(os.Getenv("LATEST_ANDROID_NOTES")); notes != "" {
+		manifest.ReleaseNotes = notes
+	}
+	if manifest.FallbackURL == "" {
+		manifest.FallbackURL = fallbackRelease
+	}
+	apkPath := defaultAppAPKPath()
+	info, err := os.Stat(apkPath)
+	if err == nil && !info.IsDir() {
+		if manifest.APKSizeBytes == 0 {
+			manifest.APKSizeBytes = info.Size()
+		}
+	} else if strings.Contains(manifest.DownloadURL, "/v1/app/download") {
+		manifest.DownloadURL = manifest.FallbackURL
+	}
+	return manifest
+}
+
+func (s *server) appVersion(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, loadAppManifest())
+}
+
+func (s *server) appDownload(w http.ResponseWriter, r *http.Request) {
+	apkPath := defaultAppAPKPath()
+	info, err := os.Stat(apkPath)
+	if err != nil || info.IsDir() {
+		manifest := loadAppManifest()
+		if manifest.FallbackURL != "" && !strings.Contains(manifest.FallbackURL, "/v1/app/download") {
+			http.Redirect(w, r, manifest.FallbackURL, http.StatusFound)
+			return
+		}
+		writeError(w, http.StatusNotFound, "apk_not_found", "暂无可下载的安装包。", "", false)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	w.Header().Set("Content-Disposition", `attachment; filename="FitRelay-latest.apk"`)
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, apkPath)
 }
 
 func (s *server) demoStatus(w http.ResponseWriter, _ *http.Request) {
@@ -171,7 +263,7 @@ func (s *server) demoStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>随练 API 状态</title><style>
-	:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f6f6f3;color:#141413;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.wrap{max-width:860px;margin:0 auto;padding:56px 24px}.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:18px;letter-spacing:-.02em}.logo{display:grid;width:36px;height:36px;place-items:center;border-radius:10px;background:#141413;color:#fff;font-size:16px;font-weight:700}.ok{margin:56px 0 20px;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:#e9f5ef;color:#2a7b57;font-size:12px;font-weight:600;letter-spacing:.04em}.hero{font-size:44px;line-height:1.12;letter-spacing:-.035em;margin:0;max-width:640px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:36px}.card{padding:20px;border:1px solid #e5e5df;border-radius:14px;background:#fff}.card b{display:block;font-size:24px;color:#141413;font-variant-numeric:tabular-nums}.card span{display:block;margin-top:6px;color:#6e6e68;font-size:12px}.routes{margin-top:20px;padding:24px;border-radius:14px;background:#fff;border:1px solid #e5e5df}.routes h2{margin:0 0 12px;font-size:14px;color:#6e6e68;font-weight:600}.route{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid #efefea;color:#141413}.route code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#d94f2a}.route span{color:#6e6e68;font-size:13px}.footer{margin-top:20px;color:#6e6e68;font-size:12px;line-height:1.6}@media(max-width:650px){.hero{font-size:32px}.grid{grid-template-columns:1fr}.wrap{padding-top:32px}}</style></head><body><main class="wrap"><div class="brand"><span class="logo">随</span>随练 · API</div><div class="ok">● SERVICE HEALTHY</div><h1 class="hero">服务运行正常，<br>已准备好连接客户端。</h1><section class="grid"><div class="card"><b>OK</b><span>健康检查</span></div><div class="card"><b>%d</b><span>安装记录</span></div><div class="card"><b>SQLite</b><span>元数据存储</span></div></section><section class="routes"><h2>可用接口</h2><div class="route"><code>POST /v1/installations</code><span>API Key 验证</span></div><div class="route"><code>POST /v1/coach/plans</code><span>生成计划</span></div><div class="route"><code>POST /v1/coach/adjustments</code><span>调整计划</span></div><div class="route"><code>POST /v1/coach/summaries</code><span>事实总结</span></div><div class="route"><code>POST /v1/coach/transcribe</code><span>语音转写</span></div></section><p class="footer">计划引擎：%s<br>语音转写：%s</p></main></body></html>`, installations, aiStatus, voiceStatus)
+	:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f6f6f3;color:#141413;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.wrap{max-width:860px;margin:0 auto;padding:56px 24px}.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:18px;letter-spacing:-.02em}.logo{display:grid;width:36px;height:36px;place-items:center;border-radius:10px;background:#141413;color:#fff;font-size:16px;font-weight:700}.ok{margin:56px 0 20px;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:#e9f5ef;color:#2a7b57;font-size:12px;font-weight:600;letter-spacing:.04em}.hero{font-size:44px;line-height:1.12;letter-spacing:-.035em;margin:0;max-width:640px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:36px}.card{padding:20px;border:1px solid #e5e5df;border-radius:14px;background:#fff}.card b{display:block;font-size:24px;color:#141413;font-variant-numeric:tabular-nums}.card span{display:block;margin-top:6px;color:#6e6e68;font-size:12px}.routes{margin-top:20px;padding:24px;border-radius:14px;background:#fff;border:1px solid #e5e5df}.routes h2{margin:0 0 12px;font-size:14px;color:#6e6e68;font-weight:600}.route{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid #efefea;color:#141413}.route code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#d94f2a}.route span{color:#6e6e68;font-size:13px}.footer{margin-top:20px;color:#6e6e68;font-size:12px;line-height:1.6}@media(max-width:650px){.hero{font-size:32px}.grid{grid-template-columns:1fr}.wrap{padding-top:32px}}</style></head><body><main class="wrap"><div class="brand"><span class="logo">随</span>随练 · API</div><div class="ok">● SERVICE HEALTHY</div><h1 class="hero">服务运行正常，<br>已准备好连接客户端。</h1><section class="grid"><div class="card"><b>OK</b><span>健康检查</span></div><div class="card"><b>%d</b><span>安装记录</span></div><div class="card"><b>SQLite</b><span>元数据存储</span></div></section><section class="routes"><h2>可用接口</h2><div class="route"><code>POST /v1/installations</code><span>API Key 验证</span></div><div class="route"><code>POST /v1/coach/plans</code><span>生成计划</span></div><div class="route"><code>POST /v1/coach/adjustments</code><span>调整计划</span></div><div class="route"><code>POST /v1/coach/summaries</code><span>事实总结</span></div><div class="route"><code>POST /v1/coach/transcribe</code><span>语音转写</span></div><div class="route"><code>GET /v1/app/version</code><span>检查更新</span></div><div class="route"><code>GET /v1/app/download</code><span>下载安装包</span></div></section><p class="footer">计划引擎：%s<br>语音转写：%s</p></main></body></html>`, installations, aiStatus, voiceStatus)
 }
 
 func (s *server) install(w http.ResponseWriter, r *http.Request) {

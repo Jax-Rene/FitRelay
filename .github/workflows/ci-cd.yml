@@ -202,6 +202,58 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Download built APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fitrelay-android-${{ github.sha }}
+          path: fitrelay-apk
+
+      - name: Generate release manifest
+        env:
+          API_BASE_URL: ${{ vars.FITRELAY_API_BASE_URL || 'https://fitrelay-api.43-155-164-131.sslip.io' }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, re, subprocess
+
+          apk_path = "fitrelay-apk/app-arm64-v8a-release.apk"
+          with open(apk_path, "rb") as f:
+              data = f.read()
+          sha256 = hashlib.sha256(data).hexdigest()
+          size = len(data)
+
+          pubspec = open("mobile/pubspec.yaml", encoding="utf-8").read()
+          m = re.search(r"^version:\s*([^+\s]+)", pubspec, re.M)
+          version_name = m.group(1) if m else "1.0.0"
+
+          try:
+              notes = subprocess.check_output(
+                  ["git", "log", "-1", "--pretty=%s"], text=True
+              ).strip()
+          except Exception:
+              notes = "日常体验优化与问题修复。"
+
+          base_url = os.environ["API_BASE_URL"].rstrip("/")
+          repo = os.environ["REPOSITORY"]
+          manifest = {
+              "version_code": int(os.environ["RUN_NUMBER"]),
+              "version_name": version_name,
+              "commit": os.environ["COMMIT_SHA"][:7],
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "release_notes": notes,
+              "apk_size_bytes": size,
+              "apk_sha256": sha256,
+              "download_url": f"{base_url}/v1/app/download",
+              "fallback_url": f"https://github.com/{repo}/releases/download/latest-dev/FitRelay-latest.apk",
+          }
+          with open("services/api/release-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print("Generated manifest:", json.dumps(manifest, ensure_ascii=False))
+          PY
+
       - name: Prepare SSH
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -232,6 +284,9 @@ jobs:
           scp -i ~/.ssh/fitrelay \
             fitrelay-deploy.tar.gz \
             "$DEPLOY_USER@$DEPLOY_HOST:/tmp/fitrelay-${GITHUB_SHA}.tar.gz"
+          scp -i ~/.ssh/fitrelay \
+            fitrelay-apk/app-arm64-v8a-release.apk \
+            "$DEPLOY_USER@$DEPLOY_HOST:/tmp/fitrelay-latest-${GITHUB_SHA}.apk"
 
       - name: Activate deployment
         env:
@@ -244,9 +299,12 @@ jobs:
 
           release="/opt/fitrelay/releases/${FITRELAY_SHA}"
           archive="/tmp/fitrelay-${FITRELAY_SHA}.tar.gz"
+          apk_tmp="/tmp/fitrelay-latest-${FITRELAY_SHA}.apk"
 
-          mkdir -p "$release"
+          mkdir -p "$release" /opt/fitrelay/data
           tar -xzf "$archive" -C "$release"
+          install -m 644 "$apk_tmp" /opt/fitrelay/data/FitRelay-latest.apk
+          rm -f "$apk_tmp"
           ln -sfn "$release" /opt/fitrelay/current
 
           cd /opt/fitrelay/current/deploy
@@ -259,6 +317,8 @@ jobs:
             --retry 12 \
             --retry-delay 5 \
             http://127.0.0.1:18080/healthz
+
+          curl --fail http://127.0.0.1:18080/v1/app/version
 
           rm -f "$archive"
 

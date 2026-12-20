@@ -1,0 +1,11 @@
+{
+  "version_code": 1,
+  "version_name": "1.0.0",
+  "commit": "dev",
+  "published_at": "",
+  "release_notes": "日常体验优化与问题修复。",
+  "apk_size_bytes": 0,
+  "apk_sha256": "",
+  "download_url": "https://github.com/Jax-Rene/FitRelay/releases/download/latest-dev/FitRelay-latest.apk",
+  "fallback_url": "https://github.com/Jax-Rene/FitRelay/releases/download/latest-dev/FitRelay-latest.apk"
+}

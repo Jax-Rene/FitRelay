@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -745,4 +747,57 @@ func TestTranscribeEndpointGeminiSuccessAndFallback(t *testing.T) {
 			t.Fatalf("unexpected fallback paths=%v", paths)
 		}
 	})
+}
+
+func TestAppVersionAndDownload(t *testing.T) {
+	tmp := t.TempDir()
+	manifestPath := filepath.Join(tmp, "release-manifest.json")
+	apkPath := filepath.Join(tmp, "FitRelay-latest.apk")
+	manifestJSON := `{"version_code":42,"version_name":"1.0.0","commit":"abc1234","release_notes":"支持自动检查更新","apk_size_bytes":0,"apk_sha256":"deadbeef","download_url":"https://fitrelay-api.test/v1/app/download","fallback_url":"https://github.com/example/app.apk"}`
+	if err := os.WriteFile(manifestPath, []byte(manifestJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APP_RELEASE_MANIFEST_PATH", manifestPath)
+	t.Setenv("APP_APK_PATH", apkPath)
+
+	_, handler := testServer(t)
+
+	// When local APK does not exist, version swaps download_url to fallback_url and download redirects 302.
+	verResp := httptest.NewRecorder()
+	handler.ServeHTTP(verResp, httptest.NewRequest(http.MethodGet, "/v1/app/version", nil))
+	if verResp.Code != http.StatusOK {
+		t.Fatalf("version status=%d body=%s", verResp.Code, verResp.Body.String())
+	}
+	var got appReleaseManifest
+	if err := json.Unmarshal(verResp.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.VersionCode != 42 || got.DownloadURL != "https://github.com/example/app.apk" {
+		t.Fatalf("unexpected fallback manifest: %+v", got)
+	}
+	dlMissing := httptest.NewRecorder()
+	handler.ServeHTTP(dlMissing, httptest.NewRequest(http.MethodGet, "/v1/app/download", nil))
+	if dlMissing.Code != http.StatusFound || dlMissing.Header().Get("Location") != "https://github.com/example/app.apk" {
+		t.Fatalf("expected 302 fallback redirect, got %d loc=%q", dlMissing.Code, dlMissing.Header().Get("Location"))
+	}
+
+	// When local APK exists, version keeps primary download_url and fills size, download streams APK bytes.
+	apkBytes := []byte("fake-apk-binary-content")
+	if err := os.WriteFile(apkPath, apkBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	verResp2 := httptest.NewRecorder()
+	handler.ServeHTTP(verResp2, httptest.NewRequest(http.MethodGet, "/v1/app/version", nil))
+	var got2 appReleaseManifest
+	if err := json.Unmarshal(verResp2.Body.Bytes(), &got2); err != nil {
+		t.Fatal(err)
+	}
+	if got2.DownloadURL != "https://fitrelay-api.test/v1/app/download" || got2.APKSizeBytes != int64(len(apkBytes)) {
+		t.Fatalf("unexpected local manifest: %+v", got2)
+	}
+	dlResp := httptest.NewRecorder()
+	handler.ServeHTTP(dlResp, httptest.NewRequest(http.MethodGet, "/v1/app/download", nil))
+	if dlResp.Code != http.StatusOK || dlResp.Header().Get("Content-Type") != "application/vnd.android.package-archive" || dlResp.Body.String() != string(apkBytes) {
+		t.Fatalf("unexpected download response code=%d ct=%q len=%d", dlResp.Code, dlResp.Header().Get("Content-Type"), dlResp.Body.Len())
+	}
 }
