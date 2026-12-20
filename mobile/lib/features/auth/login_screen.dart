@@ -69,22 +69,22 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: BrandMark(size: 68, showTile: true),
                   ),
                   const SizedBox(height: 20),
-                  const Text(
+                  Text(
                     '随练',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 28,
                       fontWeight: FontWeight.w800,
-                      color: AppColors.text,
+                      color: context.colors.text,
                       letterSpacing: -0.6,
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const Text(
+                  Text(
                     '每次来，都知道怎么练。',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: AppColors.muted,
+                      color: context.colors.muted,
                       fontSize: 15,
                       height: 1.5,
                     ),
@@ -96,19 +96,19 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const Text(
+                        Text(
                           '个人访问密钥',
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w700,
-                            color: AppColors.text,
+                            color: context.colors.text,
                           ),
                         ),
                         const SizedBox(height: 4),
-                        const Text(
+                        Text(
                           '输入密钥即可开始训练',
                           style: TextStyle(
-                            color: AppColors.muted,
+                            color: context.colors.muted,
                             fontSize: 12,
                           ),
                         ),
@@ -124,17 +124,17 @@ class _LoginScreenState extends State<LoginScreen> {
                           onChanged: (_) {
                             if (_error != null) setState(() => _error = null);
                           },
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
-                            color: AppColors.text,
+                            color: context.colors.text,
                             fontFeatures: AppTextStyles.tabular,
                             letterSpacing: 0.6,
                           ),
                           decoration: InputDecoration(
                             hintText: '输入你的访问密钥',
                             filled: true,
-                            fillColor: AppColors.panelSoft,
+                            fillColor: context.colors.panelSoft,
                             errorText: _error,
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 16,
@@ -149,7 +149,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                     ? Icons.visibility_outlined
                                     : Icons.visibility_off_outlined,
                                 size: 19,
-                                color: AppColors.muted,
+                                color: context.colors.muted,
                               ),
                             ),
                           ),
@@ -159,7 +159,8 @@ class _LoginScreenState extends State<LoginScreen> {
                           key: const Key('login_submit'),
                           onPressed: _loading ? null : _submit,
                           style: FilledButton.styleFrom(
-                            backgroundColor: AppColors.accent,
+                            backgroundColor: context.colors.accent,
+                        foregroundColor: Colors.white,
                           ),
                           child: _loading
                               ? const SizedBox.square(
@@ -175,10 +176,10 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  const Center(
+                  Center(
                     child: Text(
                       '随时可在个人中心更换密钥',
-                      style: TextStyle(color: AppColors.muted, fontSize: 12),
+                      style: TextStyle(color: context.colors.muted, fontSize: 12),
                     ),
                   ),
                   const Spacer(flex: 1),

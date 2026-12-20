@@ -157,7 +157,7 @@ class _PlanScreenState extends State<PlanScreen> {
     final hasCardio = _plan.exercises.any((item) => item.isCardio);
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppColors.panel,
+      backgroundColor: context.colors.panel,
       builder: (sheetContext) => SafeArea(
         child: SingleChildScrollView(
           child: Padding(
@@ -171,15 +171,15 @@ class _PlanScreenState extends State<PlanScreen> {
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   '会保留核心动作并重新估算预计时长。',
-                  style: TextStyle(color: AppColors.muted, fontSize: 13),
+                  style: TextStyle(color: context.colors.muted, fontSize: 13),
                 ),
                 const SizedBox(height: 14),
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.edit_note_rounded,
-                    color: AppColors.text,
+                    color: context.colors.text,
                   ),
                   title: const Text('一句话调整'),
                   subtitle: const Text('例如：今天累了、换掉某动作或缩短时间'),
@@ -190,9 +190,9 @@ class _PlanScreenState extends State<PlanScreen> {
                   },
                 ),
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.spa_outlined,
-                    color: AppColors.sage,
+                    color: context.colors.sage,
                   ),
                   title: const Text('轻松一点'),
                   subtitle: const Text('减少组数并小幅下调参考重量'),
@@ -203,9 +203,9 @@ class _PlanScreenState extends State<PlanScreen> {
                   },
                 ),
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.directions_run_rounded,
-                    color: AppColors.accent,
+                    color: context.colors.accent,
                   ),
                   title: Text(hasCardio ? '取消有氧部分' : '添加 15 分钟有氧'),
                   trailing: const Icon(Icons.chevron_right),
@@ -215,9 +215,9 @@ class _PlanScreenState extends State<PlanScreen> {
                   },
                 ),
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.add_circle_outline_rounded,
-                    color: AppColors.indigo,
+                    color: context.colors.indigo,
                   ),
                   title: const Text('从动作库添加动作'),
                   trailing: const Icon(Icons.chevron_right_rounded),
@@ -227,13 +227,13 @@ class _PlanScreenState extends State<PlanScreen> {
                   },
                 ),
                 ListTile(
-                  leading: const Icon(Icons.timer_outlined, color: AppColors.muted),
+                  leading: Icon(Icons.timer_outlined, color: context.colors.muted),
                   title: const Text('缩短到 30 分钟'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _shorten(30),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.bolt_rounded, color: AppColors.muted),
+                  leading: Icon(Icons.bolt_rounded, color: context.colors.muted),
                   title: const Text('临时只剩 15 分钟'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _shorten(15),
@@ -257,7 +257,7 @@ class _PlanScreenState extends State<PlanScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('今日计划'),
-        backgroundColor: AppColors.background,
+        backgroundColor: context.colors.background,
       ),
       body: SafeArea(
         top: false,
@@ -280,8 +280,8 @@ class _PlanScreenState extends State<PlanScreen> {
                           ),
                           decoration: BoxDecoration(
                             color: _plan.source == 'local_fallback'
-                                ? AppColors.amberSoft
-                                : AppColors.accentSoft,
+                                ? context.colors.amberSoft
+                                : context.colors.accentSoft,
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
@@ -292,8 +292,8 @@ class _PlanScreenState extends State<PlanScreen> {
                                 : '今日推荐',
                             style: TextStyle(
                               color: _plan.source == 'local_fallback'
-                                  ? AppColors.amber
-                                  : AppColors.accent,
+                                  ? context.colors.amber
+                                  : context.colors.accent,
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                             ),
@@ -302,8 +302,8 @@ class _PlanScreenState extends State<PlanScreen> {
                         const SizedBox(height: 8),
                         Text(
                           _plan.title,
-                          style: const TextStyle(
-                            color: AppColors.text,
+                          style: TextStyle(
+                            color: context.colors.text,
                             fontSize: 22,
                             height: 1.2,
                             fontWeight: FontWeight.w800,
@@ -313,8 +313,8 @@ class _PlanScreenState extends State<PlanScreen> {
                         const SizedBox(height: 4),
                         Text(
                           _plan.goalSummary,
-                          style: const TextStyle(
-                            color: AppColors.muted,
+                          style: TextStyle(
+                            color: context.colors.muted,
                             fontSize: 13,
                             height: 1.4,
                           ),
@@ -326,8 +326,8 @@ class _PlanScreenState extends State<PlanScreen> {
                               child: MetricPill(
                                 value: '${_plan.estimatedMinutes}',
                                 label: '预计分钟',
-                                tint: AppColors.accentSoft,
-                                valueColor: AppColors.accent,
+                                tint: context.colors.accentSoft,
+                                valueColor: context.colors.accent,
                                 valueFontSize: 20,
                               ),
                             ),
@@ -336,8 +336,8 @@ class _PlanScreenState extends State<PlanScreen> {
                               child: MetricPill(
                                 value: '$sets',
                                 label: '力量组',
-                                tint: AppColors.indigoSoft,
-                                valueColor: AppColors.indigo,
+                                tint: context.colors.indigoSoft,
+                                valueColor: context.colors.indigo,
                                 valueFontSize: 20,
                               ),
                             ),
@@ -346,8 +346,8 @@ class _PlanScreenState extends State<PlanScreen> {
                               child: MetricPill(
                                 value: '$cardioMinutes',
                                 label: '有氧分钟',
-                                tint: AppColors.sageSoft,
-                                valueColor: AppColors.sage,
+                                tint: context.colors.sageSoft,
+                                valueColor: context.colors.sage,
                                 valueFontSize: 20,
                               ),
                             ),
@@ -362,23 +362,23 @@ class _PlanScreenState extends State<PlanScreen> {
                               vertical: 8,
                             ),
                             decoration: BoxDecoration(
-                              color: AppColors.panelSoft,
+                              color: context.colors.panelSoft,
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(
+                                Icon(
                                   Icons.tips_and_updates_outlined,
                                   size: 15,
-                                  color: AppColors.accent,
+                                  color: context.colors.accent,
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
                                     _plan.coachMessage,
-                                    style: const TextStyle(
-                                      color: AppColors.text,
+                                    style: TextStyle(
+                                      color: context.colors.text,
                                       fontSize: 12,
                                       height: 1.4,
                                     ),
@@ -398,13 +398,13 @@ class _PlanScreenState extends State<PlanScreen> {
                               vertical: 7,
                             ),
                             decoration: BoxDecoration(
-                              color: AppColors.amberSoft,
+                              color: context.colors.amberSoft,
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Text(
                               _plan.fallbackNotice!,
-                              style: const TextStyle(
-                                color: AppColors.amber,
+                              style: TextStyle(
+                                color: context.colors.amber,
                                 fontSize: 12,
                               ),
                             ),
@@ -437,10 +437,10 @@ class _PlanScreenState extends State<PlanScreen> {
             Container(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
               decoration: BoxDecoration(
-                color: AppColors.panel,
+                color: context.colors.panel,
                 boxShadow: [
                   BoxShadow(
-                    color: const Color(0xFF0F172A).withValues(alpha: 0.06),
+                    color: context.colors.barShadowColor,
                     blurRadius: 16,
                     offset: const Offset(0, -4),
                   ),
@@ -470,7 +470,8 @@ class _PlanScreenState extends State<PlanScreen> {
                               ),
                             ),
                       style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.accent,
+                        backgroundColor: context.colors.accent,
+                        foregroundColor: Colors.white,
                       ),
                       child: const Text('开始训练  →'),
                     ),
@@ -556,7 +557,7 @@ class _ExerciseCard extends StatelessWidget {
           child: Container(
             width: 70,
             height: 70,
-            color: AppColors.panelSoft,
+            color: Colors.white,
             child: Image.asset(
               exerciseImageAsset(exercise.slug),
               width: 70,
@@ -574,10 +575,10 @@ class _ExerciseCard extends StatelessWidget {
                 exercise.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontWeight: FontWeight.w800,
                   fontSize: 16,
-                  color: AppColors.text,
+                  color: context.colors.text,
                   letterSpacing: -0.2,
                 ),
               ),
@@ -586,8 +587,8 @@ class _ExerciseCard extends StatelessWidget {
                 exercise.isCardio
                     ? '${exercise.cardioMinutes} 分钟 · 可以说完整句子的强度'
                     : '${exercise.sets} 组 × ${exercise.repsMin}–${exercise.repsMax} 次 · 休 ${exercise.restSeconds} 秒',
-                style: const TextStyle(
-                  color: AppColors.muted,
+                style: TextStyle(
+                  color: context.colors.muted,
                   fontSize: 12,
                   fontFeatures: AppTextStyles.tabular,
                 ),
@@ -597,8 +598,8 @@ class _ExerciseCard extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: exercise.isCardio
-                      ? AppColors.sageSoft
-                      : AppColors.accentSoft,
+                      ? context.colors.sageSoft
+                      : context.colors.accentSoft,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
@@ -609,8 +610,8 @@ class _ExerciseCard extends StatelessWidget {
                       : '从轻重量开始探索',
                   style: TextStyle(
                     color: exercise.isCardio
-                        ? AppColors.sage
-                        : AppColors.accent,
+                        ? context.colors.sage
+                        : context.colors.accent,
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
                     fontFeatures: AppTextStyles.tabular,
@@ -623,7 +624,7 @@ class _ExerciseCard extends StatelessWidget {
         IconButton(
           tooltip: '调整${exercise.name}',
           onPressed: () => _showExerciseMenu(context),
-          icon: const Icon(Icons.more_horiz_rounded, color: AppColors.muted),
+          icon: Icon(Icons.more_horiz_rounded, color: context.colors.muted),
         ),
       ],
     ),
@@ -632,7 +633,7 @@ class _ExerciseCard extends StatelessWidget {
   void _showExerciseMenu(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppColors.panel,
+      backgroundColor: context.colors.panel,
       builder: (sheetContext) => SafeArea(
         child: SingleChildScrollView(
           child: Padding(
@@ -658,8 +659,8 @@ class _ExerciseCard extends StatelessWidget {
                       children: [
                         Text(
                           '第 ${index + 1} 个动作',
-                          style: const TextStyle(
-                            color: AppColors.accent,
+                          style: TextStyle(
+                            color: context.colors.accent,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                           ),
@@ -677,9 +678,9 @@ class _ExerciseCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     Icons.swap_horiz_rounded,
-                    color: AppColors.sage,
+                    color: context.colors.sage,
                   ),
                   title: const Text('替换动作'),
                   subtitle: const Text('按肌群、器械筛选并查看演示'),
@@ -687,14 +688,14 @@ class _ExerciseCard extends StatelessWidget {
                   onTap: () => _openLibrary(context, sheetContext),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.tune, color: AppColors.accent),
+                  leading: Icon(Icons.tune, color: context.colors.accent),
                   title: const Text('调整重量或组数'),
                   subtitle: const Text('只修改这个动作'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _openAdjustment(context, sheetContext),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.close, color: AppColors.danger),
+                  leading: Icon(Icons.close, color: context.colors.danger),
                   title: const Text('从计划中移除'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _confirmRemove(context, sheetContext),
@@ -734,7 +735,7 @@ class _ExerciseCard extends StatelessWidget {
     var step = load < 20 ? 2.5 : 5.0;
     final updated = await showModalBottomSheet<WorkoutExercise>(
       context: pageContext,
-      backgroundColor: AppColors.panel,
+      backgroundColor: pageContext.colors.panel,
       builder: (context) => StatefulBuilder(
         builder: (context, setSheetState) => SafeArea(
           child: Padding(
@@ -848,7 +849,7 @@ class _AdjustmentRow extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
     decoration: BoxDecoration(
-      color: AppColors.panelSoft,
+      color: context.colors.panelSoft,
       borderRadius: BorderRadius.circular(14),
     ),
     child: Row(

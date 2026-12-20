@@ -125,6 +125,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final progress = _total > 0 ? (_received / _total).clamp(0.0, 1.0) : null;
     final percent = progress != null ? (progress * 100).round() : null;
 
@@ -150,14 +151,14 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                     vertical: 3,
                   ),
                   decoration: BoxDecoration(
-                    color: AppColors.accentSoft,
+                    color: c.accentSoft,
                     borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: AppColors.accentBorder),
+                    border: Border.all(color: c.accentBorder),
                   ),
                   child: Text(
                     'v${_release.versionName} · Build ${effectiveBuildNumber(_release.versionCode)}',
-                    style: const TextStyle(
-                      color: AppColors.accent,
+                    style: TextStyle(
+                      color: c.accent,
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                       fontFeatures: AppTextStyles.tabular,
@@ -167,8 +168,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 const SizedBox(width: 8),
                 Text(
                   _release.formattedSize,
-                  style: const TextStyle(
-                    color: AppColors.muted,
+                  style: TextStyle(
+                    color: c.muted,
                     fontSize: 12,
                     fontFeatures: AppTextStyles.tabular,
                   ),
@@ -179,8 +180,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             if (_phase == _UpdatePhase.idle) ...[
               Text(
                 _release.releaseNotes,
-                style: const TextStyle(
-                  color: AppColors.text,
+                style: TextStyle(
+                  color: c.text,
                   fontSize: 14,
                   height: 1.5,
                 ),
@@ -188,8 +189,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
               const SizedBox(height: 8),
               Text(
                 '当前版本：${widget.result.current.displayLabel}',
-                style: const TextStyle(
-                  color: AppColors.muted,
+                style: TextStyle(
+                  color: c.muted,
                   fontSize: 12,
                   fontFeatures: AppTextStyles.tabular,
                 ),
@@ -198,25 +199,25 @@ class _UpdateDialogState extends State<_UpdateDialog> {
               LinearProgressIndicator(
                 value: progress,
                 minHeight: 3,
-                backgroundColor: AppColors.line,
-                color: AppColors.accent,
+                backgroundColor: c.line,
+                color: c.accent,
               ),
               const SizedBox(height: 10),
               Text(
                 _total > 0
                     ? '${_formatBytes(_received)} / ${_formatBytes(_total)} MB  (${percent ?? 0}%)'
                     : '已下载 ${_formatBytes(_received)} MB',
-                style: const TextStyle(
-                  color: AppColors.muted,
+                style: TextStyle(
+                  color: c.muted,
                   fontSize: 13,
                   fontFeatures: AppTextStyles.tabular,
                 ),
               ),
             ] else if (_phase == _UpdatePhase.permissionRequired) ...[
-              const Text(
+              Text(
                 '安装包已下载完成。请在系统设置中允许「随练」安装未知来源应用，返回后点击下方按钮即可继续安装。',
                 style: TextStyle(
-                  color: AppColors.text,
+                  color: c.text,
                   fontSize: 14,
                   height: 1.5,
                 ),
@@ -224,8 +225,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             ] else ...[
               Text(
                 _error ?? '更新失败，请稍后重试或改用浏览器下载。',
-                style: const TextStyle(
-                  color: AppColors.danger,
+                style: TextStyle(
+                  color: c.danger,
                   fontSize: 14,
                   height: 1.5,
                 ),
@@ -237,9 +238,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           _UpdatePhase.idle => [
             TextButton(
               onPressed: _skip,
-              child: const Text(
+              child: Text(
                 '忽略此版本',
-                style: TextStyle(color: AppColors.muted),
+                style: TextStyle(color: c.muted),
               ),
             ),
             TextButton(

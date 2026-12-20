@@ -5,13 +5,13 @@ import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
 
-/// Soft elevated pure-white consumer card inspired by Apple Health / Bevel / Hevy.
+/// Soft elevated consumer card inspired by Apple Health / Bevel / Hevy.
 class SoftCard extends StatelessWidget {
   const SoftCard({
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(18),
-    this.color = AppColors.panel,
+    this.color,
     this.borderRadius = 20,
     this.borderColor,
     this.onTap,
@@ -19,22 +19,23 @@ class SoftCard extends StatelessWidget {
 
   final Widget child;
   final EdgeInsetsGeometry padding;
-  final Color color;
+  final Color? color;
   final double borderRadius;
   final Color? borderColor;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final radius = BorderRadius.circular(borderRadius);
     final decoration = BoxDecoration(
-      color: color,
+      color: color ?? c.panel,
       borderRadius: radius,
       border: Border.all(
-        color: borderColor ?? const Color(0xFFECEEF2),
+        color: borderColor ?? c.cardBorder,
         width: borderColor != null ? 1.0 : 0.75,
       ),
-      boxShadow: AppShadows.card,
+      boxShadow: c.cardShadows,
     );
     if (onTap == null) {
       return Container(padding: padding, decoration: decoration, child: child);
@@ -60,23 +61,24 @@ class MetricPill extends StatelessWidget {
     super.key,
     required this.value,
     required this.label,
-    this.tint = AppColors.panelSoft,
-    this.valueColor = AppColors.text,
+    this.tint,
+    this.valueColor,
     this.valueFontSize = 22,
   });
 
   final String value;
   final String label;
-  final Color tint;
-  final Color valueColor;
+  final Color? tint;
+  final Color? valueColor;
   final double valueFontSize;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
       decoration: BoxDecoration(
-        color: tint,
+        color: tint ?? c.panelSoft,
         borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
@@ -91,7 +93,7 @@ class MetricPill extends StatelessWidget {
                 fontSize: valueFontSize,
                 height: 1.15,
                 fontWeight: FontWeight.w800,
-                color: valueColor,
+                color: valueColor ?? c.text,
                 letterSpacing: -0.4,
                 fontFeatures: AppTextStyles.tabular,
               ),
@@ -102,8 +104,8 @@ class MetricPill extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: AppColors.muted,
+            style: TextStyle(
+              color: c.muted,
               fontSize: 11,
               fontWeight: FontWeight.w500,
             ),
@@ -114,7 +116,7 @@ class MetricPill extends StatelessWidget {
   }
 }
 
-/// Clean consumer section header (no red slashes, no numbered prefixes).
+/// Clean consumer section header.
 class EditorialSectionHeader extends StatelessWidget {
   const EditorialSectionHeader({
     super.key,
@@ -131,6 +133,7 @@ class EditorialSectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -139,10 +142,10 @@ class EditorialSectionHeader extends StatelessWidget {
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 17,
               fontWeight: FontWeight.w800,
-              color: AppColors.text,
+              color: c.text,
               letterSpacing: -0.3,
             ),
           ),
@@ -151,8 +154,8 @@ class EditorialSectionHeader extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             meta!,
-            style: const TextStyle(
-              color: AppColors.muted,
+            style: TextStyle(
+              color: c.muted,
               fontSize: 12,
               fontWeight: FontWeight.w500,
             ),
@@ -182,6 +185,7 @@ class HairlineMetricStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     return Row(
       children: [
         for (var i = 0; i < items.length; i++) ...[
@@ -194,8 +198,8 @@ class HairlineMetricStrip extends StatelessWidget {
               ),
               decoration: BoxDecoration(
                 color: i == 0 && accentFirst != null
-                    ? AppColors.accentSoft
-                    : AppColors.panelSoft,
+                    ? c.accentSoft
+                    : c.panelSoft,
                 borderRadius: BorderRadius.circular(14),
               ),
               child: Column(
@@ -213,7 +217,7 @@ class HairlineMetricStrip extends StatelessWidget {
                         letterSpacing: -0.4,
                         color: i == 0 && accentFirst != null
                             ? accentFirst!
-                            : AppColors.text,
+                            : c.text,
                         fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
@@ -223,8 +227,8 @@ class HairlineMetricStrip extends StatelessWidget {
                     items[i].label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.muted,
+                    style: TextStyle(
+                      color: c.muted,
                       fontSize: 11,
                       fontWeight: FontWeight.w500,
                     ),
@@ -244,18 +248,19 @@ class CadenceProgressBar extends StatelessWidget {
   const CadenceProgressBar({
     super.key,
     required this.value,
-    this.activeColor = AppColors.accent,
-    this.trackColor = AppColors.backgroundRaised,
+    this.activeColor,
+    this.trackColor,
     this.height = 6,
   });
 
   final double value;
-  final Color activeColor;
-  final Color trackColor;
+  final Color? activeColor;
+  final Color? trackColor;
   final double height;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final clamped = value.clamp(0.0, 1.0);
     return LayoutBuilder(
       builder: (context, constraints) => ClipRRect(
@@ -263,7 +268,7 @@ class CadenceProgressBar extends StatelessWidget {
         child: Container(
           height: height,
           width: double.infinity,
-          color: trackColor,
+          color: trackColor ?? c.backgroundRaised,
           alignment: Alignment.centerLeft,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 240),
@@ -271,7 +276,7 @@ class CadenceProgressBar extends StatelessWidget {
             width: constraints.maxWidth * clamped,
             height: height,
             decoration: BoxDecoration(
-              color: activeColor,
+              color: activeColor ?? c.accent,
               borderRadius: BorderRadius.circular(height),
             ),
           ),
@@ -306,6 +311,7 @@ class _TactileScaleRulerState extends State<TactileScaleRuler> {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onHorizontalDragStart: (_) => _accumulatedDx = 0,
@@ -331,6 +337,7 @@ class _TactileScaleRulerState extends State<TactileScaleRuler> {
             max: widget.max,
             pxPerUnit: _pxPerUnit,
             fontFamily: DefaultTextStyle.of(context).style.fontFamily,
+            palette: c,
           ),
         ),
       ),
@@ -344,6 +351,7 @@ class _ScaleRulerPainter extends CustomPainter {
     required this.min,
     required this.max,
     required this.pxPerUnit,
+    required this.palette,
     this.fontFamily,
   });
 
@@ -351,6 +359,7 @@ class _ScaleRulerPainter extends CustomPainter {
   final int min;
   final int max;
   final double pxPerUnit;
+  final AppPalette palette;
   final String? fontFamily;
 
   @override
@@ -362,7 +371,7 @@ class _ScaleRulerPainter extends CustomPainter {
       Offset(0, baselineY),
       Offset(size.width, baselineY),
       Paint()
-        ..color = AppColors.line
+        ..color = palette.line
         ..strokeWidth = 1,
     );
 
@@ -384,7 +393,7 @@ class _ScaleRulerPainter extends CustomPainter {
       final alpha = (1.0 - distanceRatio * distanceRatio * 0.85).clamp(0.0, 1.0);
 
       final paint = Paint()
-        ..color = (isMajor5 ? AppColors.text : AppColors.lineStrong).withValues(
+        ..color = (isMajor5 ? palette.text : palette.lineStrong).withValues(
           alpha: (isMajor5 ? 0.55 : 0.9) * alpha,
         )
         ..strokeWidth = isMajor10 ? 1.8 : 1.1
@@ -402,7 +411,7 @@ class _ScaleRulerPainter extends CustomPainter {
             text: '$u',
             style: TextStyle(
               fontFamily: fontFamily,
-              color: AppColors.muted.withValues(alpha: alpha),
+              color: palette.muted.withValues(alpha: alpha),
               fontSize: 10,
               fontWeight: FontWeight.w600,
               fontFeatures: AppTextStyles.tabular,
@@ -416,7 +425,7 @@ class _ScaleRulerPainter extends CustomPainter {
 
     // Coral center indicator pill
     final needlePaint = Paint()
-      ..color = AppColors.accent
+      ..color = palette.accent
       ..strokeWidth = 3.0
       ..strokeCap = StrokeCap.round;
     canvas.drawLine(
@@ -427,7 +436,7 @@ class _ScaleRulerPainter extends CustomPainter {
     canvas.drawCircle(
       Offset(centerX, baselineY - 39),
       3.5,
-      Paint()..color = AppColors.accent,
+      Paint()..color = palette.accent,
     );
   }
 
@@ -436,5 +445,6 @@ class _ScaleRulerPainter extends CustomPainter {
       oldDelegate.value != value ||
       oldDelegate.min != min ||
       oldDelegate.max != max ||
-      oldDelegate.fontFamily != fontFamily;
+      oldDelegate.fontFamily != fontFamily ||
+      oldDelegate.palette != palette;
 }

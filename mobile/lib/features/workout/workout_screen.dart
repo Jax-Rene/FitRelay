@@ -231,7 +231,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   void _showRest({required int seconds, int? endsAtMs}) {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppColors.panel,
+      backgroundColor: context.colors.panel,
       builder: (context) => _RestCountdownSheet(
         seconds: seconds,
         restEndsAtMs: endsAtMs,
@@ -366,8 +366,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       ? progress
                       : (_exerciseIndex + (currentSet / _exercise.sets)) /
                             _exercises.length,
-                  activeColor: AppColors.accent,
-                  trackColor: AppColors.backgroundRaised,
+                  activeColor: context.colors.accent,
+                  trackColor: context.colors.backgroundRaised,
                   height: 6,
                 ),
               ),
@@ -380,8 +380,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       children: [
                         Text(
                           '动作 ${_exerciseIndex + 1} / ${_exercises.length}',
-                          style: const TextStyle(
-                            color: AppColors.muted,
+                          style: TextStyle(
+                            color: context.colors.muted,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                             fontFeatures: AppTextStyles.tabular,
@@ -420,7 +420,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                 child: Container(
                                   width: 72,
                                   height: 72,
-                                  color: AppColors.panelSoft,
+                                  color: Colors.white,
                                   child: Image.asset(
                                     exerciseImageAsset(_exercise.slug),
                                     width: 72,
@@ -439,11 +439,11 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                     _exercise.name,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 18,
                                       height: 1.2,
                                       fontWeight: FontWeight.w800,
-                                      color: AppColors.text,
+                                      color: context.colors.text,
                                       letterSpacing: -0.3,
                                     ),
                                   ),
@@ -455,8 +455,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                       '${capability.typicalEffort != null ? ' · ${capability.typicalEffort!.label}' : ''}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: AppColors.accent,
+                                      style: TextStyle(
+                                        color: context.colors.accent,
                                         fontSize: 11,
                                         fontWeight: FontWeight.w700,
                                         fontFeatures: AppTextStyles.tabular,
@@ -468,8 +468,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                     _exercise.cue,
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: AppColors.muted,
+                                    style: TextStyle(
+                                      color: context.colors.muted,
                                       fontSize: 12,
                                       height: 1.35,
                                     ),
@@ -495,10 +495,10 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(999),
                                 color: (i + 1) < currentSet
-                                    ? AppColors.sage
+                                    ? context.colors.sage
                                     : (i + 1) == currentSet
-                                    ? AppColors.accent
-                                    : AppColors.backgroundRaised,
+                                    ? context.colors.accent
+                                    : context.colors.backgroundRaised,
                               ),
                             ),
                           ),
@@ -511,8 +511,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       children: [
                         Text(
                           '第 $currentSet 组，共 ${_exercise.sets} 组',
-                          style: const TextStyle(
-                            color: AppColors.text,
+                          style: TextStyle(
+                            color: context.colors.text,
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
                             fontFeatures: AppTextStyles.tabular,
@@ -522,8 +522,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                           _exercise.isCardio
                               ? '${_exercise.cardioMinutes} 分钟'
                               : '目标 ${_exercise.repsMin}–${_exercise.repsMax} 次',
-                          style: const TextStyle(
-                            color: AppColors.muted,
+                          style: TextStyle(
+                            color: context.colors.muted,
                             fontSize: 12,
                             fontFeatures: AppTextStyles.tabular,
                           ),
@@ -548,13 +548,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                   vertical: 2,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: AppColors.accentSoft,
+                                  color: context.colors.accentSoft,
                                   borderRadius: BorderRadius.circular(999),
                                 ),
                                 child: Text(
                                   '±${_fmtWeight(_weightStep)}',
-                                  style: const TextStyle(
-                                    color: AppColors.accent,
+                                  style: TextStyle(
+                                    color: context.colors.accent,
                                     fontSize: 11,
                                     fontWeight: FontWeight.w700,
                                     fontFeatures: AppTextStyles.tabular,
@@ -612,17 +612,17 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       borderRadius: 16,
                       child: Row(
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.timer_outlined,
                             size: 16,
-                            color: AppColors.muted,
+                            color: context.colors.muted,
                           ),
                           const SizedBox(width: 6),
-                          const Expanded(
+                          Expanded(
                             child: Text(
                               '组间休息',
                               style: TextStyle(
-                                color: AppColors.text,
+                                color: context.colors.text,
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -647,10 +647,10 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                             child: Text(
                               '$currentRest 秒',
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 14,
-                                color: AppColors.text,
+                                color: context.colors.text,
                                 fontFeatures: AppTextStyles.tabular,
                               ),
                             ),
@@ -676,10 +676,10 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                     // Effort row
                     Row(
                       children: [
-                        const Text(
+                        Text(
                           '体感',
                           style: TextStyle(
-                            color: AppColors.muted,
+                            color: context.colors.muted,
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                           ),
@@ -714,7 +714,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                     FilledButton(
                       onPressed: _adjusting ? null : _completeSet,
                       style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.accent,
+                        backgroundColor: context.colors.accent,
+                        foregroundColor: Colors.white,
                         minimumSize: const Size.fromHeight(54),
                       ),
                       child: const Text('完成本组'),
@@ -772,14 +773,14 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               const SizedBox(height: 4),
               Text(
                 _exercise.name,
-                style: const TextStyle(color: AppColors.muted),
+                style: TextStyle(color: context.colors.muted),
               ),
               const SizedBox(height: 12),
               ListTile(
                 minTileHeight: 54,
-                leading: const Icon(
+                leading: Icon(
                   Icons.swap_horiz_rounded,
-                  color: AppColors.sage,
+                  color: context.colors.sage,
                 ),
                 title: const Text('替换动作'),
                 trailing: const Icon(Icons.chevron_right_rounded),
@@ -790,9 +791,9 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               ),
               ListTile(
                 minTileHeight: 54,
-                leading: const Icon(
+                leading: Icon(
                   Icons.remove_circle_outline_rounded,
-                  color: AppColors.accent,
+                  color: context.colors.accent,
                 ),
                 title: const Text('减少一组'),
                 subtitle: Text('当前目标 ${_exercise.sets} 组'),
@@ -804,9 +805,9 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               ),
               ListTile(
                 minTileHeight: 54,
-                leading: const Icon(
+                leading: Icon(
                   Icons.skip_next_rounded,
-                  color: AppColors.amber,
+                  color: context.colors.amber,
                 ),
                 title: const Text('结束动作'),
                 trailing: const Icon(Icons.chevron_right_rounded),
@@ -953,7 +954,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     final result = await showModalBottomSheet<(String, int?, String?, String?)>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.panel,
+      backgroundColor: context.colors.panel,
       builder: (sheetContext) => Padding(
         padding: EdgeInsets.only(
           bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
@@ -970,9 +971,9 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   '已完成的组数不会被重置，只会调整剩下的动作。',
-                  style: TextStyle(color: AppColors.muted, fontSize: 12),
+                  style: TextStyle(color: context.colors.muted, fontSize: 12),
                 ),
                 const SizedBox(height: 14),
                 Wrap(
@@ -1041,8 +1042,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                     IconButton.filled(
                       tooltip: '语音输入',
                       style: IconButton.styleFrom(
-                        backgroundColor: AppColors.accentSoft,
-                        foregroundColor: AppColors.accent,
+                        backgroundColor: context.colors.accentSoft,
+                        foregroundColor: context.colors.accent,
                       ),
                       onPressed: () async {
                         final transcript = await showVoiceRecordSheet(
@@ -1090,7 +1091,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   void _showExerciseList() {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: AppColors.panel,
+      backgroundColor: context.colors.panel,
       builder: (context) => SafeArea(
         child: ListView(
           shrinkWrap: true,
@@ -1112,11 +1113,11 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 selected: idx == _exerciseIndex,
                 leading: CircleAvatar(
                   backgroundColor: doneSets >= ex.sets
-                      ? AppColors.sageSoft
-                      : AppColors.panelSoft,
+                      ? context.colors.sageSoft
+                      : context.colors.panelSoft,
                   foregroundColor: doneSets >= ex.sets
-                      ? AppColors.sage
-                      : AppColors.text,
+                      ? context.colors.sage
+                      : context.colors.text,
                   child: Text(doneSets >= ex.sets ? '✓' : '${idx + 1}'),
                 ),
                 title: Text(ex.name),
@@ -1174,8 +1175,8 @@ class _StepperMetricCard extends StatelessWidget {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: AppColors.muted,
+                style: TextStyle(
+                  color: context.colors.muted,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1195,11 +1196,11 @@ class _StepperMetricCard extends StatelessWidget {
               Text(
                 value,
                 maxLines: 1,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 38,
                   height: 1.0,
                   fontWeight: FontWeight.w800,
-                  color: AppColors.text,
+                  color: context.colors.text,
                   letterSpacing: -1.2,
                   fontFeatures: AppTextStyles.tabular,
                 ),
@@ -1208,10 +1209,10 @@ class _StepperMetricCard extends StatelessWidget {
               Text(
                 unit,
                 maxLines: 1,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.muted,
+                  color: context.colors.muted,
                 ),
               ),
             ],
@@ -1238,7 +1239,7 @@ class _CircleStepButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-    color: AppColors.panelSoft,
+    color: context.colors.panelSoft,
     shape: const CircleBorder(),
     child: InkWell(
       onTap: onTap,
@@ -1246,7 +1247,7 @@ class _CircleStepButton extends StatelessWidget {
       child: SizedBox(
         width: 42,
         height: 42,
-        child: Icon(icon, size: 20, color: AppColors.text),
+        child: Icon(icon, size: 20, color: context.colors.text),
       ),
     ),
   );
@@ -1359,7 +1360,7 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
             Text(
               finished ? '休息完成' : '休息中',
               style: TextStyle(
-                color: finished ? AppColors.sage : AppColors.muted,
+                color: finished ? context.colors.sage : context.colors.muted,
                 fontWeight: FontWeight.w700,
                 fontSize: 13,
               ),
@@ -1368,7 +1369,7 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
             Text(
               '$_remainingSeconds 秒',
               style: TextStyle(
-                color: finished ? AppColors.sage : AppColors.text,
+                color: finished ? context.colors.sage : context.colors.text,
                 fontSize: 48,
                 fontWeight: FontWeight.w800,
                 fontFeatures: AppTextStyles.tabular,
@@ -1377,14 +1378,14 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
             const SizedBox(height: 16),
             CadenceProgressBar(
               value: progress,
-              activeColor: finished ? AppColors.sage : AppColors.accent,
-              trackColor: AppColors.backgroundRaised,
+              activeColor: finished ? context.colors.sage : context.colors.accent,
+              trackColor: context.colors.backgroundRaised,
               height: 6,
             ),
             const SizedBox(height: 10),
             Text(
               finished ? '提示音已响，可以开始下一组' : '倒计时结束后会响铃提醒',
-              style: const TextStyle(color: AppColors.muted, fontSize: 13),
+              style: TextStyle(color: context.colors.muted, fontSize: 13),
             ),
             const SizedBox(height: 22),
             FilledButton(

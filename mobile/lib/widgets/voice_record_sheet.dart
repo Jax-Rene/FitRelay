@@ -350,6 +350,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
         ? '录音中 · 结束后转写'
         : '正在连接实时转写…';
 
+    final c = context.colors;
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(22, 8, 22, 24),
@@ -365,10 +366,10 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                       : _phase == _VoicePhase.error
                       ? '暂时无法识别'
                       : '听你说今天的状态',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w800,
-                    color: AppColors.text,
+                    color: c.text,
                     letterSpacing: -0.3,
                   ),
                 ),
@@ -376,10 +377,10 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                 if (_phase == _VoicePhase.recording)
                   Text(
                     _formatDuration(_elapsedSeconds),
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.accent,
+                      color: c.accent,
                       fontFeatures: AppTextStyles.tabular,
                     ),
                   ),
@@ -391,9 +392,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                   ? (_error ?? '请重试或改用文字输入。')
                   : widget.prompt,
               style: TextStyle(
-                color: _phase == _VoicePhase.error
-                    ? AppColors.danger
-                    : AppColors.muted,
+                color: _phase == _VoicePhase.error ? c.danger : c.muted,
                 fontSize: 13,
                 height: 1.45,
               ),
@@ -404,29 +403,29 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
               constraints: const BoxConstraints(minHeight: 84),
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: AppColors.panelSoft,
+                color: c.panelSoft,
                 borderRadius: BorderRadius.circular(18),
                 border: Border.all(
                   color: _liveReady && _phase == _VoicePhase.recording
-                      ? AppColors.accentBorder
-                      : AppColors.line,
+                      ? c.accentBorder
+                      : c.line,
                 ),
               ),
               child: _phase == _VoicePhase.error
-                  ? const Center(
+                  ? Center(
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
                             Icons.mic_off_outlined,
                             size: 18,
-                            color: AppColors.danger,
+                            color: c.danger,
                           ),
-                          SizedBox(width: 8),
+                          const SizedBox(width: 8),
                           Text(
                             '未保存录音文件，可直接重试',
                             style: TextStyle(
-                              color: AppColors.muted,
+                              color: c.muted,
                               fontSize: 13,
                             ),
                           ),
@@ -442,9 +441,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                               width: 7,
                               height: 7,
                               decoration: BoxDecoration(
-                                color: _liveReady
-                                    ? AppColors.accent
-                                    : AppColors.muted,
+                                color: _liveReady ? c.accent : c.muted,
                                 shape: BoxShape.circle,
                               ),
                             ),
@@ -454,9 +451,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                               style: TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
-                                color: _liveReady
-                                    ? AppColors.accent
-                                    : AppColors.muted,
+                                color: _liveReady ? c.accent : c.muted,
                               ),
                             ),
                           ],
@@ -469,8 +464,8 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                                 if (_finalTranscript.isNotEmpty)
                                   TextSpan(
                                     text: _finalTranscript,
-                                    style: const TextStyle(
-                                      color: AppColors.text,
+                                    style: TextStyle(
+                                      color: c.text,
                                       fontSize: 16,
                                       height: 1.5,
                                       fontWeight: FontWeight.w600,
@@ -481,8 +476,8 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                                     text: _finalTranscript.isNotEmpty
                                         ? ' $_interimTranscript'
                                         : _interimTranscript,
-                                    style: const TextStyle(
-                                      color: AppColors.muted,
+                                    style: TextStyle(
+                                      color: c.muted,
                                       fontSize: 16,
                                       height: 1.5,
                                       fontWeight: FontWeight.w500,
@@ -498,8 +493,8 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                                 : _phase == _VoicePhase.finishing
                                 ? '正在生成文字…'
                                 : '例如：“今天有 40 分钟，昨天没睡好，想练上肢”',
-                            style: const TextStyle(
-                              color: AppColors.muted,
+                            style: TextStyle(
+                              color: c.muted,
                               fontSize: 14,
                               height: 1.5,
                             ),
@@ -516,7 +511,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                   vertical: 14,
                 ),
                 decoration: BoxDecoration(
-                  color: AppColors.accentSoft,
+                  color: c.accentSoft,
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: Row(
@@ -530,10 +525,10 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                           height: 44,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: AppColors.accent,
+                            color: c.accent,
                             boxShadow: [
                               BoxShadow(
-                                color: AppColors.accent.withValues(
+                                color: c.accent.withValues(
                                   alpha: 0.25 + 0.18 * t,
                                 ),
                                 blurRadius: 8 + 8 * t,
@@ -572,7 +567,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                                 width: 3.2,
                                 height: (6 + _levels[i] * 28).clamp(5.0, 34.0),
                                 decoration: BoxDecoration(
-                                  color: AppColors.accent.withValues(
+                                  color: c.accent.withValues(
                                     alpha: (0.35 + 0.65 * _levels[i]).clamp(
                                       0.35,
                                       1.0,
@@ -626,7 +621,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                           ? _finish
                           : null,
                       style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.accent,
+                        backgroundColor: c.accent,
                         foregroundColor: Colors.white,
                       ),
                       child: const Text('完成并填入'),

@@ -110,18 +110,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     if (_page > 0)
                       Text(
                         '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
-                        style: const TextStyle(
-                          color: AppColors.muted,
+                        style: TextStyle(
+                          color: context.colors.muted,
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
                           fontFeatures: AppTextStyles.tabular,
                         ),
                       )
                     else
-                      const Text(
+                      Text(
                         '随练',
                         style: TextStyle(
-                          color: AppColors.muted,
+                          color: context.colors.muted,
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
                         ),
@@ -132,7 +132,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         icon: const Icon(Icons.chevron_left, size: 18),
                         label: const Text('返回'),
                         style: TextButton.styleFrom(
-                          foregroundColor: AppColors.muted,
+                          foregroundColor: context.colors.muted,
                           padding: EdgeInsets.zero,
                           minimumSize: const Size(44, 36),
                         ),
@@ -229,10 +229,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                                 setState(() => _profile.limitation = value),
                           ),
                           const SizedBox(height: 16),
-                          const Text(
+                          Text(
                             '身体不适或处于康复期时，请先咨询医生或康复师。',
                             style: TextStyle(
-                              color: AppColors.muted,
+                              color: context.colors.muted,
                               fontSize: 12,
                               height: 1.5,
                             ),
@@ -277,10 +277,10 @@ class _SegmentedStepBar extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
             color: isCurrent
-                ? AppColors.accent
+                ? context.colors.accent
                 : isDone
-                ? AppColors.text
-                : AppColors.backgroundRaised,
+                ? context.colors.text
+                : context.colors.backgroundRaised,
           ),
         ),
       );
@@ -318,23 +318,23 @@ class _WelcomePage extends StatelessWidget {
                             vertical: 5,
                           ),
                           decoration: BoxDecoration(
-                            color: AppColors.accentSoft,
+                            color: context.colors.accentSoft,
                             borderRadius: BorderRadius.circular(999),
                           ),
-                          child: const Text(
+                          child: Text(
                             '欢迎来到随练',
                             style: TextStyle(
-                              color: AppColors.accent,
+                              color: context.colors.accent,
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                         ),
                         const SizedBox(height: 14),
-                        const Text(
+                        Text(
                           '不用坚持打卡，\n每次来都能练。',
                           style: TextStyle(
-                            color: AppColors.text,
+                            color: context.colors.text,
                             fontSize: 32,
                             height: 1.18,
                             fontWeight: FontWeight.w800,
@@ -347,7 +347,7 @@ class _WelcomePage extends StatelessWidget {
                           style: Theme.of(context).textTheme.bodyMedium,
                         ),
                         const SizedBox(height: 20),
-                        const SoftCard(
+                        SoftCard(
                           padding: EdgeInsets.symmetric(
                             horizontal: 18,
                             vertical: 6,
@@ -356,24 +356,24 @@ class _WelcomePage extends StatelessWidget {
                             children: [
                               _WelcomeFeatureRow(
                                 icon: Icons.bolt_rounded,
-                                iconColor: AppColors.accent,
-                                iconBg: AppColors.accentSoft,
+                                iconColor: context.colors.accent,
+                                iconBg: context.colors.accentSoft,
                                 title: '20 秒生成今日计划',
                                 subtitle: '结合时间、状态和恢复情况',
                               ),
-                              Divider(height: 1, color: AppColors.line),
+                              Divider(height: 1, color: context.colors.line),
                               _WelcomeFeatureRow(
                                 icon: Icons.mic_rounded,
-                                iconColor: AppColors.indigo,
-                                iconBg: AppColors.indigoSoft,
+                                iconColor: context.colors.indigo,
+                                iconBg: context.colors.indigoSoft,
                                 title: '一句话随时调整',
                                 subtitle: '器械被占或临时赶时间都能重排',
                               ),
-                              Divider(height: 1, color: AppColors.line),
+                              Divider(height: 1, color: context.colors.line),
                               _WelcomeFeatureRow(
                                 icon: Icons.lock_outline_rounded,
-                                iconColor: AppColors.sage,
-                                iconBg: AppColors.sageSoft,
+                                iconColor: context.colors.sage,
+                                iconBg: context.colors.sageSoft,
                                 title: '每一组训练完整记录',
                                 subtitle: '隐私安心，随时查看复盘',
                               ),
@@ -391,7 +391,10 @@ class _WelcomePage extends StatelessWidget {
         const SizedBox(height: 18),
         FilledButton(
           onPressed: onNext,
-          style: FilledButton.styleFrom(backgroundColor: AppColors.accent),
+          style: FilledButton.styleFrom(
+            backgroundColor: context.colors.accent,
+            foregroundColor: Colors.white,
+          ),
           child: const Text('开始设置  →'),
         ),
       ],
@@ -435,8 +438,8 @@ class _WelcomeFeatureRow extends StatelessWidget {
             children: [
               Text(
                 title,
-                style: const TextStyle(
-                  color: AppColors.text,
+                style: TextStyle(
+                  color: context.colors.text,
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
                 ),
@@ -444,7 +447,7 @@ class _WelcomeFeatureRow extends StatelessWidget {
               const SizedBox(height: 1),
               Text(
                 subtitle,
-                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                style: TextStyle(color: context.colors.muted, fontSize: 12),
               ),
             ],
           ),
@@ -474,8 +477,8 @@ class _QuestionPage extends StatelessWidget {
       children: [
         Text(
           title,
-          style: const TextStyle(
-            color: AppColors.text,
+          style: TextStyle(
+            color: context.colors.text,
             fontSize: 30,
             height: 1.2,
             fontWeight: FontWeight.w800,
@@ -489,7 +492,10 @@ class _QuestionPage extends StatelessWidget {
         const Spacer(),
         FilledButton(
           onPressed: onNext,
-          style: FilledButton.styleFrom(backgroundColor: AppColors.accent),
+          style: FilledButton.styleFrom(
+            backgroundColor: context.colors.accent,
+            foregroundColor: Colors.white,
+          ),
           child: const Text('继续  →'),
         ),
       ],
@@ -542,8 +548,8 @@ class _GenderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SoftCard(
-    color: selected ? AppColors.accentSoft : AppColors.panel,
-    borderColor: selected ? AppColors.accent : null,
+    color: selected ? context.colors.accentSoft : context.colors.panel,
+    borderColor: selected ? context.colors.accent : null,
     borderRadius: 22,
     padding: const EdgeInsets.all(20),
     onTap: onTap,
@@ -559,19 +565,19 @@ class _GenderTile extends StatelessWidget {
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: selected ? AppColors.accent : AppColors.panelSoft,
+                  color: selected ? context.colors.accent : context.colors.panelSoft,
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Icon(
                   icon,
                   size: 26,
-                  color: selected ? Colors.white : AppColors.muted,
+                  color: selected ? Colors.white : context.colors.muted,
                 ),
               ),
               if (selected)
-                const Icon(
+                Icon(
                   Icons.check_circle_rounded,
-                  color: AppColors.accent,
+                  color: context.colors.accent,
                   size: 22,
                 ),
             ],
@@ -580,7 +586,7 @@ class _GenderTile extends StatelessWidget {
           Text(
             label,
             style: TextStyle(
-              color: selected ? AppColors.accent : AppColors.text,
+              color: selected ? context.colors.accent : context.colors.text,
               fontSize: 30,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
@@ -636,8 +642,8 @@ class _SoftChoiceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SoftCard(
-    color: selected ? AppColors.accentSoft : AppColors.panel,
-    borderColor: selected ? AppColors.accent : null,
+    color: selected ? context.colors.accentSoft : context.colors.panel,
+    borderColor: selected ? context.colors.accent : null,
     borderRadius: 18,
     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
     onTap: onTap,
@@ -650,7 +656,7 @@ class _SoftChoiceCard extends StatelessWidget {
               Text(
                 value,
                 style: TextStyle(
-                  color: selected ? AppColors.accent : AppColors.text,
+                  color: selected ? context.colors.accent : context.colors.text,
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
                 ),
@@ -659,7 +665,7 @@ class _SoftChoiceCard extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   description!,
-                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                  style: TextStyle(color: context.colors.muted, fontSize: 12),
                 ),
               ],
             ],
@@ -669,7 +675,7 @@ class _SoftChoiceCard extends StatelessWidget {
           selected
               ? Icons.check_circle_rounded
               : Icons.radio_button_unchecked_rounded,
-          color: selected ? AppColors.accent : AppColors.lineStrong,
+          color: selected ? context.colors.accent : context.colors.lineStrong,
           size: 22,
         ),
       ],
@@ -705,11 +711,11 @@ class _ScaleInstrument extends StatelessWidget {
           children: [
             Text(
               '$value',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 58,
                 height: 1.0,
                 fontWeight: FontWeight.w800,
-                color: AppColors.text,
+                color: context.colors.text,
                 letterSpacing: -1.8,
                 fontFeatures: AppTextStyles.tabular,
               ),
@@ -717,10 +723,10 @@ class _ScaleInstrument extends StatelessWidget {
             const SizedBox(width: 8),
             Text(
               unit,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
-                color: AppColors.muted,
+                color: context.colors.muted,
               ),
             ),
           ],
@@ -742,9 +748,9 @@ class _ScaleInstrument extends StatelessWidget {
               onTap: () => onChanged((value - 1).clamp(min, max)),
             ),
             const SizedBox(width: 20),
-            const Text(
+            Text(
               '左右拖动标尺微调',
-              style: TextStyle(color: AppColors.muted, fontSize: 12),
+              style: TextStyle(color: context.colors.muted, fontSize: 12),
             ),
             const SizedBox(width: 20),
             _StepButton(
@@ -776,8 +782,8 @@ class _StepButton extends StatelessWidget {
     onPressed: onTap,
     icon: Icon(icon, size: 22),
     style: IconButton.styleFrom(
-      backgroundColor: AppColors.panelSoft,
-      foregroundColor: AppColors.text,
+      backgroundColor: context.colors.panelSoft,
+      foregroundColor: context.colors.text,
       minimumSize: const Size(48, 48),
       shape: const CircleBorder(),
     ),
@@ -854,7 +860,7 @@ class _BirthdayPicker extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
-              color: AppColors.panelSoft,
+              color: context.colors.panelSoft,
               borderRadius: BorderRadius.circular(14),
             ),
             child: Row(
@@ -862,14 +868,14 @@ class _BirthdayPicker extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
-                const Text(
+                Text(
                   '当前年龄',
-                  style: TextStyle(color: AppColors.muted, fontSize: 14),
+                  style: TextStyle(color: context.colors.muted, fontSize: 14),
                 ),
                 Text(
                   '${profile.ageAt(referenceDate)} 岁',
-                  style: const TextStyle(
-                    color: AppColors.text,
+                  style: TextStyle(
+                    color: context.colors.text,
                     fontSize: 24,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.4,
@@ -910,8 +916,8 @@ class _BirthdayField extends StatelessWidget {
     children: [
       Text(
         label,
-        style: const TextStyle(
-          color: AppColors.muted,
+        style: TextStyle(
+          color: context.colors.muted,
           fontSize: 12,
           fontWeight: FontWeight.w600,
         ),
@@ -920,27 +926,27 @@ class _BirthdayField extends StatelessWidget {
       DropdownButtonFormField<int>(
         initialValue: value,
         isExpanded: true,
-        dropdownColor: AppColors.panel,
-        icon: const Icon(
+        dropdownColor: context.colors.panel,
+        icon: Icon(
           Icons.keyboard_arrow_down_rounded,
-          color: AppColors.muted,
+          color: context.colors.muted,
           size: 18,
         ),
         decoration: InputDecoration(
           filled: true,
-          fillColor: AppColors.panelSoft,
+          fillColor: context.colors.panelSoft,
           contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: AppColors.line),
+            borderSide: BorderSide(color: context.colors.line),
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: AppColors.accent, width: 1.5),
+            borderSide: BorderSide(color: context.colors.accent, width: 1.5),
           ),
         ),
         style: DefaultTextStyle.of(context).style.copyWith(
-          color: AppColors.text,
+          color: context.colors.text,
           fontSize: 17,
           fontWeight: FontWeight.w700,
           fontFeatures: AppTextStyles.tabular,
@@ -976,10 +982,10 @@ class _OptionalNotePage extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
+        Text(
           '还有什么想\n补充的吗？',
           style: TextStyle(
-            color: AppColors.text,
+            color: context.colors.text,
             fontSize: 30,
             height: 1.2,
             fontWeight: FontWeight.w800,
@@ -1014,9 +1020,9 @@ class _OptionalNotePage extends StatelessWidget {
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
             onPressed: onVoice,
-            icon: const Icon(
+            icon: Icon(
               Icons.mic_rounded,
-              color: AppColors.accent,
+              color: context.colors.accent,
               size: 18,
             ),
             label: const Text('语音补充偏好'),
@@ -1025,7 +1031,10 @@ class _OptionalNotePage extends StatelessWidget {
         const Spacer(),
         FilledButton(
           onPressed: onDone,
-          style: FilledButton.styleFrom(backgroundColor: AppColors.accent),
+          style: FilledButton.styleFrom(
+            backgroundColor: context.colors.accent,
+            foregroundColor: Colors.white,
+          ),
           child: const Text('保存并进入  →'),
         ),
       ],

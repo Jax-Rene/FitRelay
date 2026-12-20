@@ -151,6 +151,7 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final energyLabel = widget.energyLevel <= 2
         ? '偏累'
         : widget.energyLevel >= 4
@@ -197,14 +198,12 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: _completed
-                            ? AppColors.sageSoft
-                            : AppColors.accentSoft,
+                        color: _completed ? c.sageSoft : c.accentSoft,
                         boxShadow: [
                           BoxShadow(
-                            color:
-                                (_completed ? AppColors.sage : AppColors.accent)
-                                    .withValues(alpha: 0.14 + 0.16 * t),
+                            color: (_completed ? c.sage : c.accent).withValues(
+                              alpha: 0.14 + 0.16 * t,
+                            ),
                             blurRadius: 10 + 10 * t,
                             spreadRadius: 1 + 3 * t,
                           ),
@@ -214,9 +213,9 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                     );
                   },
                   child: _completed
-                      ? const Icon(
+                      ? Icon(
                           Icons.check_rounded,
-                          color: AppColors.sage,
+                          color: c.sage,
                           size: 26,
                         )
                       : const BrandMark(size: 26, showTile: false),
@@ -232,10 +231,10 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                             : _completed
                             ? '今日方案已就绪'
                             : '正在为你定制计划…',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w800,
-                          color: AppColors.text,
+                          color: c.text,
                           letterSpacing: -0.3,
                         ),
                       ),
@@ -244,9 +243,9 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                         _error != null
                             ? '网络或服务异常，你可以直接重试'
                             : '综合恢复状态、动作库与安全边界',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
-                          color: AppColors.muted,
+                          color: c.muted,
                         ),
                       ),
                     ],
@@ -259,12 +258,12 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: AppColors.dangerSoft,
+                  color: c.dangerSoft,
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Text(
                   _error.toString(),
-                  style: const TextStyle(color: AppColors.danger, fontSize: 13),
+                  style: TextStyle(color: c.danger, fontSize: 13),
                 ),
               ),
               const SizedBox(height: 16),
@@ -295,7 +294,7 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: AppColors.panelSoft,
+                  color: c.panelSoft,
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: Column(
@@ -335,11 +334,12 @@ class _ThinkingStepRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final badgeColor = isDone
-        ? AppColors.sage
+        ? c.sage
         : isActive
-        ? AppColors.accent
-        : AppColors.lineStrong;
+        ? c.accent
+        : c.lineStrong;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -350,8 +350,8 @@ class _ThinkingStepRow extends StatelessWidget {
             height: 20,
             child: isDone
                 ? Container(
-                    decoration: const BoxDecoration(
-                      color: AppColors.sage,
+                    decoration: BoxDecoration(
+                      color: c.sage,
                       shape: BoxShape.circle,
                     ),
                     child: const Icon(
@@ -361,9 +361,9 @@ class _ThinkingStepRow extends StatelessWidget {
                     ),
                   )
                 : isActive
-                ? const CircularProgressIndicator(
+                ? CircularProgressIndicator(
                     strokeWidth: 2.2,
-                    color: AppColors.accent,
+                    color: c.accent,
                   )
                 : Container(
                     margin: const EdgeInsets.all(4),
@@ -386,7 +386,7 @@ class _ThinkingStepRow extends StatelessWidget {
                   fontWeight: isDone || isActive
                       ? FontWeight.w700
                       : FontWeight.w500,
-                  color: isDone || isActive ? AppColors.text : AppColors.muted,
+                  color: isDone || isActive ? c.text : c.muted,
                 ),
               ),
               const SizedBox(height: 2),
@@ -394,9 +394,9 @@ class _ThinkingStepRow extends StatelessWidget {
                 detail,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12,
-                  color: AppColors.muted,
+                  color: c.muted,
                   height: 1.4,
                 ),
               ),
