@@ -43,10 +43,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
         appBar: AppBar(
           title: const Text('训练历史'),
           bottom: const TabBar(
-            indicatorColor: AppColors.text,
+            indicatorColor: AppColors.accent,
+            indicatorWeight: 2.5,
             labelColor: AppColors.text,
             unselectedLabelColor: AppColors.muted,
             dividerColor: AppColors.line,
+            labelStyle: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
             tabs: [
               Tab(text: '训练记录'),
               Tab(text: '动作能力'),
@@ -63,9 +65,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
                     itemCount: widget.records.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    separatorBuilder: (_, _) =>
+                        const Divider(height: 1, color: AppColors.line),
                     itemBuilder: (context, index) {
                       final record = widget.records[index];
                       final muscles = record.completedSetsByExercise.keys
@@ -74,37 +77,80 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           .toSet();
                       final subtitleParts = [
                         _durationLabel(record.durationSeconds),
-                        '${record.completedSets} 个有效组',
+                        '${record.completedSets} 组',
                         if (muscles.isNotEmpty) muscles.take(3).join('/'),
                       ];
-                      return ListTile(
-                        tileColor: AppColors.panel,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          side: const BorderSide(color: AppColors.line),
-                        ),
-                        leading: CircleAvatar(
-                          backgroundColor: AppColors.panelSoft,
-                          foregroundColor: AppColors.text,
-                          child: Text(
-                            '${record.completedAt.day}',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontFeatures: AppTextStyles.tabular,
-                            ),
-                          ),
-                        ),
-                        title: Text(
-                          record.planTitle?.trim().isNotEmpty == true
-                              ? '${record.completedAt.month}/${record.completedAt.day} · ${record.planTitle}'
-                              : '${record.completedAt.month} 月 ${record.completedAt.day} 日训练',
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                        subtitle: Text(subtitleParts.join(' · ')),
-                        trailing: const Icon(Icons.chevron_right_rounded),
+                      final month = '${record.completedAt.month}'.padLeft(
+                        2,
+                        '0',
+                      );
+                      final day = '${record.completedAt.day}'.padLeft(2, '0');
+
+                      return InkWell(
                         onTap: () => Navigator.of(context).push<void>(
                           MaterialPageRoute(
                             builder: (_) => SummaryScreen.fromRecord(record),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          child: IntrinsicHeight(
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 48,
+                                  child: Text(
+                                    '$month/$day',
+                                    style: const TextStyle(
+                                      color: AppColors.text,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w800,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                ),
+                                const VerticalDivider(
+                                  width: 20,
+                                  thickness: 1,
+                                  color: AppColors.line,
+                                ),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        record.planTitle?.trim().isNotEmpty ==
+                                                true
+                                            ? record.planTitle!
+                                            : '训练记录',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 15,
+                                          color: AppColors.text,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        subtitleParts.join(' · '),
+                                        style: const TextStyle(
+                                          color: AppColors.muted,
+                                          fontSize: 12,
+                                          fontFeatures: AppTextStyles.tabular,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Text(
+                                  '→',
+                                  style: TextStyle(
+                                    color: AppColors.muted,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       );
@@ -118,9 +164,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
                     itemCount: sortedCaps.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    separatorBuilder: (_, _) =>
+                        const Divider(height: 1, color: AppColors.line),
                     itemBuilder: (context, index) {
                       final cap = sortedCaps[index];
                       final date = DateTime.fromMillisecondsSinceEpoch(
@@ -132,26 +179,44 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       final effortLabel = cap.typicalEffort != null
                           ? ' · ${cap.typicalEffort!.label}'
                           : '';
-                      return ListTile(
-                        tileColor: AppColors.panel,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          side: const BorderSide(color: AppColors.line),
-                        ),
-                        title: Text(
-                          exerciseNameForSlug(cap.exerciseSlug),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                        subtitle: Text(
-                          '$loadLabel kg × ${cap.lastReps} 次$effortLabel · ${date.month} 月 ${date.day} 日',
-                        ),
-                        trailing: Text(
-                          muscleForExercise(cap.exerciseSlug),
-                          style: const TextStyle(
-                            color: AppColors.accent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
+
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    exerciseNameForSlug(cap.exerciseSlug),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 15,
+                                      color: AppColors.text,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    '$loadLabel kg × ${cap.lastReps} 次$effortLabel · ${date.month}/${date.day}',
+                                    style: const TextStyle(
+                                      color: AppColors.muted,
+                                      fontSize: 12,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Text(
+                              muscleForExercise(cap.exerciseSlug),
+                              style: const TextStyle(
+                                color: AppColors.accent,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
                         ),
                       );
                     },

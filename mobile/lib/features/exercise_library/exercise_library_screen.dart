@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/exercise_catalog.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/editorial_widgets.dart';
 
 class ExerciseLibraryScreen extends StatefulWidget {
   const ExerciseLibraryScreen({
@@ -73,6 +74,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
       ),
     ];
     final results = _results;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('动作库'),
@@ -84,100 +86,59 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
           slivers: [
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '${exerciseCatalog.length} 个标准动作 · 按肌群与器械检索',
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 13,
-                        fontFeatures: AppTextStyles.tabular,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
                     TextField(
                       onChanged: (value) => setState(() => _query = value),
                       decoration: const InputDecoration(
                         hintText: '搜索动作、肌群或器械',
-                        prefixIcon: Icon(Icons.search_rounded),
+                        prefixIcon: Icon(Icons.search_rounded, size: 20),
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 11,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 18),
-                    const _FilterTitle(
-                      icon: Icons.my_location_rounded,
-                      label: '目标肌群',
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: muscles
-                          .map(
-                            (muscle) => FilterChip(
-                              label: Text(muscle),
-                              selected: _muscle == muscle,
-                              onSelected: (_) =>
-                                  setState(() => _muscle = muscle),
-                            ),
-                          )
-                          .toList(),
-                    ),
-                    const SizedBox(height: 18),
-                    const _FilterTitle(
-                      icon: Icons.widgets_rounded,
-                      label: '训练类型',
-                    ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 12),
+                    // Row 1: Muscle tabs (single horizontal row)
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: FilterChip(
-                              label: const Text('全部'),
-                              selected: _category == null,
-                              onSelected: (_) =>
-                                  setState(() => _category = null),
-                            ),
-                          ),
-                          ...ExerciseCategory.values
-                              .where(
-                                (category) => exerciseCatalog.any(
-                                  (entry) => entry.category == category,
-                                ),
-                              )
-                              .map(
-                                (category) => Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: FilterChip(
-                                    avatar: Icon(category.icon),
-                                    label: Text(category.label),
-                                    selected: _category == category,
-                                    onSelected: (_) => setState(
-                                      () => _category = _category == category
-                                          ? null
-                                          : category,
-                                    ),
-                                  ),
+                        children: muscles
+                            .map(
+                              (muscle) => Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: FilterChip(
+                                  label: Text(muscle),
+                                  showCheckmark: false,
+                                  visualDensity: VisualDensity.compact,
+                                  materialTapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  selected: _muscle == muscle,
+                                  onSelected: (_) =>
+                                      setState(() => _muscle = muscle),
                                 ),
                               ),
-                        ],
+                            )
+                            .toList(),
                       ),
                     ),
-                    const SizedBox(height: 18),
-                    const _FilterTitle(icon: Icons.tune_rounded, label: '器械类型'),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
+                    // Row 2: Equipment filter chips (compact, no bloated avatars)
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
                           Padding(
-                            padding: const EdgeInsets.only(right: 8),
+                            padding: const EdgeInsets.only(right: 6),
                             child: FilterChip(
-                              label: const Text('全部'),
+                              label: const Text('全部器械'),
+                              showCheckmark: false,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
                               selected: _equipment == null,
                               onSelected: (_) =>
                                   setState(() => _equipment = null),
@@ -191,10 +152,13 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                               )
                               .map(
                                 (equipment) => Padding(
-                                  padding: const EdgeInsets.only(right: 8),
+                                  padding: const EdgeInsets.only(right: 6),
                                   child: FilterChip(
-                                    avatar: Icon(equipment.icon),
                                     label: Text(equipment.label),
+                                    showCheckmark: false,
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
                                     selected: _equipment == equipment,
                                     onSelected: (_) => setState(
                                       () => _equipment = _equipment == equipment
@@ -207,25 +171,83 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 18),
-                    Row(
-                      children: [
-                        Text(
-                          '找到 ${results.length} 个动作',
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
+                    const SizedBox(height: 8),
+                    // Row 3: Category filter chips (compact, single row)
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: FilterChip(
+                              label: const Text('全部类型'),
+                              showCheckmark: false,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              selected: _category == null,
+                              onSelected: (_) =>
+                                  setState(() => _category = null),
+                            ),
                           ),
+                          ...ExerciseCategory.values
+                              .where(
+                                (category) => exerciseCatalog.any(
+                                  (entry) => entry.category == category,
+                                ),
+                              )
+                              .map(
+                                (category) => Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: FilterChip(
+                                    label: Text(category.label),
+                                    showCheckmark: false,
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    selected: _category == category,
+                                    onSelected: (_) => setState(
+                                      () => _category = _category == category
+                                          ? null
+                                          : category,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      decoration: const BoxDecoration(
+                        border: Border.symmetric(
+                          horizontal: BorderSide(color: AppColors.line),
                         ),
-                        const Spacer(),
-                        const Text(
-                          '点击查看演示',
-                          style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          const CadenceSlashBar(width: 4, height: 11),
+                          const SizedBox(width: 7),
+                          Text(
+                            '找到 ${results.length} 个动作',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.text,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
                           ),
-                        ),
-                      ],
+                          const Spacer(),
+                          const Text(
+                            '点击查看演示',
+                            style: TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -241,8 +263,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
                 sliver: SliverList.separated(
                   itemCount: results.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) => _ExerciseCard(
+                  separatorBuilder: (_, _) =>
+                      const Divider(height: 1, color: AppColors.line),
+                  itemBuilder: (context, index) => _ExerciseAtlasRow(
                     entry: results[index],
                     selected: results[index].slug == widget.currentSlug,
                     onTap: () => _showDetails(results[index]),
@@ -293,56 +316,68 @@ class ExerciseDetailScreen extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
         children: [
           AnimatedExercisePreview(entry: entry),
-          const SizedBox(height: 18),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _Tag(icon: Icons.my_location_rounded, label: entry.muscle),
-              _Tag(icon: entry.category.icon, label: entry.category.label),
-              _Tag(icon: entry.equipment.icon, label: entry.equipment.label),
-              _Tag(icon: Icons.bolt_rounded, label: entry.level),
+          const SizedBox(height: 20),
+          HairlineMetricStrip(
+            valueFontSize: 15,
+            verticalPadding: 12,
+            items: [
+              (value: entry.muscle, label: '目标肌群'),
+              (value: entry.category.label, label: '类型'),
+              (value: entry.equipment.label, label: '器械'),
+              (value: entry.level, label: '难度'),
             ],
           ),
-          const SizedBox(height: 24),
-          const Text(
-            '动作步骤',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
-          ),
-          const SizedBox(height: 12),
-          ...entry.instructions.indexed.map(
-            (item) => _Instruction(index: item.$1 + 1, text: item.$2),
-          ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 26),
+          const EditorialSectionHeader(title: '动作步骤'),
+          const SizedBox(height: 10),
           Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.panelSoft,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppColors.line),
+            decoration: const BoxDecoration(
+              border: Border.symmetric(
+                horizontal: BorderSide(color: AppColors.line),
+              ),
             ),
-            child: Row(
+            child: Column(
+              children: [
+                for (var i = 0; i < entry.instructions.length; i++) ...[
+                  if (i > 0) const Divider(height: 1, color: AppColors.line),
+                  _Instruction(index: i + 1, text: entry.instructions[i]),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 22),
+          Container(
+            padding: const EdgeInsets.only(left: 14, top: 2, bottom: 2),
+            decoration: const BoxDecoration(
+              border: Border(
+                left: BorderSide(color: AppColors.accent, width: 3),
+              ),
+            ),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
-                  Icons.info_outline_rounded,
-                  color: AppColors.accent,
-                  size: 19,
+                const Text(
+                  '发力提示',
+                  style: TextStyle(
+                    color: AppColors.accent,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.4,
+                  ),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    entry.cue,
-                    style: const TextStyle(
-                      color: AppColors.text,
-                      height: 1.5,
-                    ),
+                const SizedBox(height: 4),
+                Text(
+                  entry.cue,
+                  style: const TextStyle(
+                    color: AppColors.text,
+                    fontSize: 14,
+                    height: 1.55,
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 18),
           const Text(
             '动作资料来自 free-exercise-db（Public Domain / Unlicense）。身体不适时请停止动作并咨询专业人士。',
             style: TextStyle(color: AppColors.muted, fontSize: 11, height: 1.5),
@@ -351,20 +386,17 @@ class ExerciseDetailScreen extends StatelessWidget {
       ),
     ),
     bottomNavigationBar: SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-        child: FilledButton.icon(
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+        decoration: const BoxDecoration(
+          color: AppColors.panel,
+          border: Border(top: BorderSide(color: AppColors.line)),
+        ),
+        child: FilledButton(
           onPressed: isCurrent
               ? null
               : () => Navigator.pop(context, selectionMode ? entry : null),
-          icon: Icon(
-            isCurrent
-                ? Icons.check_rounded
-                : selectionMode
-                ? Icons.swap_horiz_rounded
-                : Icons.arrow_back_rounded,
-          ),
-          label: Text(
+          child: Text(
             isCurrent
                 ? '当前正在使用'
                 : selectionMode
@@ -494,10 +526,10 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
     label: '${widget.entry.name}动作演示，第 ${_frame + 1} 帧',
     image: true,
     child: Container(
-      height: 260,
+      height: 256,
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppColors.line),
       ),
       clipBehavior: Clip.antiAlias,
@@ -532,21 +564,18 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
               excludeFromSemantics: true,
             ),
           ),
-          Positioned(
+          const Positioned(
             left: 12,
             top: 12,
-            child: _PreviewBadge(
-              icon: Icons.play_circle_fill_rounded,
-              label: '双阶段动作演示',
-            ),
+            child: _PreviewBadge(label: '双阶段演示'),
           ),
           if (widget.entry.images.length > 1)
             Positioned(
               right: 10,
               top: 10,
               child: Material(
-                color: AppColors.text.withValues(alpha: 0.85),
-                borderRadius: BorderRadius.circular(999),
+                color: AppColors.obsidian.withValues(alpha: 0.86),
+                borderRadius: BorderRadius.circular(8),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -559,6 +588,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                               ? Icons.play_arrow_rounded
                               : Icons.pause_rounded,
                           color: Colors.white,
+                          size: 20,
                         ),
                       ),
                     IconButton(
@@ -566,7 +596,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                       onPressed: _frame == 0 ? null : () => _showFrame(0),
                       color: Colors.white,
                       disabledColor: Colors.white38,
-                      icon: const Icon(Icons.first_page_rounded),
+                      icon: const Icon(Icons.first_page_rounded, size: 20),
                     ),
                     IconButton(
                       tooltip: '显示结束姿势',
@@ -575,7 +605,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                           : () => _showFrame(widget.entry.images.length - 1),
                       color: Colors.white,
                       disabledColor: Colors.white38,
-                      icon: const Icon(Icons.last_page_rounded),
+                      icon: const Icon(Icons.last_page_rounded, size: 20),
                     ),
                   ],
                 ),
@@ -588,8 +618,8 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: AppColors.text.withValues(alpha: 0.85),
-                borderRadius: BorderRadius.circular(12),
+                color: AppColors.obsidian.withValues(alpha: 0.86),
+                borderRadius: BorderRadius.circular(8),
               ),
               child: Row(
                 children: [
@@ -610,13 +640,10 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                           ? Duration.zero
                           : const Duration(milliseconds: 220),
                       curve: Curves.easeOutCubic,
-                      width: index == _frame ? 20 : 7,
-                      height: 7,
-                      margin: const EdgeInsets.only(left: 6),
-                      decoration: BoxDecoration(
-                        color: index == _frame ? Colors.white : Colors.white38,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
+                      width: index == _frame ? 18 : 6,
+                      height: 4,
+                      margin: const EdgeInsets.only(left: 5),
+                      color: index == _frame ? AppColors.accent : Colors.white38,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -753,38 +780,31 @@ class _ExerciseImageFallback extends StatelessWidget {
 }
 
 class _PreviewBadge extends StatelessWidget {
-  const _PreviewBadge({required this.icon, required this.label});
+  const _PreviewBadge({required this.label});
 
-  final IconData icon;
   final String label;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
     decoration: BoxDecoration(
-      color: AppColors.text.withValues(alpha: 0.85),
-      borderRadius: BorderRadius.circular(999),
+      color: AppColors.obsidian.withValues(alpha: 0.86),
+      borderRadius: BorderRadius.circular(6),
     ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 13, color: Colors.white),
-        const SizedBox(width: 4),
-        Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 10,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
+    child: Text(
+      label,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 10,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.4,
+      ),
     ),
   );
 }
 
-class _ExerciseCard extends StatelessWidget {
-  const _ExerciseCard({
+class _ExerciseAtlasRow extends StatelessWidget {
+  const _ExerciseAtlasRow({
     required this.entry,
     required this.selected,
     required this.onTap,
@@ -801,27 +821,27 @@ class _ExerciseCard extends StatelessWidget {
     final thumbnailCacheWidth = (96 * MediaQuery.devicePixelRatioOf(context))
         .round();
     return Material(
-      color: selected ? AppColors.accentSoft : AppColors.panel,
-      borderRadius: BorderRadius.circular(16),
+      color: selected ? AppColors.accentSoft : Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: selected ? AppColors.accent : AppColors.line,
-            ),
-          ),
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          decoration: selected
+              ? const BoxDecoration(
+                  border: Border(
+                    left: BorderSide(color: AppColors.accent, width: 3),
+                  ),
+                )
+              : null,
           child: Row(
             children: [
+              if (selected) const SizedBox(width: 8),
               Container(
-                width: 92,
-                height: 76,
+                width: 84,
+                height: 68,
                 decoration: BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: AppColors.line),
                 ),
                 clipBehavior: Clip.antiAlias,
@@ -833,47 +853,39 @@ class _ExerciseCard extends StatelessWidget {
                   compact: true,
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       entry.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 16,
-                        fontWeight: FontWeight.w900,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.text,
+                        letterSpacing: -0.2,
                       ),
                     ),
-                    const SizedBox(height: 7),
-                    Row(
-                      children: [
-                        Icon(
-                          entry.equipment.icon,
-                          size: 15,
-                          color: _equipmentColor(entry.equipment),
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Text(
-                            '${entry.equipment.label} · ${entry.category.label} · ${entry.level}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppColors.muted,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(
-                      '${entry.repsMin}–${entry.repsMax} 次 · 休息 ${entry.restSeconds} 秒',
+                      '${entry.equipment.label} · ${entry.category.label} · ${entry.level}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${entry.repsMin}–${entry.repsMax} 次 · 休 ${entry.restSeconds} 秒',
                       style: const TextStyle(
                         color: AppColors.accent,
                         fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                         fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
@@ -887,8 +899,8 @@ class _ExerciseCard extends StatelessWidget {
                   icon: Icon(
                     selected
                         ? Icons.check_circle_rounded
-                        : Icons.add_circle_rounded,
-                    color: selected ? AppColors.lime : AppColors.sky,
+                        : Icons.add_circle_outline_rounded,
+                    color: selected ? AppColors.accent : AppColors.text,
                   ),
                 ),
             ],
@@ -899,61 +911,6 @@ class _ExerciseCard extends StatelessWidget {
   }
 }
 
-class _FilterTitle extends StatelessWidget {
-  const _FilterTitle({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Icon(icon, size: 16, color: AppColors.muted),
-      const SizedBox(width: 6),
-      Text(
-        label,
-        style: const TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: AppColors.text,
-        ),
-      ),
-    ],
-  );
-}
-
-class _Tag extends StatelessWidget {
-  const _Tag({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-    decoration: BoxDecoration(
-      color: AppColors.panel,
-      borderRadius: BorderRadius.circular(999),
-      border: Border.all(color: AppColors.line),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: AppColors.muted, size: 15),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: const TextStyle(
-            fontWeight: FontWeight.w600,
-            fontSize: 13,
-            color: AppColors.text,
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
 class _Instruction extends StatelessWidget {
   const _Instruction({required this.index, required this.text});
 
@@ -962,30 +919,32 @@ class _Instruction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
+    padding: const EdgeInsets.symmetric(vertical: 14),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          width: 28,
-          height: 28,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: AppColors.panelSoft,
-            borderRadius: BorderRadius.circular(8),
-          ),
+        SizedBox(
+          width: 32,
           child: Text(
-            '$index',
+            '$index'.padLeft(2, '0'),
             style: const TextStyle(
-              color: AppColors.text,
+              color: AppColors.accent,
               fontSize: 12,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w800,
               fontFeatures: AppTextStyles.tabular,
             ),
           ),
         ),
-        const SizedBox(width: 10),
-        Expanded(child: Text(text, style: const TextStyle(height: 1.55))),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(
+              height: 1.55,
+              fontSize: 14,
+              color: AppColors.text,
+            ),
+          ),
+        ),
       ],
     ),
   );
@@ -1001,15 +960,14 @@ class _EmptyState extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.search_off_rounded, size: 52, color: AppColors.muted),
-          SizedBox(height: 12),
-          Text('暂时没有匹配动作', style: TextStyle(fontWeight: FontWeight.w900)),
-          SizedBox(height: 5),
+          Text(
+            '暂时没有匹配动作',
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+          ),
+          SizedBox(height: 6),
           Text('换个关键词或清除器械筛选试试', style: TextStyle(color: AppColors.muted)),
         ],
       ),
     ),
   );
 }
-
-Color _equipmentColor(ExerciseEquipment equipment) => AppColors.muted;

@@ -12,6 +12,8 @@ import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/brand_mark.dart';
+import '../../widgets/editorial_widgets.dart';
 import '../../widgets/update_dialog.dart';
 import '../../widgets/voice_record_sheet.dart';
 import '../account/account_screen.dart';
@@ -336,59 +338,26 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 32),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
           children: [
+            // Editorial Masthead
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
+                const BrandMark(size: 26, showTile: false),
+                const SizedBox(width: 8),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        dateLabel,
-                        style: const TextStyle(
-                          color: AppColors.text,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      InkWell(
-                        onTap: _refreshEnvironment,
-                        borderRadius: BorderRadius.circular(8),
-                        child: Wrap(
-                          spacing: 10,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            _InlineEnv(
-                              icon: Icons.location_on_outlined,
-                              label: locationLabel,
-                            ),
-                            _InlineEnv(
-                              icon: _weatherIcon(weatherLabel),
-                              label: weatherLabel,
-                            ),
-                            _InlineEnv(
-                              icon: Icons.water_drop_outlined,
-                              label: humidityLabel,
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_environmentError != null) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          '$_environmentError · 点击重试',
-                          style: const TextStyle(
-                            color: AppColors.amber,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
-                    ],
+                  child: Text(
+                    dateLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppColors.text,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.1,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -396,9 +365,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   button: true,
                   label: '个人中心',
                   child: Material(
-                    color: AppColors.panel,
+                    color: Colors.transparent,
                     shape: const CircleBorder(
-                      side: BorderSide(color: AppColors.line),
+                      side: BorderSide(color: AppColors.lineStrong),
                     ),
                     child: InkWell(
                       onTap: () => Navigator.of(context).push<void>(
@@ -410,11 +379,11 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       customBorder: const CircleBorder(),
                       child: const SizedBox(
-                        width: 44,
-                        height: 44,
+                        width: 40,
+                        height: 40,
                         child: Icon(
                           Icons.person_outline_rounded,
-                          size: 20,
+                          size: 19,
                           color: AppColors.text,
                         ),
                       ),
@@ -423,19 +392,97 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: const BoxDecoration(
+                border: Border.symmetric(
+                  horizontal: BorderSide(color: AppColors.line),
+                ),
+              ),
+              child: InkWell(
+                onTap: _refreshEnvironment,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          locationLabel,
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                        const Text(
+                          '·',
+                          style: TextStyle(
+                            color: AppColors.lineStrong,
+                            fontSize: 12,
+                          ),
+                        ),
+                        Text(
+                          weatherLabel,
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                        const Text(
+                          '·',
+                          style: TextStyle(
+                            color: AppColors.lineStrong,
+                            fontSize: 12,
+                          ),
+                        ),
+                        Text(
+                          humidityLabel,
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_environmentError != null) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        '$_environmentError · 点击重试',
+                        style: const TextStyle(
+                          color: AppColors.amber,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 26),
             Text(
               hasTodayRecord ? '今天练完了。' : '今天怎么练？',
-              style: Theme.of(context).textTheme.displaySmall,
+              style: const TextStyle(
+                color: AppColors.text,
+                fontSize: 32,
+                height: 1.15,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -1.0,
+              ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              hasTodayRecord
-                  ? '本次训练已保存到本机，随时可以再看复盘。'
-                  : '选好时长或说一句身体状态，直接开始训练。',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 22),
+            if (hasTodayRecord) ...[
+              const SizedBox(height: 6),
+              const Text(
+                '本次训练已保存到本机，随时可以再看复盘。',
+                style: TextStyle(color: AppColors.muted, fontSize: 14),
+              ),
+            ],
+            const SizedBox(height: 20),
             if (_activeSession != null) ...[
               _ResumeSessionCard(
                 session: _activeSession!,
@@ -469,7 +516,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onGenerate: _generate,
               )
             else ...[
-              _TodayPlannerCard(
+              _ObsidianSessionConsole(
                 loading: _loading,
                 selectedMinutes: _selectedMinutes ?? 40,
                 onMinutesChanged: (m) => setState(() => _selectedMinutes = m),
@@ -480,7 +527,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               if (_lastIntent != null) ...[
                 const SizedBox(height: 12),
-                _ReuseIntentCard(
+                _ReuseIntentStrip(
                   intent: _lastIntent!,
                   loading: _loading,
                   onReuse: () => _generate(
@@ -491,12 +538,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ],
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: _UtilityCard(
-                    icon: Icons.menu_book_outlined,
+            const SizedBox(height: 24),
+            // Hairline Utility Index
+            Container(
+              decoration: const BoxDecoration(
+                border: Border.symmetric(
+                  horizontal: BorderSide(color: AppColors.line),
+                ),
+              ),
+              child: Column(
+                children: [
+                  _IndexNavRow(
+                    index: '01',
                     title: '动作库',
                     subtitle: '${exerciseCatalog.length} 个标准动作',
                     onTap: () => Navigator.of(context).push<void>(
@@ -505,46 +558,35 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _UtilityCard(
-                    icon: hasTodayRecord
-                        ? Icons.replay_rounded
-                        : Icons.bolt_rounded,
+                  const Divider(height: 1, color: AppColors.line),
+                  _IndexNavRow(
+                    index: '02',
                     title: hasTodayRecord ? '重新开练' : '快速开练',
                     subtitle: hasTodayRecord ? '另生成一份安排' : '60 分钟 · 全身',
                     onTap: () => _generate(minutesOverride: 60),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
             const SizedBox(height: 30),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  '最近训练',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.text,
-                    letterSpacing: -0.2,
-                  ),
-                ),
-                TextButton(
-                  onPressed: _records.isEmpty
-                      ? null
-                      : () => Navigator.of(context).push<void>(
-                          MaterialPageRoute(
-                            builder: (_) => HistoryScreen(records: _records),
-                          ),
+            EditorialSectionHeader(
+              title: '最近训练',
+              trailing: TextButton(
+                onPressed: _records.isEmpty
+                    ? null
+                    : () => Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => HistoryScreen(records: _records),
                         ),
-                  child: const Text('查看全部  →'),
+                      ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  minimumSize: const Size(0, 36),
                 ),
-              ],
+                child: const Text('查看全部  →', style: TextStyle(fontSize: 13)),
+              ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 10),
             _LastSession(
               record: latest,
               onOpen: latest == null ? null : () => _openRecord(latest),
@@ -556,32 +598,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _InlineEnv extends StatelessWidget {
-  const _InlineEnv({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(icon, size: 13, color: AppColors.muted),
-      const SizedBox(width: 3),
-      Text(
-        label,
-        style: const TextStyle(
-          color: AppColors.muted,
-          fontSize: 12,
-          fontFeatures: AppTextStyles.tabular,
-        ),
-      ),
-    ],
-  );
-}
-
-class _TodayPlannerCard extends StatelessWidget {
-  const _TodayPlannerCard({
+class _ObsidianSessionConsole extends StatelessWidget {
+  const _ObsidianSessionConsole({
     required this.loading,
     required this.selectedMinutes,
     required this.onMinutesChanged,
@@ -598,165 +616,265 @@ class _TodayPlannerCard extends StatelessWidget {
   final VoidCallback onGenerate;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(20),
-    decoration: BoxDecoration(
-      color: AppColors.panel,
-      borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: AppColors.line),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            const Text(
-              '今日安排',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: AppColors.muted,
-                letterSpacing: 0.6,
-              ),
-            ),
-            const Spacer(),
-            TextButton.icon(
-              onPressed: onKeyboard,
-              style: TextButton.styleFrom(
-                foregroundColor: AppColors.muted,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: const Size(0, 32),
-              ),
-              icon: const Icon(Icons.edit_outlined, size: 15),
-              label: const Text('补充状态', style: TextStyle(fontSize: 13)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [25, 40, 60].map((min) {
-            final selected = selectedMinutes == min;
-            return Expanded(
-              child: Padding(
-                padding: EdgeInsets.only(right: min == 60 ? 0 : 8),
-                child: Material(
-                  color: selected ? AppColors.text : AppColors.panelSoft,
-                  borderRadius: BorderRadius.circular(12),
-                  child: InkWell(
-                    onTap: () => onMinutesChanged(min),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      height: 46,
-                      alignment: Alignment.center,
-                      child: Text(
-                        '$min 分钟',
-                        style: TextStyle(
-                          color: selected ? Colors.white : AppColors.text,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: AppTextStyles.tabular,
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(14),
+    child: Container(
+      color: AppColors.obsidian,
+      child: Stack(
+        children: [
+          const Positioned(
+            right: -18,
+            top: -16,
+            child: BrandSlashWatermark(size: 138, opacity: 0.055),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const CadenceSlashBar(width: 4, height: 11),
+                    const SizedBox(width: 7),
+                    const Text(
+                      '今日安排',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white70,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: onKeyboard,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('补充状态', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.white12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: IntrinsicHeight(
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < 3; i++) ...[
+                          if (i > 0)
+                            const VerticalDivider(
+                              width: 1,
+                              thickness: 1,
+                              color: Colors.white12,
+                            ),
+                          Expanded(
+                            child: _DurationCell(
+                              minutes: const [25, 40, 60][i],
+                              selected: selectedMinutes == const [25, 40, 60][i],
+                              onTap: () =>
+                                  onMinutesChanged(const [25, 40, 60][i]),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: loading ? null : onGenerate,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.accent,
+                          foregroundColor: Colors.white,
+                          disabledBackgroundColor: AppColors.obsidianLine,
+                          minimumSize: const Size.fromHeight(50),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        child: loading
+                            ? const SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Text('生成今日计划'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Semantics(
+                      button: true,
+                      label: '语音输入',
+                      child: SizedBox(
+                        width: 50,
+                        height: 50,
+                        child: OutlinedButton(
+                          onPressed: loading ? null : onVoice,
+                          style: OutlinedButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            backgroundColor: AppColors.obsidianSurface,
+                            foregroundColor: Colors.white,
+                            side: const BorderSide(color: Colors.white24),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          child: const Icon(Icons.mic_none_rounded, size: 21),
                         ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
-              ),
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton(
-                onPressed: loading ? null : onGenerate,
-                child: loading
-                    ? const SizedBox.square(
-                        dimension: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text('生成今日计划'),
-              ),
+              ],
             ),
-            const SizedBox(width: 10),
-            Semantics(
-              button: true,
-              label: '语音输入',
-              child: SizedBox(
-                width: 54,
-                height: 54,
-                child: OutlinedButton(
-                  onPressed: loading ? null : onVoice,
-                  style: OutlinedButton.styleFrom(
-                    padding: EdgeInsets.zero,
-                    side: const BorderSide(color: AppColors.lineStrong),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  child: const Icon(
-                    Icons.mic_none_rounded,
-                    color: AppColors.accent,
-                    size: 22,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
+          ),
+        ],
+      ),
     ),
   );
 }
 
-class _UtilityCard extends StatelessWidget {
-  const _UtilityCard({
-    required this.icon,
+class _DurationCell extends StatelessWidget {
+  const _DurationCell({
+    required this.minutes,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final int minutes;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: selected ? Colors.white.withValues(alpha: 0.08) : Colors.transparent,
+    child: InkWell(
+      onTap: onTap,
+      child: Stack(
+        alignment: Alignment.bottomCenter,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 12, 6, 14),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    '$minutes',
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: selected ? Colors.white : Colors.white54,
+                      fontSize: 28,
+                      height: 1.05,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.8,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '分钟',
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: selected ? Colors.white70 : Colors.white38,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (selected)
+            Container(height: 3, width: double.infinity, color: AppColors.accent),
+        ],
+      ),
+    ),
+  );
+}
+
+class _IndexNavRow extends StatelessWidget {
+  const _IndexNavRow({
+    required this.index,
     required this.title,
     required this.subtitle,
     required this.onTap,
   });
 
-  final IconData icon;
+  final String index;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) => Material(
-    color: AppColors.panel,
-    borderRadius: BorderRadius.circular(16),
+    color: Colors.transparent,
     child: InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          border: Border.all(color: AppColors.line),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 2),
+        child: Row(
           children: [
-            Icon(icon, color: AppColors.text, size: 22),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 15,
-                color: AppColors.text,
+            SizedBox(
+              width: 28,
+              child: Text(
+                index,
+                style: const TextStyle(
+                  color: AppColors.muted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
               ),
             ),
-            const SizedBox(height: 2),
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: AppColors.muted, fontSize: 12),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.text,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: const TextStyle(
+                  color: AppColors.muted,
+                  fontSize: 12,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Text(
+              '→',
+              style: TextStyle(
+                color: AppColors.text,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ],
         ),
@@ -802,7 +920,7 @@ class _CheckInCard extends StatelessWidget {
     padding: const EdgeInsets.all(18),
     decoration: BoxDecoration(
       color: AppColors.panel,
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(12),
       border: Border.all(color: AppColors.line),
     ),
     child: Column(
@@ -811,9 +929,15 @@ class _CheckInCard extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              '今天的状态',
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+            const Row(
+              children: [
+                CadenceSlashBar(width: 4, height: 12),
+                SizedBox(width: 7),
+                Text(
+                  '今天的状态',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                ),
+              ],
             ),
             Row(
               children: [
@@ -845,8 +969,8 @@ class _CheckInCard extends StatelessWidget {
           '可用时间',
           style: TextStyle(
             color: AppColors.muted,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
           ),
         ),
         const SizedBox(height: 8),
@@ -856,6 +980,7 @@ class _CheckInCard extends StatelessWidget {
           children: [25, 40, 60, 75].map((min) {
             return ChoiceChip(
               label: Text('$min 分'),
+              visualDensity: VisualDensity.compact,
               selected: selectedMinutes == min,
               onSelected: (_) => onMinutesChanged(min),
             );
@@ -866,8 +991,8 @@ class _CheckInCard extends StatelessWidget {
           '精力与避开部位',
           style: TextStyle(
             color: AppColors.muted,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
           ),
         ),
         const SizedBox(height: 8),
@@ -877,26 +1002,31 @@ class _CheckInCard extends StatelessWidget {
           children: [
             ChoiceChip(
               label: const Text('偏累'),
+              visualDensity: VisualDensity.compact,
               selected: selectedEnergy <= 2,
               onSelected: (_) => onEnergyChanged(2),
             ),
             ChoiceChip(
               label: const Text('正常'),
+              visualDensity: VisualDensity.compact,
               selected: selectedEnergy == 3,
               onSelected: (_) => onEnergyChanged(3),
             ),
             ChoiceChip(
               label: const Text('很好'),
+              visualDensity: VisualDensity.compact,
               selected: selectedEnergy >= 4,
               onSelected: (_) => onEnergyChanged(4),
             ),
             FilterChip(
               label: const Text('不练腿'),
+              visualDensity: VisualDensity.compact,
               selected: avoidedFocus.contains('legs'),
               onSelected: (_) => onToggleAvoid('legs'),
             ),
             FilterChip(
               label: const Text('不做有氧'),
+              visualDensity: VisualDensity.compact,
               selected: avoidedFocus.contains('cardio'),
               onSelected: (_) => onToggleAvoid('cardio'),
             ),
@@ -925,33 +1055,29 @@ class _ResumeSessionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(18),
-    decoration: BoxDecoration(
-      color: AppColors.accentSoft,
-      borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: AppColors.accentBorder),
+    padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+    decoration: const BoxDecoration(
+      color: AppColors.panel,
+      border: Border(
+        left: BorderSide(color: AppColors.accent, width: 3),
+        top: BorderSide(color: AppColors.line),
+        right: BorderSide(color: AppColors.line),
+        bottom: BorderSide(color: AppColors.line),
+      ),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Container(
-              width: 8,
-              height: 8,
-              decoration: const BoxDecoration(
-                color: AppColors.accent,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 8),
             const Expanded(
               child: Text(
                 '继续未完成训练',
                 style: TextStyle(
                   color: AppColors.accent,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                  letterSpacing: 0.4,
                 ),
               ),
             ),
@@ -959,8 +1085,9 @@ class _ResumeSessionCard extends StatelessWidget {
               onPressed: onDiscard,
               style: TextButton.styleFrom(
                 foregroundColor: AppColors.muted,
-                minimumSize: const Size(0, 32),
+                minimumSize: const Size(0, 30),
                 padding: const EdgeInsets.symmetric(horizontal: 6),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               child: const Text('放弃', style: TextStyle(fontSize: 12)),
             ),
@@ -970,8 +1097,8 @@ class _ResumeSessionCard extends StatelessWidget {
         Text(
           '${session.plan.title} · 已完成 ${session.completedSets} 组',
           style: const TextStyle(
-            fontWeight: FontWeight.w700,
-            fontSize: 15,
+            fontWeight: FontWeight.w800,
+            fontSize: 16,
             color: AppColors.text,
             fontFeatures: AppTextStyles.tabular,
           ),
@@ -983,8 +1110,8 @@ class _ResumeSessionCard extends StatelessWidget {
   );
 }
 
-class _ReuseIntentCard extends StatelessWidget {
-  const _ReuseIntentCard({
+class _ReuseIntentStrip extends StatelessWidget {
+  const _ReuseIntentStrip({
     required this.intent,
     required this.loading,
     required this.onReuse,
@@ -998,16 +1125,12 @@ class _ReuseIntentCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-    decoration: BoxDecoration(
-      color: AppColors.panel,
-      borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: AppColors.line),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    decoration: const BoxDecoration(
+      border: Border.symmetric(horizontal: BorderSide(color: AppColors.line)),
     ),
     child: Row(
       children: [
-        const Icon(Icons.history_rounded, color: AppColors.muted, size: 18),
-        const SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1015,25 +1138,36 @@ class _ReuseIntentCard extends StatelessWidget {
               const Text(
                 '上次安排',
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 11,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.text,
+                  color: AppColors.muted,
                 ),
               ),
               Text(
                 intent.summary,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                style: const TextStyle(
+                  color: AppColors.text,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
           ),
         ),
-        TextButton(onPressed: onEdit, child: const Text('修改')),
+        TextButton(
+          onPressed: onEdit,
+          style: TextButton.styleFrom(minimumSize: const Size(44, 36)),
+          child: const Text('修改', style: TextStyle(fontSize: 13)),
+        ),
         TextButton(
           onPressed: loading ? null : onReuse,
-          style: TextButton.styleFrom(foregroundColor: AppColors.accent),
-          child: const Text('复用'),
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.accent,
+            minimumSize: const Size(44, 36),
+          ),
+          child: const Text('复用', style: TextStyle(fontSize: 13)),
         ),
       ],
     ),
@@ -1054,32 +1188,20 @@ class _TodayRecord extends StatelessWidget {
   Widget build(BuildContext context) => Material(
     key: const Key('today_record'),
     color: AppColors.sageSoft,
-    borderRadius: BorderRadius.circular(18),
     child: InkWell(
       onTap: onOpen,
-      borderRadius: BorderRadius.circular(18),
       child: Container(
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: AppColors.sageBorder),
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+        decoration: const BoxDecoration(
+          border: Border(
+            left: BorderSide(color: AppColors.sage, width: 3.5),
+            top: BorderSide(color: AppColors.sageBorder),
+            right: BorderSide(color: AppColors.sageBorder),
+            bottom: BorderSide(color: AppColors.sageBorder),
+          ),
         ),
         child: Row(
           children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: const BoxDecoration(
-                color: AppColors.sage,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.check_rounded,
-                color: Colors.white,
-                size: 22,
-              ),
-            ),
-            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1089,22 +1211,30 @@ class _TodayRecord extends StatelessWidget {
                     style: TextStyle(
                       color: AppColors.sage,
                       fontWeight: FontWeight.w800,
-                      fontSize: 15,
+                      fontSize: 16,
                     ),
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   Text(
                     '${_durationLabel(seconds)} · $sets 个有效组',
                     style: const TextStyle(
                       color: AppColors.text,
                       fontSize: 13,
+                      fontWeight: FontWeight.w600,
                       fontFeatures: AppTextStyles.tabular,
                     ),
                   ),
                 ],
               ),
             ),
-            const Icon(Icons.chevron_right, color: AppColors.sage),
+            const Text(
+              '→',
+              style: TextStyle(
+                color: AppColors.sage,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ],
         ),
       ),
@@ -1123,15 +1253,15 @@ class _LastSession extends StatelessWidget {
     if (record == null) {
       return Container(
         width: double.infinity,
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          color: AppColors.panel,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppColors.line),
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        decoration: const BoxDecoration(
+          border: Border.symmetric(
+            horizontal: BorderSide(color: AppColors.line),
+          ),
         ),
         child: const Text(
           '还没有训练记录。完成第一次训练后，这里会显示真实数据。',
-          style: TextStyle(color: AppColors.muted, fontSize: 14),
+          style: TextStyle(color: AppColors.muted, fontSize: 14, height: 1.5),
         ),
       );
     }
@@ -1148,84 +1278,89 @@ class _LastSession extends StatelessWidget {
 
     return Material(
       color: AppColors.panel,
-      borderRadius: BorderRadius.circular(16),
       child: InkWell(
         onTap: onOpen,
-        borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.line),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+          decoration: const BoxDecoration(
+            border: Border.symmetric(
+              horizontal: BorderSide(color: AppColors.line),
+            ),
           ),
-          child: Row(
-            children: [
-              Container(
-                width: 48,
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                decoration: BoxDecoration(
-                  color: AppColors.panelSoft,
-                  borderRadius: BorderRadius.circular(10),
+          child: IntrinsicHeight(
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 44,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '${value.completedAt.day}'.padLeft(2, '0'),
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.text,
+                          fontFeatures: AppTextStyles.tabular,
+                          height: 1.05,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${value.completedAt.month}月',
+                        style: const TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                child: Column(
-                  children: [
-                    Text(
-                      '${value.completedAt.day}'.padLeft(2, '0'),
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.text,
-                        fontFeatures: AppTextStyles.tabular,
-                        height: 1.1,
-                      ),
-                    ),
-                    Text(
-                      '${value.completedAt.month}月',
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
+                const VerticalDivider(
+                  width: 22,
+                  thickness: 1,
+                  color: AppColors.line,
                 ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      value.planTitle ?? '训练记录',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 15,
-                        color: AppColors.text,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        value.planTitle ?? '训练记录',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                          color: AppColors.text,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${_durationLabel(value.durationSeconds)} · ${value.completedSets} 组 · ${value.completedSetsByExercise.length} 个动作',
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 12,
-                        fontFeatures: AppTextStyles.tabular,
+                      const SizedBox(height: 3),
+                      Text(
+                        '${_durationLabel(value.durationSeconds)} · ${value.completedSets} 组 · ${value.completedSetsByExercise.length} 个动作',
+                        style: const TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 12,
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 12,
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 12,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              const Icon(Icons.chevron_right, color: AppColors.muted, size: 20),
-            ],
+                const Text(
+                  '→',
+                  style: TextStyle(color: AppColors.muted, fontSize: 16),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1238,12 +1373,3 @@ bool _isSameDay(DateTime a, DateTime b) =>
 
 String _durationLabel(int seconds) =>
     seconds < 60 ? '不足 1 分钟' : '${seconds ~/ 60} 分钟';
-
-IconData _weatherIcon(String label) {
-  if (label.contains('雨')) return Icons.umbrella_outlined;
-  if (label.contains('雪')) return Icons.ac_unit_rounded;
-  if (label.contains('云') || label.contains('雾')) {
-    return Icons.cloud_outlined;
-  }
-  return Icons.wb_sunny_outlined;
-}

@@ -151,7 +151,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                   ),
                   decoration: BoxDecoration(
                     color: AppColors.accentSoft,
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(4),
                     border: Border.all(color: AppColors.accentBorder),
                   ),
                   child: Text(
@@ -195,14 +195,11 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                 ),
               ),
             ] else if (_phase == _UpdatePhase.downloading) ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(3),
-                child: LinearProgressIndicator(
-                  value: progress,
-                  minHeight: 5,
-                  backgroundColor: AppColors.line,
-                  color: AppColors.accent,
-                ),
+              LinearProgressIndicator(
+                value: progress,
+                minHeight: 3,
+                backgroundColor: AppColors.line,
+                color: AppColors.accent,
               ),
               const SizedBox(height: 10),
               Text(

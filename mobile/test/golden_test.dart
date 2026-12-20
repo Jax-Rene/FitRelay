@@ -26,8 +26,8 @@ ThemeData get goldenTheme => AppTheme.light.copyWith(
       backgroundColor: AppColors.text,
       foregroundColor: Colors.white,
       elevation: 0,
-      minimumSize: const Size.fromHeight(54),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      minimumSize: const Size.fromHeight(52),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       textStyle: const TextStyle(
         fontFamily: 'GoldenChinese',
         fontWeight: FontWeight.w700,
@@ -40,7 +40,7 @@ ThemeData get goldenTheme => AppTheme.light.copyWith(
       foregroundColor: AppColors.text,
       backgroundColor: AppColors.panel,
       side: const BorderSide(color: AppColors.lineStrong),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       textStyle: const TextStyle(
         fontFamily: 'GoldenChinese',
         fontWeight: FontWeight.w600,
