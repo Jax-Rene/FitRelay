@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const deepSeekSystemPrompt = `你是随练 AI 的训练计划编排器。只输出 JSON，不要输出 Markdown 或解释。
@@ -161,9 +162,34 @@ func (c *deepSeekClient) completeJSON(ctx context.Context, operation string, inp
 	return decodeStrictJSON("DeepSeek", content, output)
 }
 
+func stripMarkdownJSONFence(content string) string {
+	trimmed := strings.TrimSpace(content)
+	if strings.HasPrefix(trimmed, "```") {
+		if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+			trimmed = trimmed[idx+1:]
+		} else {
+			trimmed = strings.TrimPrefix(trimmed, "```")
+		}
+		if end := strings.LastIndex(trimmed, "```"); end >= 0 {
+			trimmed = trimmed[:end]
+		}
+		trimmed = strings.TrimSpace(trimmed)
+	}
+	return trimmed
+}
+
+func clampRunes(value string, maxRunes int) (string, bool) {
+	trimmed := strings.TrimSpace(value)
+	if utf8.RuneCountInString(trimmed) <= maxRunes {
+		return trimmed, trimmed != value
+	}
+	runes := []rune(trimmed)
+	return strings.TrimSpace(string(runes[:maxRunes])), true
+}
+
 func decodeStrictJSON(provider, content string, output any) error {
-	decoder := json.NewDecoder(strings.NewReader(content))
-	decoder.DisallowUnknownFields()
+	cleaned := stripMarkdownJSONFence(content)
+	decoder := json.NewDecoder(strings.NewReader(cleaned))
 	if err := decoder.Decode(output); err != nil {
 		return fmt.Errorf("decode %s JSON content: %w", provider, err)
 	}
@@ -180,16 +206,40 @@ type knownCapability struct {
 }
 
 func validateAIPlan(plan *workoutPlan, maxMinutes int, allowedSlugs map[string]bool, knownCaps map[string]knownCapability) (bool, error) {
+	plan.Title = strings.TrimSpace(plan.Title)
+	plan.SessionType = strings.TrimSpace(plan.SessionType)
+	plan.GoalSummary = strings.TrimSpace(plan.GoalSummary)
+	plan.CoachMessage = strings.TrimSpace(plan.CoachMessage)
+	plan.IntensityGuidance = strings.TrimSpace(plan.IntensityGuidance)
 	if plan.Title == "" || plan.SessionType == "" || plan.GoalSummary == "" || plan.CoachMessage == "" || plan.IntensityGuidance == "" {
 		return false, errors.New("plan text fields are incomplete")
 	}
-	if len(plan.Title) > 80 || len(plan.GoalSummary) > 300 || len(plan.CoachMessage) > 300 || len(plan.IntensityGuidance) > 300 {
+	if utf8.RuneCountInString(plan.Title) > 300 ||
+		utf8.RuneCountInString(plan.GoalSummary) > 1200 ||
+		utf8.RuneCountInString(plan.CoachMessage) > 1200 ||
+		utf8.RuneCountInString(plan.IntensityGuidance) > 1200 {
 		return false, errors.New("plan text exceeds safety limits")
 	}
 	if len(plan.Exercises) == 0 || len(plan.Exercises) > 8 {
 		return false, errors.New("invalid exercise count")
 	}
 	repaired := false
+	if clamped, changed := clampRunes(plan.Title, 60); changed {
+		plan.Title = clamped
+		repaired = true
+	}
+	if clamped, changed := clampRunes(plan.GoalSummary, 240); changed {
+		plan.GoalSummary = clamped
+		repaired = true
+	}
+	if clamped, changed := clampRunes(plan.CoachMessage, 240); changed {
+		plan.CoachMessage = clamped
+		repaired = true
+	}
+	if clamped, changed := clampRunes(plan.IntensityGuidance, 240); changed {
+		plan.IntensityGuidance = clamped
+		repaired = true
+	}
 	if plan.EstimatedMinutes < 5 {
 		return false, errors.New("plan duration is invalid")
 	}
@@ -212,11 +262,15 @@ func validateAIPlan(plan *workoutPlan, maxMinutes int, allowedSlugs map[string]b
 		if !allowedSlugs[exercise.ExerciseSlug] {
 			return false, fmt.Errorf("exercise %q is not in the client catalog", exercise.ExerciseSlug)
 		}
-		if len(exercise.Cue) > 240 {
+		exercise.Cue = strings.TrimSpace(exercise.Cue)
+		if utf8.RuneCountInString(exercise.Cue) > 600 {
 			return false, errors.New("exercise cue exceeds safety limits")
 		}
 		if exercise.Cue == "" {
 			exercise.Cue = "动作稳定、全程可控；出现不适立即停止。"
+			repaired = true
+		} else if clamped, changed := clampRunes(exercise.Cue, 160); changed {
+			exercise.Cue = clamped
 			repaired = true
 		}
 		exercise.ItemID = fmt.Sprintf("item_%d", index+1)
@@ -356,7 +410,7 @@ func normalizeLoadBasis(value string) string {
 }
 
 func validateAISummary(summary aiSummary, allowedFacts []string) error {
-	if summary.Headline == "" || len(summary.Headline) > 160 || summary.FactualMessage == "" || len(summary.GroundedFacts) == 0 || len(summary.GroundedFacts) > 5 {
+	if summary.Headline == "" || utf8.RuneCountInString(summary.Headline) > 120 || summary.FactualMessage == "" || len(summary.GroundedFacts) == 0 || len(summary.GroundedFacts) > 5 {
 		return errors.New("summary fields are invalid")
 	}
 	allowed := make(map[string]bool, len(allowedFacts))
