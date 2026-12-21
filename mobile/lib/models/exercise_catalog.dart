@@ -439,6 +439,8 @@ List<String> selectCandidateExerciseSlugs({
   required List<String> preferences,
   required List<String> wantedFocus,
   required List<String> avoidedFocus,
+  Set<String> frequentSlugs = const {},
+  Set<String> dislikedSlugs = const {},
   int maxCount = 50,
 }) {
   final clampedMax = maxCount.clamp(10, 200);
@@ -461,11 +463,11 @@ List<String> selectCandidateExerciseSlugs({
   );
 
   bool isAllowed(String slug, ExerciseCatalogEntry? entry) {
+    if (dislikedSlugs.contains(slug)) return false;
     if (avoidRunning && slug.contains('run')) return false;
     final muscle = muscleForExercise(slug);
     if (avoidedMuscles.contains(muscle)) return false;
     final tags = entry != null ? riskTagsForEntry(entry) : riskTagsForSlug(slug);
-    // For knee_stress, allow seated/machine alternatives only when explicitly core leg_press? Safer to filter out if explicitly blocked.
     if (blockedTags.intersection(tags).isNotEmpty) return false;
     return true;
   }
@@ -473,12 +475,24 @@ List<String> selectCandidateExerciseSlugs({
   final selected = <String>[];
   final seen = <String>{};
   void addSlug(String slug) {
-    if (selected.length >= clampedMax || seen.contains(slug)) return;
+    if (selected.length >= clampedMax ||
+        seen.contains(slug) ||
+        dislikedSlugs.contains(slug)) {
+      return;
+    }
     seen.add(slug);
     selected.add(slug);
   }
 
-  // Always consider the 5 canonical core exercises first if safe.
+  // Prioritize the user's real frequent exercises first if safe and not disliked.
+  for (final slug in frequentSlugs) {
+    final entry = catalogEntryForSlug(slug);
+    if (isAllowed(slug, entry)) {
+      addSlug(slug);
+    }
+  }
+
+  // Always consider the 5 canonical core exercises next if safe and not disliked.
   for (final slug in exerciseNames.keys) {
     final entry = catalogEntryForSlug(slug);
     if (isAllowed(slug, entry)) {
@@ -497,10 +511,11 @@ List<String> selectCandidateExerciseSlugs({
     byMuscle.putIfAbsent(entry.muscle, () => []).add(entry);
   }
 
-  // Sort each bucket to prioritize curated entries and preferred equipment.
+  // Sort each bucket to prioritize frequent/curated entries and preferred equipment.
   final curatedSlugs = curatedExerciseCatalog.map((e) => e.slug).toSet();
   int score(ExerciseCatalogEntry entry) {
     var s = 0;
+    if (frequentSlugs.contains(entry.slug)) s += 40;
     if (curatedSlugs.contains(entry.slug)) s += 20;
     if (preferMachine && entry.equipment == ExerciseEquipment.machine) s += 15;
     if (!preferMachine &&
@@ -549,9 +564,19 @@ List<String> selectCandidateExerciseSlugs({
     round++;
   }
 
-  // Safety guarantee: never return an empty slug list.
+  // Safety guarantee: never return an empty slug list, while still honoring dislikedSlugs.
   if (selected.isEmpty) {
-    selected.addAll(['lat_pulldown', 'machine_chest_press', 'incline_treadmill_walk']);
+    for (final slug in ['lat_pulldown', 'machine_chest_press', 'incline_treadmill_walk']) {
+      if (!dislikedSlugs.contains(slug)) selected.add(slug);
+    }
+    if (selected.isEmpty) {
+      for (final entry in exerciseCatalog) {
+        if (!dislikedSlugs.contains(entry.slug)) {
+          selected.add(entry.slug);
+          if (selected.length >= 3) break;
+        }
+      }
+    }
   }
   return selected;
 }

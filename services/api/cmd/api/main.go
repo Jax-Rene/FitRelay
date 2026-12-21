@@ -50,8 +50,11 @@ type planRequest struct {
 		TypicalEffort string  `json:"typical_effort"`
 		Confidence    float64 `json:"confidence"`
 	} `json:"exercise_capabilities"`
-	HealthContext          map[string]any `json:"health_context,omitempty"`
-	AvailableExerciseSlugs []string       `json:"available_exercise_slugs"`
+	HealthContext            map[string]any `json:"health_context,omitempty"`
+	FrequentExerciseSlugs    []string       `json:"frequent_exercise_slugs,omitempty"`
+	DislikedExerciseSlugs    []string       `json:"disliked_exercise_slugs,omitempty"`
+	PreferredSetsPerExercise int            `json:"preferred_sets_per_exercise,omitempty"`
+	AvailableExerciseSlugs   []string       `json:"available_exercise_slugs"`
 }
 
 type adjustRequest struct {
@@ -65,6 +68,8 @@ type adjustRequest struct {
 		AvoidArea        string `json:"avoid_area"`
 		RawText          string `json:"raw_text"`
 	} `json:"adjustment"`
+	FrequentExerciseSlugs  []string `json:"frequent_exercise_slugs,omitempty"`
+	DislikedExerciseSlugs  []string `json:"disliked_exercise_slugs,omitempty"`
 	AvailableExerciseSlugs []string `json:"available_exercise_slugs"`
 }
 
@@ -340,13 +345,21 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"result_type": "stop_and_seek_help", "request_id": request.RequestID, "reason_code": reasonCode, "message": message})
 		return
 	}
+	dislikedSet := makeSlugSet(request.DislikedExerciseSlugs)
+	filteredCandidates := filterOutSlugs(request.AvailableExerciseSlugs, dislikedSet)
+	request.AvailableExerciseSlugs = filteredCandidates
+	if len(request.FrequentExerciseSlugs) > 0 {
+		request.FrequentExerciseSlugs = filterOutSlugs(request.FrequentExerciseSlugs, dislikedSet)
+	}
 	if s.ai != nil && len(request.AvailableExerciseSlugs) > 0 {
 		started := time.Now()
 		var aiPlan workoutPlan
 		err := s.ai.completeJSON(r.Context(), "generate_workout_plan", request, &aiPlan)
 		allowed := make(map[string]bool, len(request.AvailableExerciseSlugs))
 		for _, slug := range request.AvailableExerciseSlugs {
-			allowed[slug] = true
+			if slug != "" && !dislikedSet[slug] {
+				allowed[slug] = true
+			}
 		}
 		knownCaps := make(map[string]knownCapability, len(request.ExerciseCapabilities))
 		for _, capability := range request.ExerciseCapabilities {
@@ -373,7 +386,7 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 		log.Printf("AI plan fallback request_id=%s reason=%v", request.RequestID, err)
 		s.recordAIRun(r, request.RequestID, "plans", "fallback", time.Since(started))
 	}
-	plan := deterministicPlan(request.Checkin.AvailableMinutes)
+	plan := deterministicPlanForRequest(request)
 	writeJSON(w, http.StatusOK, map[string]any{"result_type": "workout_plan", "request_id": request.RequestID, "source": "deterministic_fallback", "plan": plan})
 }
 
@@ -386,13 +399,28 @@ func (s *server) adjust(w http.ResponseWriter, r *http.Request) {
 	if minutes < 10 {
 		minutes = 10
 	}
+	dislikedSet := makeSlugSet(request.DislikedExerciseSlugs)
+	request.AvailableExerciseSlugs = filterOutSlugs(request.AvailableExerciseSlugs, dislikedSet)
+	if len(request.FrequentExerciseSlugs) > 0 {
+		request.FrequentExerciseSlugs = filterOutSlugs(request.FrequentExerciseSlugs, dislikedSet)
+	}
 	if s.ai != nil && request.RequestID != "" {
 		started := time.Now()
 		var aiPlan workoutPlan
 		err := s.ai.completeJSON(r.Context(), "adjust_workout_plan", request, &aiPlan)
-		allowed := allowedSlugsFromPlan(request.CurrentPlan)
+		allowed := make(map[string]bool)
+		for slug := range allowedSlugsFromPlan(request.CurrentPlan) {
+			if !dislikedSet[slug] {
+				allowed[slug] = true
+			}
+		}
+		// Keep already-completed exercises allowed so in-progress validation never fails.
+		completedSlugs := completedSlugsFromPlan(request.CurrentPlan, request.CompletedItemIDs)
+		for slug := range completedSlugs {
+			allowed[slug] = true
+		}
 		for _, slug := range request.AvailableExerciseSlugs {
-			if slug != "" {
+			if slug != "" && !dislikedSet[slug] {
 				allowed[slug] = true
 			}
 		}
@@ -557,7 +585,24 @@ func deterministicAdjustPlan(request adjustRequest, minutes int) map[string]any 
 
 	combined := make([]map[string]any, 0, len(kept)+len(remaining))
 	combined = append(combined, kept...)
-	combined = append(combined, remaining...)
+	dislikedSet := makeSlugSet(request.DislikedExerciseSlugs)
+	for _, ex := range remaining {
+		if len(dislikedSet) > 0 {
+			if slug, ok := ex["exercise_slug"].(string); ok && dislikedSet[slug] {
+				continue
+			}
+			if rawAlts, ok := ex["alternative_slugs"].([]any); ok {
+				filteredAlts := make([]string, 0, len(rawAlts))
+				for _, rawAlt := range rawAlts {
+					if altSlug, ok := rawAlt.(string); ok && !dislikedSet[altSlug] {
+						filteredAlts = append(filteredAlts, altSlug)
+					}
+				}
+				ex["alternative_slugs"] = filteredAlts
+			}
+		}
+		combined = append(combined, ex)
+	}
 	for i := range combined {
 		combined[i]["order_index"] = i
 	}
@@ -598,6 +643,146 @@ func allowedSlugsFromPlan(plan map[string]any) map[string]bool {
 		}
 	}
 	return allowed
+}
+
+func makeSlugSet(slugs []string) map[string]bool {
+	set := make(map[string]bool, len(slugs))
+	for _, raw := range slugs {
+		slug := strings.TrimSpace(raw)
+		if slug != "" {
+			set[slug] = true
+		}
+	}
+	return set
+}
+
+func filterOutSlugs(slugs []string, excluded map[string]bool) []string {
+	if len(excluded) == 0 {
+		return slugs
+	}
+	out := make([]string, 0, len(slugs))
+	for _, raw := range slugs {
+		slug := strings.TrimSpace(raw)
+		if slug == "" || excluded[slug] {
+			continue
+		}
+		out = append(out, slug)
+	}
+	return out
+}
+
+func completedSlugsFromPlan(plan map[string]any, completedItemIDs []string) map[string]bool {
+	result := make(map[string]bool)
+	if len(completedItemIDs) == 0 {
+		return result
+	}
+	completedIDs := makeSlugSet(completedItemIDs)
+	exercises, _ := plan["exercises"].([]any)
+	for _, rawExercise := range exercises {
+		exercise, _ := rawExercise.(map[string]any)
+		itemID := fmt.Sprint(exercise["item_id"])
+		if !completedIDs[itemID] {
+			continue
+		}
+		if slug, ok := exercise["exercise_slug"].(string); ok && slug != "" {
+			result[slug] = true
+		}
+	}
+	return result
+}
+
+func deterministicPlanForRequest(request planRequest) map[string]any {
+	if len(request.DislikedExerciseSlugs) == 0 && request.PreferredSetsPerExercise <= 0 {
+		return deterministicPlan(request.Checkin.AvailableMinutes)
+	}
+	minutes := request.Checkin.AvailableMinutes
+	dislikedSet := makeSlugSet(request.DislikedExerciseSlugs)
+	preferredSets := request.PreferredSetsPerExercise
+	if preferredSets <= 0 {
+		preferredSets = 4
+	}
+	if preferredSets > 5 {
+		preferredSets = 5
+	}
+	base := []map[string]any{
+		{"item_id": "item_1", "order_index": 0, "block_type": "strength", "exercise_slug": "leg_press", "sets": preferredSets, "reps_min": 10, "reps_max": 12, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 65, "load_basis": "conservative_adjustment", "cue": "腰臀贴紧靠背，膝盖与脚尖方向一致。", "alternative_slugs": []string{"machine_leg_extension"}},
+		{"item_id": "item_2", "order_index": 1, "block_type": "strength", "exercise_slug": "machine_chest_press", "sets": preferredSets, "reps_min": 8, "reps_max": 12, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 30, "load_basis": "explore", "cue": "肩胛稳定，不耸肩。", "alternative_slugs": []string{"dumbbell_bench_press"}},
+		{"item_id": "item_3", "order_index": 2, "block_type": "strength", "exercise_slug": "lat_pulldown", "sets": preferredSets, "reps_min": 10, "reps_max": 12, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 40, "load_basis": "previous_session", "cue": "拉向锁骨附近，避免大幅后仰。", "alternative_slugs": []string{"assisted_pull_up"}},
+		{"item_id": "item_4", "order_index": 3, "block_type": "strength", "exercise_slug": "machine_leg_curl", "sets": preferredSets, "reps_min": 10, "reps_max": 15, "target_rir": 3, "rest_seconds": 75, "suggested_load_kg": 25, "load_basis": "explore", "cue": "控制回程，不要快速弹回。", "alternative_slugs": []string{"seated_leg_curl"}},
+		{"item_id": "item_5", "order_index": 4, "block_type": "cardio", "exercise_slug": "incline_treadmill_walk", "sets": 1, "target_duration_seconds": 600, "target_rir": 3, "rest_seconds": 0, "load_basis": "explore", "cue": "保持能够说完整句子的强度。", "alternative_slugs": []string{"elliptical"}},
+	}
+	filtered := make([]map[string]any, 0, len(base))
+	for _, item := range base {
+		slug, _ := item["exercise_slug"].(string)
+		if dislikedSet[slug] {
+			continue
+		}
+		if alts, ok := item["alternative_slugs"].([]string); ok {
+			item["alternative_slugs"] = filterOutSlugs(alts, dislikedSet)
+		}
+		filtered = append(filtered, item)
+	}
+	maxStrength := 4
+	if minutes <= 45 {
+		maxStrength = 3
+	}
+	if minutes <= 25 {
+		maxStrength = 2
+	}
+	selected := make([]map[string]any, 0, maxStrength+1)
+	strengthCount := 0
+	totalSets := 0
+	for _, item := range filtered {
+		if item["block_type"] == "cardio" {
+			if minutes >= 45 && totalSets+1 <= 20 {
+				item["item_id"] = fmt.Sprintf("item_%d", len(selected)+1)
+				item["order_index"] = len(selected)
+				selected = append(selected, item)
+				totalSets++
+			}
+			continue
+		}
+		if strengthCount >= maxStrength {
+			continue
+		}
+		sets := item["sets"].(int)
+		if totalSets+sets > 20 {
+			continue
+		}
+		item["item_id"] = fmt.Sprintf("item_%d", len(selected)+1)
+		item["order_index"] = len(selected)
+		selected = append(selected, item)
+		strengthCount++
+		totalSets += sets
+	}
+	if len(selected) == 0 {
+		for _, slug := range request.AvailableExerciseSlugs {
+			if dislikedSet[slug] {
+				continue
+			}
+			selected = append(selected, map[string]any{
+				"item_id": "item_1", "order_index": 0, "block_type": "strength",
+				"exercise_slug": slug, "sets": preferredSets, "reps_min": 10, "reps_max": 12,
+				"target_rir": 3, "rest_seconds": 90, "load_basis": "explore",
+				"cue": "动作稳定、全程可控。", "alternative_slugs": []string{},
+			})
+			break
+		}
+	}
+	estimatedMinutes := minutes
+	if estimatedMinutes > 68 {
+		estimatedMinutes = 68
+	}
+	return map[string]any{
+		"plan_id":            "plan_" + randomToken(10),
+		"title":              "恢复型全身力量 + 有氧",
+		"session_type":       "recovery_full_body",
+		"goal_summary":       "精简器械数量，每个力量动作集中完成 4 组，减少切换设备。",
+		"coach_message":      "今天把强度留在还有约 3 次余力，动作稳定优先。",
+		"estimated_minutes":  estimatedMinutes,
+		"intensity_guidance": "每组保留约 3 次余力；动作稳定优先。",
+		"exercises":          selected,
+	}
 }
 
 func deterministicPlan(minutes int) map[string]any {

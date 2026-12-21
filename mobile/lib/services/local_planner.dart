@@ -13,6 +13,8 @@ class WorkoutPlanningContext {
     required this.memories,
     required this.capabilities,
     required this.muscleStates,
+    this.frequentSlugs = const {},
+    this.dislikedSlugs = const {},
     this.fallbackNotice,
   });
 
@@ -22,6 +24,8 @@ class WorkoutPlanningContext {
   final List<CoachMemory> memories;
   final Map<String, ExerciseCapability> capabilities;
   final List<MuscleState> muscleStates;
+  final Set<String> frequentSlugs;
+  final Set<String> dislikedSlugs;
   final String? fallbackNotice;
 }
 
@@ -50,6 +54,8 @@ abstract interface class WorkoutPlanner {
     Set<int> completedExerciseIndices = const {},
     Set<String> constraints = const {},
     Map<String, ExerciseCapability> capabilities = const {},
+    Set<String> frequentSlugs = const {},
+    Set<String> dislikedSlugs = const {},
   });
 }
 
@@ -118,16 +124,15 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       return bScore.compareTo(aScore);
     });
 
+    // Consolidate onto fewer distinct stations/machines with 4 sets per strength exercise.
     final strengthTargetCount = minutes <= 25
-        ? 3
+        ? 2
         : minutes <= 45
-        ? 4
-        : minutes <= 75
-        ? 4
-        : 5;
+        ? 3
+        : 4;
 
     final chosen = <WorkoutExercise>[];
-    final usedSlugs = <String>{};
+    final usedSlugs = <String>{...context.dislikedSlugs};
 
     for (final muscle in candidateMuscles) {
       if (chosen.length >= strengthTargetCount) break;
@@ -137,10 +142,11 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         preferMachine: preferMachine,
         avoidRunning: avoidRunning,
         excludeSlugs: usedSlugs,
+        frequentSlugs: context.frequentSlugs,
       );
       if (pick == null) continue;
       usedSlugs.add(pick.slug);
-      final baseSets = (detrained || lowEnergy || minutes <= 30) ? 2 : 3;
+      const baseSets = 4;
       final cap = context.capabilities[pick.slug];
       final loadInfo = _recommendLoad(cap);
       chosen.add(
@@ -162,52 +168,82 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     }
 
     if (chosen.isEmpty) {
-      final fallback = _pickSafeExercise(
-        muscle: '背部',
-        blockedTags: blockedTags,
-        preferMachine: true,
-        avoidRunning: true,
-        excludeSlugs: usedSlugs,
-      );
-      if (fallback != null) {
-        chosen.add(
-          WorkoutExercise(
-            itemId: 'item_1',
-            slug: fallback.slug,
-            name: fallback.name,
-            blockType: 'strength',
-            sets: 2,
-            repsMin: fallback.repsMin,
-            repsMax: fallback.repsMax,
-            restSeconds: 75,
-            loadKg: 0,
-            loadBasis: 'explore',
-            targetRir: 3,
-            cue: fallback.cue,
-          ),
+      for (final muscle in candidateMuscles) {
+        final fallback = _pickSafeExercise(
+          muscle: muscle,
+          blockedTags: blockedTags,
+          preferMachine: true,
+          avoidRunning: true,
+          excludeSlugs: usedSlugs,
+          frequentSlugs: context.frequentSlugs,
         );
+        if (fallback != null) {
+          usedSlugs.add(fallback.slug);
+          chosen.add(
+            WorkoutExercise(
+              itemId: 'item_1',
+              slug: fallback.slug,
+              name: fallback.name,
+              blockType: 'strength',
+              sets: 4,
+              repsMin: fallback.repsMin,
+              repsMax: fallback.repsMax,
+              restSeconds: 75,
+              loadKg: 0,
+              loadBasis: 'explore',
+              targetRir: 3,
+              cue: fallback.cue,
+            ),
+          );
+          break;
+        }
       }
     }
 
     if (wantsCardio && minutes >= 35) {
       final cardioMin = minutes >= 70 ? 15 : 10;
-      chosen.add(
-        WorkoutExercise(
-          itemId: 'item_${chosen.length + 1}',
-          slug: avoidRunning ? 'incline_treadmill_walk' : 'incline_treadmill_walk',
-          name: '跑步机快走',
-          blockType: 'cardio',
-          sets: 1,
-          repsMin: cardioMin,
-          repsMax: cardioMin,
-          targetDurationSeconds: cardioMin * 60,
-          restSeconds: 0,
-          loadKg: 0,
-          loadBasis: 'explore',
-          targetRir: 3,
-          cue: '保持能够说完整句子的坡度快走强度。',
-        ),
-      );
+      String? cardioSlug;
+      String cardioName = '跑步机快走';
+      String cardioCue = '保持能够说完整句子的坡度快走强度。';
+      if (!context.dislikedSlugs.contains('incline_treadmill_walk')) {
+        cardioSlug = 'incline_treadmill_walk';
+      } else {
+        final altCardio = exerciseCatalog.where(
+          (entry) =>
+              entry.category == ExerciseCategory.cardio &&
+              !context.dislikedSlugs.contains(entry.slug) &&
+              !(avoidRunning && entry.slug.contains('run')) &&
+              blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
+        );
+        if (altCardio.isNotEmpty) {
+          final preferred = altCardio.firstWhere(
+            (e) => context.frequentSlugs.contains(e.slug),
+            orElse: () => altCardio.first,
+          );
+          cardioSlug = preferred.slug;
+          cardioName = preferred.name;
+          cardioCue = preferred.cue;
+        }
+      }
+      if (cardioSlug != null) {
+        chosen.add(
+          WorkoutExercise(
+            itemId: 'item_${chosen.length + 1}',
+            slug: cardioSlug,
+            name: cardioName,
+            blockType: 'cardio',
+            sets: 1,
+            repsMin: cardioMin,
+            repsMax: cardioMin,
+            targetDurationSeconds: cardioMin * 60,
+            restSeconds: 0,
+            loadKg: 0,
+            loadBasis: 'explore',
+            targetRir: 3,
+            cue: cardioCue,
+          ),
+        );
+      }
     }
 
     // Trim sets if estimated minutes exceeds available time.
@@ -258,6 +294,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     Set<int> completedExerciseIndices = const {},
     Set<String> constraints = const {},
     Map<String, ExerciseCapability> capabilities = const {},
+    Set<String> frequentSlugs = const {},
+    Set<String> dislikedSlugs = const {},
   }) async {
     var effectiveType = adjustment.type;
     var remainingMinutes = adjustment.remainingMinutes;
@@ -346,7 +384,10 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         final avoidedMuscles = _mapFocusToMuscles(
           CheckInParser.parse('不练$area').avoidedFocus,
         );
-        final usedSlugs = exercises.map((e) => e.slug).toSet();
+        final usedSlugs = {
+          ...exercises.map((e) => e.slug),
+          ...dislikedSlugs,
+        };
         for (var i = 0; i < exercises.length; i++) {
           if (completedExerciseIndices.contains(i)) continue;
           final ex = exercises[i];
@@ -363,6 +404,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               preferMachine: true,
               avoidRunning: true,
               excludeSlugs: usedSlugs,
+              frequentSlugs: frequentSlugs,
             );
             if (replacement != null) {
               usedSlugs.add(replacement.slug);
@@ -392,13 +434,17 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               );
         if (idx >= 0) {
           final currentEx = exercises[idx];
-          final usedSlugs = exercises.map((e) => e.slug).toSet();
+          final usedSlugs = {
+            ...exercises.map((e) => e.slug),
+            ...dislikedSlugs,
+          };
           final replacement = _pickSafeExercise(
             muscle: muscleForExercise(currentEx.slug),
             blockedTags: normalizeAreaToRiskTags(constraints),
             preferMachine: false,
             avoidRunning: false,
             excludeSlugs: usedSlugs,
+            frequentSlugs: frequentSlugs,
           );
           if (replacement != null) {
             final cap = capabilities[replacement.slug];
@@ -461,14 +507,116 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     return result;
   }
 
+  WorkoutExercise? pickReplacementExercise({
+    required WorkoutExercise current,
+    required Set<String> excludeSlugs,
+    Set<String> frequentSlugs = const {},
+    Set<String> constraints = const {},
+    Map<String, ExerciseCapability> capabilities = const {},
+  }) {
+    final blockedTags = normalizeAreaToRiskTags(constraints);
+    final mergedExclude = {...excludeSlugs, current.slug};
+    final replacement = _pickSafeExercise(
+      muscle: muscleForExercise(current.slug),
+      blockedTags: blockedTags,
+      preferMachine: true,
+      avoidRunning: false,
+      excludeSlugs: mergedExclude,
+      frequentSlugs: frequentSlugs,
+    );
+    if (replacement == null) return null;
+    final cap = capabilities[replacement.slug];
+    final loadInfo = _recommendLoad(cap);
+    return current.copyWith(
+      slug: replacement.slug,
+      name: replacement.name,
+      cue: replacement.cue,
+      repsMin: replacement.repsMin,
+      repsMax: replacement.repsMax,
+      restSeconds: replacement.restSeconds,
+      loadKg: loadInfo.$1,
+      loadBasis: loadInfo.$2,
+    );
+  }
+
   WorkoutExercise? _pickSafeExercise({
     required String muscle,
     required Set<String> blockedTags,
     required bool preferMachine,
     required bool avoidRunning,
     required Set<String> excludeSlugs,
+    Set<String> frequentSlugs = const {},
   }) {
-    // Prefer canonical exercises when matching muscle and safe.
+    if (muscle == '有氧') {
+      final cardioCandidates = exerciseCatalog
+          .where(
+            (entry) =>
+                entry.category == ExerciseCategory.cardio &&
+                !excludeSlugs.contains(entry.slug) &&
+                !(avoidRunning && entry.slug.contains('run')) &&
+                blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
+          )
+          .toList();
+      if (cardioCandidates.isEmpty) return null;
+      cardioCandidates.sort((a, b) {
+        final aFreq = frequentSlugs.contains(a.slug) ? 1 : 0;
+        final bFreq = frequentSlugs.contains(b.slug) ? 1 : 0;
+        return bFreq.compareTo(aFreq);
+      });
+      final chosen = cardioCandidates.first;
+      return WorkoutExercise(
+        slug: chosen.slug,
+        name: chosen.name,
+        blockType: 'cardio',
+        sets: 1,
+        repsMin: chosen.repsMin,
+        repsMax: chosen.repsMax,
+        targetDurationSeconds: 600,
+        restSeconds: 0,
+        loadKg: 0,
+        cue: chosen.cue,
+      );
+    }
+
+    // 1) Strongly prefer the user's real frequent exercises for this muscle if safe and not excluded.
+    if (frequentSlugs.isNotEmpty) {
+      final freqCandidates = <ExerciseCatalogEntry>[];
+      for (final slug in frequentSlugs) {
+        if (excludeSlugs.contains(slug)) continue;
+        final entry = catalogEntryForSlug(slug);
+        if (entry == null) continue;
+        if (entry.muscle != muscle || entry.category != ExerciseCategory.strength) {
+          continue;
+        }
+        if (avoidRunning && entry.slug.contains('run')) continue;
+        if (blockedTags.intersection(riskTagsForEntry(entry)).isNotEmpty) {
+          continue;
+        }
+        freqCandidates.add(entry);
+      }
+      if (freqCandidates.isNotEmpty) {
+        if (preferMachine) {
+          freqCandidates.sort((a, b) {
+            final am = a.equipment == ExerciseEquipment.machine ? 1 : 0;
+            final bm = b.equipment == ExerciseEquipment.machine ? 1 : 0;
+            return bm.compareTo(am);
+          });
+        }
+        final chosen = freqCandidates.first;
+        return WorkoutExercise(
+          slug: chosen.slug,
+          name: chosen.name,
+          sets: 4,
+          repsMin: chosen.repsMin,
+          repsMax: chosen.repsMax,
+          restSeconds: chosen.restSeconds,
+          loadKg: 0,
+          cue: chosen.cue,
+        );
+      }
+    }
+
+    // 2) Prefer canonical exercises when matching muscle and safe.
     final canonical = switch (muscle) {
       '腿部' => ['leg_press', 'machine_leg_curl'],
       '胸部' => ['machine_chest_press'],
@@ -482,7 +630,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       return WorkoutExercise(
         slug: slug,
         name: exerciseNameForSlug(slug),
-        sets: 3,
+        sets: 4,
         repsMin: entry?.repsMin ?? 10,
         repsMax: entry?.repsMax ?? 12,
         restSeconds: entry?.restSeconds ?? 90,
@@ -507,6 +655,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     candidates.sort((a, b) {
       int score(ExerciseCatalogEntry e) {
         var s = 0;
+        if (frequentSlugs.contains(e.slug)) s += 40;
         if (curatedSlugs.contains(e.slug)) s += 20;
         if (preferMachine && e.equipment == ExerciseEquipment.machine) s += 15;
         if (e.equipment == ExerciseEquipment.machine ||
@@ -523,7 +672,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     return WorkoutExercise(
       slug: chosen.slug,
       name: chosen.name,
-      sets: 3,
+      sets: 4,
       repsMin: chosen.repsMin,
       repsMax: chosen.repsMax,
       restSeconds: chosen.restSeconds,

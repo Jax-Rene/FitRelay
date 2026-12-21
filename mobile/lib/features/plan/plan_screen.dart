@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../models/coach_memory.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/workout_plan.dart';
 import '../../services/api_client.dart';
+import '../../services/local_planner.dart';
+import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
@@ -10,14 +15,16 @@ import '../exercise_library/exercise_library_screen.dart';
 import '../workout/workout_screen.dart';
 
 class PlanScreen extends StatefulWidget {
-  const PlanScreen({super.key, required this.plan});
+  const PlanScreen({super.key, required this.plan, this.store});
   final WorkoutPlan plan;
+  final FitRelayStore? store;
 
   @override
   State<PlanScreen> createState() => _PlanScreenState();
 }
 
 class _PlanScreenState extends State<PlanScreen> {
+  late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late WorkoutPlan _plan;
   bool _adjusting = false;
 
@@ -67,7 +74,7 @@ class _PlanScreenState extends State<PlanScreen> {
       slug: selected.slug,
       name: selected.name,
       blockType: isCardioExercise(selected.slug) ? 'cardio' : 'strength',
-      sets: isCardioExercise(selected.slug) ? 1 : 3,
+      sets: isCardioExercise(selected.slug) ? 1 : 4,
       repsMin: selected.repsMin,
       repsMax: selected.repsMax,
       targetDurationSeconds: isCardioExercise(selected.slug) ? 900 : null,
@@ -76,6 +83,7 @@ class _PlanScreenState extends State<PlanScreen> {
       loadBasis: 'explore',
       cue: selected.cue,
     );
+    unawaited(_store.recordExerciseChoice(selected.slug));
     final exercises = [..._plan.exercises, added];
     setState(
       () => _plan = _plan.copyWith(
@@ -423,6 +431,7 @@ class _PlanScreenState extends State<PlanScreen> {
                               _replaceExercise(i, replacement),
                           onChange: (updated) =>
                               _replaceExercise(i, updated, announce: false),
+                          onDislike: () => _dislikeExercise(i),
                           onRemove: () => _removeExercise(i),
                         ),
                       ),
@@ -498,10 +507,69 @@ class _PlanScreenState extends State<PlanScreen> {
         estimatedMinutes: estimatePlanMinutes(exercises),
       ),
     );
+    if (announce) {
+      unawaited(_store.recordExerciseChoice(replacement.slug));
+    }
     if (!announce) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('已换成${replacement.name}'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _dislikeExercise(int index) async {
+    final target = _plan.exercises[index];
+    final prefs = await _store.setDislikedExercise(target.slug, true);
+    final profile = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    final capabilities = await _store.loadCapabilities();
+    final constraints = <String>{
+      if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
+        profile.limitation,
+      ...memories
+          .where((m) => m.type == MemoryType.constraint)
+          .map((m) => m.content),
+    };
+    final exclude = {
+      ..._plan.exercises.map((e) => e.slug),
+      ...prefs.dislikedSlugs,
+    };
+    final replacement = const LocalWorkoutPlanner().pickReplacementExercise(
+      current: target,
+      excludeSlugs: exclude,
+      frequentSlugs: prefs.frequentSlugs,
+      constraints: constraints,
+      capabilities: capabilities,
+    );
+    if (!mounted) return;
+    final exercises = [..._plan.exercises];
+    String message;
+    if (replacement != null) {
+      exercises[index] = replacement;
+      setState(
+        () => _plan = _plan.copyWith(
+          exercises: exercises,
+          estimatedMinutes: estimatePlanMinutes(exercises),
+        ),
+      );
+      message = '已屏蔽${target.name}，后续不再规划，已换为${replacement.name}';
+    } else if (exercises.length > 1) {
+      exercises.removeAt(index);
+      setState(
+        () => _plan = _plan.copyWith(
+          exercises: exercises,
+          estimatedMinutes: estimatePlanMinutes(exercises),
+        ),
+      );
+      message = '已屏蔽${target.name}，后续不再规划，已从今日计划移除';
+    } else {
+      message = '已屏蔽${target.name}，后续不再为你规划';
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -538,12 +606,14 @@ class _ExerciseCard extends StatelessWidget {
     required this.exercise,
     required this.onReplace,
     required this.onChange,
+    required this.onDislike,
     required this.onRemove,
   });
   final int index;
   final WorkoutExercise exercise;
   final ValueChanged<WorkoutExercise> onReplace;
   final ValueChanged<WorkoutExercise> onChange;
+  final VoidCallback onDislike;
   final VoidCallback onRemove;
 
   @override
@@ -686,7 +756,17 @@ class _ExerciseCard extends StatelessWidget {
                   onTap: () => _openAdjustment(context, sheetContext),
                 ),
                 ListTile(
-                  leading: Icon(Icons.close, color: context.colors.danger),
+                  leading: Icon(Icons.block_rounded, color: context.colors.danger),
+                  title: const Text('不喜欢此动作'),
+                  subtitle: const Text('后续不再规划，并立即换掉'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    onDislike();
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.close, color: context.colors.muted),
                   title: const Text('从计划中移除'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _confirmRemove(context, sheetContext),

@@ -194,6 +194,7 @@ class ApiClient {
     final history = await _store.loadRecords();
     final capabilities = await _store.loadCapabilities();
     final muscleStates = await _store.loadMuscleStates();
+    final exercisePrefs = await _store.loadExercisePreferences(records: history);
     final daysSinceLast = _daysSinceLastWorkout(history, now);
 
     final profileContext = _profileContext(profileModel, memories);
@@ -210,6 +211,8 @@ class ApiClient {
       preferences: preferences,
       wantedFocus: parsed.wantedFocus,
       avoidedFocus: parsed.avoidedFocus,
+      frequentSlugs: exercisePrefs.frequentSlugs,
+      dislikedSlugs: exercisePrefs.dislikedSlugs,
       maxCount: 50,
     );
 
@@ -228,6 +231,8 @@ class ApiClient {
       memories: memories,
       capabilities: capabilities,
       muscleStates: muscleStates,
+      frequentSlugs: exercisePrefs.frequentSlugs,
+      dislikedSlugs: exercisePrefs.dislikedSlugs,
       fallbackNotice: '当前网络不可用，已切换离线模式生成今日安排。',
     );
 
@@ -256,10 +261,19 @@ class ApiClient {
                   .toList(),
               if (healthSnapshot != null && healthSnapshot.hasAnyData)
                 'health_context': healthSnapshot.toApiContext(),
+              if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
+                'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
+                    .take(30)
+                    .toList(),
+              if (exercisePrefs.dislikedSlugs.isNotEmpty)
+                'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
+                    .take(100)
+                    .toList(),
+              'preferred_sets_per_exercise': 4,
               'available_exercise_slugs': candidateSlugs,
             }),
           )
-          .timeout(const Duration(seconds: 25));
+          .timeout(const Duration(seconds: 35));
 
       if (response.statusCode != 200) {
         throw ApiException('计划生成失败', response.statusCode);
@@ -273,9 +287,17 @@ class ApiClient {
         );
       }
       final plan = WorkoutPlan.fromEnvelope(body);
-      if (plan.source != 'ai' && plan.source != 'repaired_ai') {
+      final hasDisliked = plan.exercises.any(
+        (ex) => exercisePrefs.dislikedSlugs.contains(ex.slug),
+      );
+      if ((plan.source != 'ai' && plan.source != 'repaired_ai') || hasDisliked) {
         final fallback = await _localPlanner.generate(planningContext);
-        onFallback?.call(const ApiException('生成结果未通过安全校验，已切换离线方案', 503));
+        onFallback?.call(
+          ApiException(
+            hasDisliked ? '生成结果包含已屏蔽动作，已重新安排' : '生成结果未通过安全校验，已切换离线方案',
+            503,
+          ),
+        );
         return fallback;
       }
       return WorkoutPlanResult(plan);
@@ -358,6 +380,7 @@ class ApiClient {
     final profileModel = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
     final capabilities = await _store.loadCapabilities();
+    final exercisePrefs = await _store.loadExercisePreferences();
     final constraints = <String>{
       if (profileModel.limitation != '暂无' &&
           profileModel.limitation.isNotEmpty)
@@ -366,6 +389,18 @@ class ApiClient {
           .where((m) => m.type == MemoryType.constraint)
           .map((m) => m.content),
     };
+    final candidateSlugs = selectCandidateExerciseSlugs(
+      avoidedAreas: avoidArea != null && avoidArea.isNotEmpty
+          ? {avoidArea}
+          : const {},
+      constraints: constraints,
+      preferences: const [],
+      wantedFocus: const [],
+      avoidedFocus: const [],
+      frequentSlugs: exercisePrefs.frequentSlugs,
+      dislikedSlugs: exercisePrefs.dislikedSlugs,
+      maxCount: 40,
+    );
 
     try {
       final token = await _token();
@@ -381,6 +416,15 @@ class ApiClient {
               'catalog_version': 2,
               'current_plan': current.toJson(),
               'completed_item_ids': completedItemIds,
+              if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
+                'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
+                    .take(30)
+                    .toList(),
+              if (exercisePrefs.dislikedSlugs.isNotEmpty)
+                'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
+                    .take(100)
+                    .toList(),
+              'available_exercise_slugs': candidateSlugs,
               'adjustment': {
                 'type': type,
                 'remaining_minutes': ?remainingMinutes,
@@ -391,11 +435,18 @@ class ApiClient {
               },
             }),
           )
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 25));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
         final plan = WorkoutPlan.fromEnvelope(body);
-        if (plan.source == 'ai' || plan.source == 'repaired_ai') {
+        final completedSet = completedItemIds.toSet();
+        final introducedDisliked = plan.exercises.any(
+          (ex) =>
+              !completedSet.contains(ex.itemId) &&
+              exercisePrefs.dislikedSlugs.contains(ex.slug),
+        );
+        if ((plan.source == 'ai' || plan.source == 'repaired_ai') &&
+            !introducedDisliked) {
           return plan;
         }
       }
@@ -415,6 +466,8 @@ class ApiClient {
       completedExerciseIndices: completedExerciseIndices,
       constraints: constraints,
       capabilities: capabilities,
+      frequentSlugs: exercisePrefs.frequentSlugs,
+      dislikedSlugs: exercisePrefs.dislikedSlugs,
     );
   }
 
