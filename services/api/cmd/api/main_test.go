@@ -271,6 +271,58 @@ func TestDeepSeekPlanOutsideCatalogFallsBack(t *testing.T) {
 	}
 }
 
+func TestPlanExcludesDislikedExercisesFromAIAndFallback(t *testing.T) {
+	// AI attempts to return a disliked exercise even though client listed it as available.
+	aiContent := `{"plan_id":"ignored","title":"40 分钟力量","session_type":"full_body","goal_summary":"集中练 3 个器械。","coach_message":"动作稳定。","estimated_minutes":40,"intensity_guidance":"保留余力。","exercises":[{"item_id":"item_1","order_index":0,"block_type":"strength","exercise_slug":"leg_press","sets":4,"reps_min":10,"reps_max":12,"target_rir":3,"rest_seconds":90,"load_basis":"explore","cue":"保持稳定。","alternative_slugs":[]}]}`
+	var capturedSystem, capturedUser string
+	upstream, ai := deepSeekStub(t, aiContent, func(request chatCompletionRequest, _ *http.Request) {
+		capturedSystem = request.Messages[0].Content
+		capturedUser = request.Messages[1].Content
+	})
+	defer upstream.Close()
+
+	s, handler := testServer(t)
+	s.ai = ai
+	token := installForTest(t, handler)
+	body := `{"request_id":"req_dislike_test","checkin":{"available_minutes":40,"energy_level":3,"pain":[]},"frequent_exercise_slugs":["free_dumbbell_bench_press","leg_press"],"disliked_exercise_slugs":["leg_press","machine_chest_press"],"preferred_sets_per_exercise":4,"available_exercise_slugs":["leg_press","machine_chest_press","lat_pulldown","free_dumbbell_bench_press"]}`
+	request := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", bytes.NewBufferString(body))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(capturedSystem, "disliked_exercise_slugs") || !strings.Contains(capturedSystem, "4 组") {
+		t.Fatal("system prompt missing disliked/4-set rules")
+	}
+	if !strings.Contains(capturedUser, `"frequent_exercise_slugs":["free_dumbbell_bench_press"]`) {
+		t.Fatalf("disliked slug was not stripped from frequent_exercise_slugs in prompt: %s", capturedUser)
+	}
+	if strings.Contains(capturedUser, `"available_exercise_slugs":["leg_press"`) {
+		t.Fatalf("disliked slug was not stripped from available_exercise_slugs in prompt: %s", capturedUser)
+	}
+
+	var envelope struct {
+		Source string      `json:"source"`
+		Plan   workoutPlan `json:"plan"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Source != "deterministic_fallback" {
+		t.Fatalf("expected fallback when AI returned disliked exercise, got source=%s", envelope.Source)
+	}
+	for _, ex := range envelope.Plan.Exercises {
+		if ex.ExerciseSlug == "leg_press" || ex.ExerciseSlug == "machine_chest_press" {
+			t.Fatalf("fallback plan included disliked exercise: %s", ex.ExerciseSlug)
+		}
+		if ex.BlockType == "strength" && ex.Sets != 4 {
+			t.Fatalf("expected 4 sets for strength exercise %s, got %d", ex.ExerciseSlug, ex.Sets)
+		}
+	}
+}
+
 func TestHighRiskStopGuidance(t *testing.T) {
 	_, handler := testServer(t)
 	token := installForTest(t, handler)

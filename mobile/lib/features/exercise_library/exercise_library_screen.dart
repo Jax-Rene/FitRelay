@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/exercise_catalog.dart';
+import '../../models/exercise_preferences.dart';
+import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
@@ -16,22 +18,29 @@ class ExerciseLibraryScreen extends StatefulWidget {
     this.initialCategory,
     this.currentSlug,
     this.selectionMode = false,
+    this.initialPreferenceFilter = 'all',
+    this.store,
   });
 
   final String initialMuscle;
   final ExerciseCategory? initialCategory;
   final String? currentSlug;
   final bool selectionMode;
+  final String initialPreferenceFilter;
+  final FitRelayStore? store;
 
   @override
   State<ExerciseLibraryScreen> createState() => _ExerciseLibraryScreenState();
 }
 
 class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
+  late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late String _muscle;
+  late String _prefFilter;
   ExerciseCategory? _category;
   ExerciseEquipment? _equipment;
   String _query = '';
+  ExercisePreferences _prefs = const ExercisePreferences();
 
   @override
   void initState() {
@@ -40,29 +49,81 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
         exerciseCatalog.any((entry) => entry.muscle == widget.initialMuscle)
         ? widget.initialMuscle
         : '全部';
+    _prefFilter = switch (widget.initialPreferenceFilter) {
+      'frequent' || 'disliked' => widget.initialPreferenceFilter,
+      _ => 'all',
+    };
     _category =
         widget.initialCategory ??
         (widget.selectionMode
             ? catalogEntryForSlug(widget.currentSlug ?? '')?.category ??
                   ExerciseCategory.strength
             : null);
+    FitRelayStore.revision.addListener(_loadPrefs);
+    unawaited(_loadPrefs());
   }
 
-  List<ExerciseCatalogEntry> get _results => exerciseCatalog.where((entry) {
-    final matchesMuscle = _muscle == '全部' || entry.muscle == _muscle;
-    final matchesEquipment =
-        _equipment == null || entry.equipment == _equipment;
-    final matchesCategory = _category == null || entry.category == _category;
-    final query = _query.trim().toLowerCase();
-    final matchesQuery =
-        query.isEmpty ||
-        entry.name.toLowerCase().contains(query) ||
-        entry.sourceId.toLowerCase().contains(query) ||
-        entry.muscle.contains(query) ||
-        entry.equipment.label.contains(query) ||
-        entry.category.label.contains(query);
-    return matchesMuscle && matchesCategory && matchesEquipment && matchesQuery;
-  }).toList();
+  @override
+  void dispose() {
+    FitRelayStore.revision.removeListener(_loadPrefs);
+    super.dispose();
+  }
+
+  Future<void> _loadPrefs() async {
+    final prefs = await _store.loadExercisePreferences();
+    if (!mounted) return;
+    setState(() => _prefs = prefs);
+  }
+
+  List<ExerciseCatalogEntry> get _results {
+    final filtered = exerciseCatalog.where((entry) {
+      final matchesMuscle = _muscle == '全部' || entry.muscle == _muscle;
+      final matchesEquipment =
+          _equipment == null || entry.equipment == _equipment;
+      final matchesCategory = _category == null || entry.category == _category;
+      final matchesPref = switch (_prefFilter) {
+        'frequent' => _prefs.isFrequent(entry.slug),
+        'disliked' => _prefs.isDisliked(entry.slug),
+        _ => true,
+      };
+      final query = _query.trim().toLowerCase();
+      final matchesQuery =
+          query.isEmpty ||
+          entry.name.toLowerCase().contains(query) ||
+          entry.sourceId.toLowerCase().contains(query) ||
+          entry.muscle.contains(query) ||
+          entry.equipment.label.contains(query) ||
+          entry.category.label.contains(query);
+      return matchesMuscle &&
+          matchesCategory &&
+          matchesEquipment &&
+          matchesPref &&
+          matchesQuery;
+    }).toList();
+
+    if (widget.selectionMode || _prefFilter == 'frequent') {
+      filtered.sort((a, b) {
+        final aDis = _prefs.isDisliked(a.slug) ? 1 : 0;
+        final bDis = _prefs.isDisliked(b.slug) ? 1 : 0;
+        if (aDis != bDis) return aDis.compareTo(bDis);
+        final aFreq = _prefs.isFrequent(a.slug) ? 1 : 0;
+        final bFreq = _prefs.isFrequent(b.slug) ? 1 : 0;
+        if (aFreq != bFreq) return bFreq.compareTo(aFreq);
+        if (aFreq == 1) {
+          final aRank =
+              (_prefs.pinnedFrequentSlugs.contains(a.slug) ? 1000 : 0) +
+              _prefs.usageCount(a.slug);
+          final bRank =
+              (_prefs.pinnedFrequentSlugs.contains(b.slug) ? 1000 : 0) +
+              _prefs.usageCount(b.slug);
+          final cmp = bRank.compareTo(aRank);
+          if (cmp != 0) return cmp;
+        }
+        return 0;
+      });
+    }
+    return filtered;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -251,6 +312,73 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                         ],
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    // Row 4: Preference filter chips
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: FilterChip(
+                              label: const Text('全部偏好'),
+                              showCheckmark: false,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              selected: _prefFilter == 'all',
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _prefFilter = 'all');
+                              },
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: FilterChip(
+                              label: Text(
+                                _prefs.frequentCount > 0
+                                    ? '常做 (${_prefs.frequentCount})'
+                                    : '常做',
+                              ),
+                              showCheckmark: false,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              selected: _prefFilter == 'frequent',
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(
+                                  () => _prefFilter = _prefFilter == 'frequent'
+                                      ? 'all'
+                                      : 'frequent',
+                                );
+                              },
+                            ),
+                          ),
+                          FilterChip(
+                            label: Text(
+                              _prefs.dislikedCount > 0
+                                  ? '不喜欢 (${_prefs.dislikedCount})'
+                                  : '不喜欢',
+                            ),
+                            showCheckmark: false,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            selected: _prefFilter == 'disliked',
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              setState(
+                                () => _prefFilter = _prefFilter == 'disliked'
+                                    ? 'all'
+                                    : 'disliked',
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
                     const SizedBox(height: 14),
                     Row(
                       children: [
@@ -296,6 +424,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                       child: _ExerciseCard(
                         entry: results[index],
                         selected: results[index].slug == widget.currentSlug,
+                        isFrequent: _prefs.isFrequent(results[index].slug),
+                        usageCount: _prefs.usageCount(results[index].slug),
+                        isDisliked: _prefs.isDisliked(results[index].slug),
                         onTap: () => _showDetails(results[index]),
                         onSelect: widget.selectionMode
                             ? () => Navigator.pop(context, results[index])
@@ -318,6 +449,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
           entry: entry,
           isCurrent: entry.slug == widget.currentSlug,
           selectionMode: widget.selectionMode,
+          store: _store,
         ),
       ),
     );
@@ -325,115 +457,278 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   }
 }
 
-class ExerciseDetailScreen extends StatelessWidget {
+class ExerciseDetailScreen extends StatefulWidget {
   const ExerciseDetailScreen({
     super.key,
     required this.entry,
     this.isCurrent = false,
     this.selectionMode = false,
+    this.store,
   });
 
   final ExerciseCatalogEntry entry;
   final bool isCurrent;
   final bool selectionMode;
+  final FitRelayStore? store;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(entry.name)),
-    body: SafeArea(
-      top: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
-        children: [
-          AnimatedExercisePreview(entry: entry),
-          const SizedBox(height: 16),
-          HairlineMetricStrip(
-            items: [
-              (value: entry.muscle, label: '目标肌群'),
-              (value: entry.category.label, label: '类型'),
-              (value: entry.equipment.label, label: '器械'),
-              (value: entry.level, label: '难度'),
-            ],
-            valueFontSize: 14,
-            verticalPadding: 10,
-          ),
-          const SizedBox(height: 22),
-          const EditorialSectionHeader(
-            title: '发力肌群',
-            meta: '深色为主导 · 浅色为协同',
-          ),
-          const SizedBox(height: 10),
-          ExerciseMuscleMapCard(entry: entry),
-          const SizedBox(height: 22),
-          const EditorialSectionHeader(title: '动作步骤'),
-          const SizedBox(height: 8),
-          Divider(height: 1, color: context.colors.line),
-          for (var i = 0; i < entry.instructions.length; i++) ...[
-            if (i > 0) Divider(height: 1, color: context.colors.line),
-            _Instruction(index: i + 1, text: entry.instructions[i]),
-          ],
-          Divider(height: 1, color: context.colors.line),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
-            decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(color: context.colors.accent, width: 2.5),
-              ),
+  State<ExerciseDetailScreen> createState() => _ExerciseDetailScreenState();
+}
+
+class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
+  late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  ExercisePreferences _prefs = const ExercisePreferences();
+
+  @override
+  void initState() {
+    super.initState();
+    FitRelayStore.revision.addListener(_loadPrefs);
+    unawaited(_loadPrefs());
+  }
+
+  @override
+  void dispose() {
+    FitRelayStore.revision.removeListener(_loadPrefs);
+    super.dispose();
+  }
+
+  Future<void> _loadPrefs() async {
+    final prefs = await _store.loadExercisePreferences();
+    if (!mounted) return;
+    setState(() => _prefs = prefs);
+  }
+
+  Future<void> _toggleFrequent() async {
+    HapticFeedback.selectionClick();
+    final next = await _store.toggleFrequentExercise(widget.entry.slug);
+    if (!mounted) return;
+    setState(() => _prefs = next);
+  }
+
+  Future<void> _toggleDisliked() async {
+    HapticFeedback.selectionClick();
+    final next = await _store.toggleDislikedExercise(widget.entry.slug);
+    if (!mounted) return;
+    setState(() => _prefs = next);
+    final disliked = next.isDisliked(widget.entry.slug);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          disliked
+              ? '已标记不喜欢「${widget.entry.name}」，后续不再为你规划'
+              : '已取消屏蔽「${widget.entry.name}」',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = widget.entry;
+    final isCurrent = widget.isCurrent;
+    final selectionMode = widget.selectionMode;
+    final isFrequent = _prefs.isFrequent(entry.slug);
+    final isDisliked = _prefs.isDisliked(entry.slug);
+    final usageCount = _prefs.usageCount(entry.slug);
+
+    return Scaffold(
+      appBar: AppBar(title: Text(entry.name)),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
+          children: [
+            AnimatedExercisePreview(entry: entry),
+            const SizedBox(height: 16),
+            HairlineMetricStrip(
+              items: [
+                (value: entry.muscle, label: '目标肌群'),
+                (value: entry.category.label, label: '类型'),
+                (value: entry.equipment.label, label: '器械'),
+                (value: entry.level, label: '难度'),
+              ],
+              valueFontSize: 14,
+              verticalPadding: 10,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            const SizedBox(height: 12),
+            Row(
               children: [
-                Text(
-                  '发力提示',
-                  style: TextStyle(
-                    color: context.colors.accent,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
+                Expanded(
+                  child: _PreferenceToggleButton(
+                    icon: isFrequent
+                        ? Icons.star_rounded
+                        : Icons.star_outline_rounded,
+                    label: isFrequent
+                        ? (usageCount > 0 ? '常做 · $usageCount 次' : '已标记常做')
+                        : '标记常做',
+                    active: isFrequent,
+                    activeColor: context.colors.accent,
+                    activeBackground: context.colors.accentSoft,
+                    onTap: _toggleFrequent,
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  entry.cue,
-                  style: TextStyle(
-                    color: context.colors.text,
-                    fontSize: 14,
-                    height: 1.55,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _PreferenceToggleButton(
+                    icon: isDisliked
+                        ? Icons.block_rounded
+                        : Icons.not_interested_rounded,
+                    label: isDisliked ? '已屏蔽 · 不再规划' : '不喜欢',
+                    active: isDisliked,
+                    activeColor: context.colors.danger,
+                    activeBackground: context.colors.danger.withValues(
+                      alpha: 0.10,
+                    ),
+                    onTap: _toggleDisliked,
                   ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '动作资料来自 free-exercise-db（Public Domain / Unlicense）。身体不适时请停止动作并咨询专业人士。',
-            style: TextStyle(color: context.colors.muted, fontSize: 11, height: 1.5),
-          ),
-        ],
-      ),
-    ),
-    bottomNavigationBar: SafeArea(
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
-        decoration: BoxDecoration(
-          color: context.colors.background,
-          border: Border(top: BorderSide(color: context.colors.line)),
+            const SizedBox(height: 22),
+            const EditorialSectionHeader(
+              title: '发力肌群',
+              meta: '深色为主导 · 浅色为协同',
+            ),
+            const SizedBox(height: 10),
+            ExerciseMuscleMapCard(entry: entry),
+            const SizedBox(height: 22),
+            const EditorialSectionHeader(title: '动作步骤'),
+            const SizedBox(height: 8),
+            Divider(height: 1, color: context.colors.line),
+            for (var i = 0; i < entry.instructions.length; i++) ...[
+              if (i > 0) Divider(height: 1, color: context.colors.line),
+              _Instruction(index: i + 1, text: entry.instructions[i]),
+            ],
+            Divider(height: 1, color: context.colors.line),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(color: context.colors.accent, width: 2.5),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '发力提示',
+                    style: TextStyle(
+                      color: context.colors.accent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    entry.cue,
+                    style: TextStyle(
+                      color: context.colors.text,
+                      fontSize: 14,
+                      height: 1.55,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              '动作资料来自 free-exercise-db（Public Domain / Unlicense）。身体不适时请停止动作并咨询专业人士。',
+              style: TextStyle(
+                color: context.colors.muted,
+                fontSize: 11,
+                height: 1.5,
+              ),
+            ),
+          ],
         ),
-        child: FilledButton(
-          onPressed: isCurrent
-              ? null
-              : () => Navigator.pop(context, selectionMode ? entry : null),
-          style: FilledButton.styleFrom(
-            backgroundColor: context.colors.accent,
-            foregroundColor: Colors.white,
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+          decoration: BoxDecoration(
+            color: context.colors.background,
+            border: Border(top: BorderSide(color: context.colors.line)),
           ),
-          child: Text(
-            isCurrent
-                ? '当前正在使用'
-                : selectionMode
-                ? '换成这个动作'
-                : '返回动作库',
+          child: FilledButton(
+            onPressed: isCurrent
+                ? null
+                : () => Navigator.pop(context, selectionMode ? entry : null),
+            style: FilledButton.styleFrom(
+              backgroundColor: context.colors.accent,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(
+              isCurrent
+                  ? '当前正在使用'
+                  : selectionMode
+                  ? '换成这个动作'
+                  : '返回动作库',
+            ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PreferenceToggleButton extends StatelessWidget {
+  const _PreferenceToggleButton({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.activeColor,
+    required this.activeBackground,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final Color activeColor;
+  final Color activeBackground;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: active ? activeBackground : Colors.transparent,
+    borderRadius: BorderRadius.circular(8),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        height: 42,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? activeColor : context.colors.line,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: active ? activeColor : context.colors.muted,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                  color: active ? activeColor : context.colors.text,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     ),
@@ -837,12 +1132,18 @@ class _ExerciseCard extends StatelessWidget {
   const _ExerciseCard({
     required this.entry,
     required this.selected,
+    required this.isFrequent,
+    required this.usageCount,
+    required this.isDisliked,
     required this.onTap,
     required this.onSelect,
   });
 
   final ExerciseCatalogEntry entry;
   final bool selected;
+  final bool isFrequent;
+  final int usageCount;
+  final bool isDisliked;
   final VoidCallback onTap;
   final VoidCallback? onSelect;
 
@@ -882,16 +1183,66 @@ class _ExerciseCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  entry.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: context.colors.text,
-                    letterSpacing: -0.2,
-                  ),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        entry.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: isDisliked
+                              ? context.colors.muted
+                              : context.colors.text,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                    ),
+                    if (isDisliked) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: context.colors.danger.withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          '已屏蔽',
+                          style: TextStyle(
+                            color: context.colors.danger,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ] else if (isFrequent) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: context.colors.accentSoft,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          usageCount > 0 ? '常做 · $usageCount次' : '常做',
+                          style: TextStyle(
+                            color: context.colors.accent,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 3),
                 Text(

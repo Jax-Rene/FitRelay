@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/coach_memory.dart';
 import '../models/exercise_catalog.dart';
+import '../models/exercise_preferences.dart';
 import '../models/training_intent.dart';
 import '../models/user_profile.dart';
 import '../models/workout_record.dart';
@@ -17,6 +18,7 @@ class FitRelayStore {
   static const _capabilitiesKey = 'exercise_capabilities_v1';
   static const _muscleStatesKey = 'muscle_states_v1';
   static const _recordsKey = 'workout_records_v1';
+  static const _exercisePrefsKey = 'exercise_preferences_v1';
 
   final WorkoutHistoryStore _historyStore = WorkoutHistoryStore();
 
@@ -245,6 +247,121 @@ class FitRelayStore {
     }
   }
 
+  Future<ExercisePreferences> loadExercisePreferences({
+    List<WorkoutRecord>? records,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final allRecords = records ?? await loadRecords();
+    final completedCounts = _deriveCompletedWorkoutCounts(allRecords);
+    final raw = prefs.getString(_exercisePrefsKey);
+    if (raw == null || raw.isEmpty) {
+      return ExercisePreferences(completedWorkoutCounts: completedCounts);
+    }
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      return ExercisePreferences.fromJson(
+        decoded,
+        completedWorkoutCounts: completedCounts,
+      );
+    } on FormatException {
+      return ExercisePreferences(completedWorkoutCounts: completedCounts);
+    } on TypeError {
+      return ExercisePreferences(completedWorkoutCounts: completedCounts);
+    }
+  }
+
+  Future<void> _saveExercisePreferences(ExercisePreferences next) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_exercisePrefsKey, jsonEncode(next.toJson()));
+    revision.value++;
+  }
+
+  Future<ExercisePreferences> toggleFrequentExercise(String slug) async {
+    final current = await loadExercisePreferences();
+    final pinned = {...current.pinnedFrequentSlugs};
+    final unmarked = {...current.unmarkedFrequentSlugs};
+    final disliked = {...current.dislikedSlugs};
+
+    if (current.isFrequent(slug)) {
+      pinned.remove(slug);
+      if (current.usageCount(slug) > 0) {
+        unmarked.add(slug);
+      }
+    } else {
+      disliked.remove(slug);
+      unmarked.remove(slug);
+      pinned.add(slug);
+    }
+
+    final next = current.copyWith(
+      dislikedSlugs: disliked,
+      pinnedFrequentSlugs: pinned,
+      unmarkedFrequentSlugs: unmarked,
+    );
+    await _saveExercisePreferences(next);
+    return next;
+  }
+
+  Future<ExercisePreferences> toggleDislikedExercise(String slug) async {
+    final current = await loadExercisePreferences();
+    return setDislikedExercise(slug, !current.isDisliked(slug));
+  }
+
+  Future<ExercisePreferences> setDislikedExercise(
+    String slug,
+    bool disliked,
+  ) async {
+    final current = await loadExercisePreferences();
+    final nextDisliked = {...current.dislikedSlugs};
+    final pinned = {...current.pinnedFrequentSlugs};
+    if (disliked) {
+      nextDisliked.add(slug);
+      pinned.remove(slug);
+    } else {
+      nextDisliked.remove(slug);
+    }
+    final next = current.copyWith(
+      dislikedSlugs: nextDisliked,
+      pinnedFrequentSlugs: pinned,
+    );
+    await _saveExercisePreferences(next);
+    return next;
+  }
+
+  Future<ExercisePreferences> recordExerciseChoice(String slug) async {
+    if (slug.trim().isEmpty) return loadExercisePreferences();
+    final current = await loadExercisePreferences();
+    final manualCounts = {...current.manualChoiceCounts};
+    manualCounts[slug] = (manualCounts[slug] ?? 0) + 1;
+    final disliked = {...current.dislikedSlugs}..remove(slug);
+    final unmarked = {...current.unmarkedFrequentSlugs}..remove(slug);
+    final next = current.copyWith(
+      dislikedSlugs: disliked,
+      unmarkedFrequentSlugs: unmarked,
+      manualChoiceCounts: manualCounts,
+    );
+    await _saveExercisePreferences(next);
+    return next;
+  }
+
+  static Map<String, int> _deriveCompletedWorkoutCounts(
+    List<WorkoutRecord> records,
+  ) {
+    final counts = <String, int>{};
+    for (final record in records) {
+      final sessionSlugs = <String>{
+        for (final entry in record.completedSetsByExercise.entries)
+          if (entry.value > 0 && entry.key.trim().isNotEmpty) entry.key,
+        for (final log in record.setLogs)
+          if (log.exerciseSlug.trim().isNotEmpty) log.exerciseSlug,
+      };
+      for (final slug in sessionSlugs) {
+        counts[slug] = (counts[slug] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
   Future<void> saveWorkoutAndDeriveStats(WorkoutRecord record) async {
     if (record.completedSets <= 0 || record.durationSeconds <= 0) return;
     await _historyStore.save(record);
@@ -295,6 +412,25 @@ class FitRelayStore {
       _muscleStatesKey,
       jsonEncode(muscleStates.map((s) => s.toJson()).toList()),
     );
+
+    // Clear unmark flags for exercises the user actually performed so real training updates frequent list.
+    final performedSlugs = <String>{
+      for (final entry in record.completedSetsByExercise.entries)
+        if (entry.value > 0 && entry.key.trim().isNotEmpty) entry.key,
+      for (final log in record.setLogs)
+        if (log.exerciseSlug.trim().isNotEmpty) log.exerciseSlug,
+    };
+    if (performedSlugs.isNotEmpty) {
+      final currentPrefs = await loadExercisePreferences(records: allRecords);
+      final nextUnmarked = {...currentPrefs.unmarkedFrequentSlugs}
+        ..removeAll(performedSlugs);
+      if (nextUnmarked.length != currentPrefs.unmarkedFrequentSlugs.length) {
+        final nextPrefs = currentPrefs.copyWith(
+          unmarkedFrequentSlugs: nextUnmarked,
+        );
+        await prefs.setString(_exercisePrefsKey, jsonEncode(nextPrefs.toJson()));
+      }
+    }
     revision.value++;
   }
 
@@ -423,6 +559,7 @@ class FitRelayStore {
     final capabilities = await loadCapabilities();
     final muscleStates = await loadMuscleStates();
     final records = await loadRecords();
+    final exercisePrefs = await loadExercisePreferences(records: records);
     final payload = {
       'schema_version': 2,
       'exported_at': DateTime.now().toIso8601String(),
@@ -430,6 +567,7 @@ class FitRelayStore {
       'memories': memories.map((m) => m.toJson()).toList(),
       'last_intent': lastIntent?.toJson(),
       'exercise_capabilities': capabilities.map((k, v) => MapEntry(k, v.toJson())),
+      'exercise_preferences': exercisePrefs.toJson(),
       'muscle_states': muscleStates.map((s) => s.toJson()).toList(),
       'workout_records': records.map((r) => r.toJson()).toList(),
     };
@@ -447,6 +585,7 @@ class FitRelayStore {
     await prefs.remove(_capabilitiesKey);
     await prefs.remove(_muscleStatesKey);
     await prefs.remove(_recordsKey);
+    await prefs.remove(_exercisePrefsKey);
     await prefs.remove('last_completed_sets');
     await prefs.remove('last_duration_seconds');
     await prefs.remove('last_completed_at_ms');

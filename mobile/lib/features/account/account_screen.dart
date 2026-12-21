@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/coach_memory.dart';
+import '../../models/exercise_preferences.dart';
 import '../../models/user_profile.dart';
 import '../../services/api_client.dart';
 import '../../services/health_connect_service.dart';
@@ -13,6 +14,7 @@ import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/update_dialog.dart';
+import '../exercise_library/exercise_library_screen.dart';
 
 class AccountScreen extends StatefulWidget {
   const AccountScreen({
@@ -42,6 +44,7 @@ class _AccountScreenState extends State<AccountScreen>
 
   UserProfile? _profile;
   List<CoachMemory> _memories = const [];
+  ExercisePreferences _exercisePrefs = const ExercisePreferences();
   String _maskedApiKey = '未设置';
   String _versionLabel = '当前版本';
   bool _checkingUpdate = false;
@@ -53,13 +56,19 @@ class _AccountScreenState extends State<AccountScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    FitRelayStore.revision.addListener(_handleStoreRevision);
     _load();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    FitRelayStore.revision.removeListener(_handleStoreRevision);
     super.dispose();
+  }
+
+  void _handleStoreRevision() {
+    if (mounted) _load();
   }
 
   @override
@@ -91,6 +100,7 @@ class _AccountScreenState extends State<AccountScreen>
       _updateService.currentVersion(),
       _healthService.getStatus(),
       _healthService.cachedSummary(),
+      _store.loadExercisePreferences(),
     ]);
     if (!mounted) return;
     final prefs = results[2] as SharedPreferences;
@@ -108,6 +118,7 @@ class _AccountScreenState extends State<AccountScreen>
       _versionLabel = version?.displayLabel ?? '开发版';
       _healthStatus = results[4] as HealthConnectStatus;
       _healthSnapshot = results[5] as HealthSnapshot?;
+      _exercisePrefs = results[6] as ExercisePreferences;
     });
   }
 
@@ -793,6 +804,54 @@ class _AccountScreenState extends State<AccountScreen>
             const SizedBox(height: 22),
             StaggeredEntrance(
               index: 3,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const EditorialSectionHeader(title: '动作偏好'),
+                  const SizedBox(height: 8),
+                  Divider(height: 1, color: context.colors.line),
+                  _SettingsRow(
+                    title: '常做动作',
+                    subtitle: '基于你的真实训练和手动选择自动更新',
+                    value: '${_exercisePrefs.frequentCount} 个',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: context.colors.muted,
+                    ),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ExerciseLibraryScreen(
+                          initialPreferenceFilter: 'frequent',
+                          store: _store,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Divider(height: 1, color: context.colors.line),
+                  _SettingsRow(
+                    title: '不喜欢的动作',
+                    subtitle: '已屏蔽的动作不会再被安排进计划',
+                    value: '${_exercisePrefs.dislikedCount} 个',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: context.colors.muted,
+                    ),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ExerciseLibraryScreen(
+                          initialPreferenceFilter: 'disliked',
+                          store: _store,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Divider(height: 1, color: context.colors.line),
+                ],
+              ),
+            ),
+            const SizedBox(height: 22),
+            StaggeredEntrance(
+              index: 4,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

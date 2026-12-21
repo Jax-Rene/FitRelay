@@ -69,7 +69,11 @@ void main() {
     await tester.pumpAndSettle();
 
     final darkOption = find.text('深色');
-    await tester.ensureVisible(darkOption);
+    await tester.scrollUntilVisible(
+      darkOption,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.tap(darkOption);
     await tester.pumpAndSettle();

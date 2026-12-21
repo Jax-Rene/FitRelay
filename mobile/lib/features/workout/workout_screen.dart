@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../models/coach_memory.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
 import '../../services/device_service.dart';
+import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
@@ -848,6 +850,20 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               ListTile(
                 minTileHeight: 54,
                 leading: Icon(
+                  Icons.block_rounded,
+                  color: context.colors.danger,
+                ),
+                title: const Text('不喜欢此动作'),
+                subtitle: const Text('以后不再规划，并替换当前动作'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  unawaited(_dislikeCurrentExercise());
+                },
+              ),
+              ListTile(
+                minTileHeight: 54,
+                leading: Icon(
                   Icons.skip_next_rounded,
                   color: context.colors.amber,
                 ),
@@ -913,6 +929,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       ),
     );
     if (selected == null || !mounted) return;
+    unawaited(_store.recordExerciseChoice(selected.slug));
     final replacement = selected.replace(current);
     setState(() {
       _exercises[_exerciseIndex] = replacement;
@@ -929,6 +946,57 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  Future<void> _dislikeCurrentExercise() async {
+    final current = _exercise;
+    final prefs = await _store.setDislikedExercise(current.slug, true);
+    final profile = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    final constraints = <String>{
+      if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
+        profile.limitation,
+      ...memories
+          .where((m) => m.type == MemoryType.constraint)
+          .map((m) => m.content),
+    };
+    final exclude = {
+      ..._exercises.map((e) => e.slug),
+      ...prefs.dislikedSlugs,
+    };
+    final replacement = const LocalWorkoutPlanner().pickReplacementExercise(
+      current: current,
+      excludeSlugs: exclude,
+      frequentSlugs: prefs.frequentSlugs,
+      constraints: constraints,
+      capabilities: _capabilities,
+    );
+    if (!mounted) return;
+    if (replacement != null) {
+      setState(() {
+        _exercises[_exerciseIndex] = replacement;
+        _setIndexByExercise[_exerciseIndex] = 1;
+        _loadByExercise[_exerciseIndex] = replacement.loadKg;
+        _repsByExercise[_exerciseIndex] = replacement.repsMin;
+        _restByExercise[_exerciseIndex] = replacement.restSeconds;
+        _weightStep = replacement.loadKg < 20 ? 2.5 : 5.0;
+      });
+      unawaited(_persistSession());
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已屏蔽${current.name}，后续不再规划，已换为${replacement.name}'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已屏蔽${current.name}，后续不再为你规划'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      _endExercise();
+    }
   }
 
   Future<void> _applyLiveAdjustment({
