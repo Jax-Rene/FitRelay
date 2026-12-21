@@ -118,22 +118,28 @@ type geminiInteractionResponse struct {
 }
 
 func newGeminiClientFromEnv() aiClient {
-	apiKey := strings.TrimSpace(env("LLM_API_KEY", env("GEMINI_API_KEY", env("GOOGLE_API_KEY", ""))))
+	apiKey := strings.TrimSpace(env("GEMINI_API_KEY", env("GOOGLE_API_KEY", env("LLM_API_KEY", ""))))
 	if apiKey == "" {
 		return nil
 	}
-	baseURL := strings.TrimRight(env("LLM_BASE_URL", env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com")), "/")
+	baseURL := strings.TrimRight(env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"), "/")
 	apiVersion := strings.Trim(env("GEMINI_API_VERSION", "v1"), "/")
 	if apiVersion == "" {
 		apiVersion = "v1"
 	}
-	model := strings.TrimSpace(env("LLM_MODEL", env("GEMINI_MODEL", "gemini-4-hydrogen")))
+	model := strings.TrimSpace(env("GEMINI_MODEL", ""))
+	if model == "" {
+		candidate := strings.TrimSpace(env("LLM_MODEL", ""))
+		if strings.HasPrefix(strings.ToLower(candidate), "gemini") {
+			model = candidate
+		}
+	}
 	if model == "" {
 		model = "gemini-4-hydrogen"
 	}
-	timeout, err := time.ParseDuration(env("LLM_TIMEOUT", env("GEMINI_TIMEOUT", "20s")))
+	timeout, err := time.ParseDuration(env("GEMINI_TIMEOUT", env("LLM_TIMEOUT", "22s")))
 	if err != nil || timeout <= 0 {
-		timeout = 20 * time.Second
+		timeout = 22 * time.Second
 	}
 	return &geminiClient{
 		apiKey:     apiKey,

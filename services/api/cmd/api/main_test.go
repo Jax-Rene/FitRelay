@@ -941,3 +941,88 @@ func TestAppVersionAndDownload(t *testing.T) {
 		t.Fatalf("unexpected download response code=%d ct=%q len=%d", dlResp.Code, dlResp.Header().Get("Content-Type"), dlResp.Body.Len())
 	}
 }
+
+func TestAIPlanRuneValidationExtraFieldsAndGeminiEnvIsolation(t *testing.T) {
+	t.Run("decodeStrictJSON tolerates markdown fences and extra fields", func(t *testing.T) {
+		raw := "```json\n{\"plan_id\":\"p1\",\"load_basis\":\"explore\",\"title\":\"测试计划\",\"session_type\":\"full_body\",\"goal_summary\":\"目标\",\"coach_message\":\"教练提示\",\"estimated_minutes\":40,\"intensity_guidance\":\"稳健\",\"exercises\":[{\"item_id\":\"i1\",\"order_index\":0,\"block_type\":\"strength\",\"exercise_slug\":\"leg_press\",\"sets\":3,\"reps_min\":10,\"reps_max\":12,\"target_rir\":3,\"rest_seconds\":90,\"load_basis\":\"explore\",\"cue\":\"稳住\",\"alternative_slugs\":[]}]}\n```"
+		var plan workoutPlan
+		if err := decodeStrictJSON("Gemini", raw, &plan); err != nil {
+			t.Fatalf("decodeStrictJSON failed: %v", err)
+		}
+		if plan.Title != "测试计划" || len(plan.Exercises) != 1 {
+			t.Fatalf("unexpected decoded plan: %+v", plan)
+		}
+	})
+
+	t.Run("validateAIPlan validates Chinese text by runes and clamps long text", func(t *testing.T) {
+		// 30 Chinese chars = 90 bytes (> old 80-byte hard limit, < 60-rune cap)
+		longTitle := strings.Repeat("胸背全身力量训练节奏稳定控制", 2) + "强化"
+		// 120 Chinese chars = 360 bytes (> old 300-byte hard limit, < 240-rune cap)
+		longMsg := strings.Repeat("今天优先保证动作轨迹稳定与呼吸节奏，控制离心速度。", 5)
+		plan := workoutPlan{
+			Title:             longTitle,
+			SessionType:       "full_body",
+			GoalSummary:       longMsg,
+			CoachMessage:      longMsg,
+			EstimatedMinutes:  40,
+			IntensityGuidance: longMsg,
+			Exercises: []workoutExercise{{
+				ItemID:           "i1",
+				OrderIndex:       0,
+				BlockType:        "strength",
+				ExerciseSlug:     "leg_press",
+				Sets:             3,
+				RepsMin:          10,
+				RepsMax:          12,
+				TargetRIR:        3,
+				RestSeconds:      90,
+				LoadBasis:        "explore",
+				Cue:              strings.Repeat("膝盖与脚尖保持同向，不要锁死膝关节。", 5),
+				AlternativeSlugs: []string{},
+			}},
+		}
+		repaired, err := validateAIPlan(&plan, 40, map[string]bool{"leg_press": true}, nil)
+		if err != nil {
+			t.Fatalf("expected rich Chinese plan to pass validation, got: %v", err)
+		}
+		if repaired {
+			t.Fatalf("expected no clamping repair within rune limits, got repaired=true")
+		}
+
+		// Over 240 runes should be clamped cleanly with repaired=true instead of hard-failing.
+		plan.CoachMessage = strings.Repeat("保持呼吸稳定", 50) // 300 runes
+		repaired, err = validateAIPlan(&plan, 40, map[string]bool{"leg_press": true}, nil)
+		if err != nil {
+			t.Fatalf("expected overlong Chinese coach_message to be clamped, got err: %v", err)
+		}
+		if !repaired || len([]rune(plan.CoachMessage)) != 240 {
+			t.Fatalf("expected repaired=true and 240 runes, got repaired=%v runes=%d", repaired, len([]rune(plan.CoachMessage)))
+		}
+	})
+
+	t.Run("newGeminiClientFromEnv ignores stale deepseek LLM vars", func(t *testing.T) {
+		t.Setenv("LLM_PROVIDER", "gemini")
+		t.Setenv("GEMINI_API_KEY", "g-real-key")
+		t.Setenv("LLM_API_KEY", "ds-stale-key")
+		t.Setenv("LLM_BASE_URL", "https://api.deepseek.com")
+		t.Setenv("LLM_MODEL", "deepseek-v4-flash")
+		t.Setenv("GEMINI_BASE_URL", "")
+		t.Setenv("GEMINI_MODEL", "")
+		t.Setenv("GEMINI_API_VERSION", "")
+
+		client := newAIClientFromEnv()
+		gc, ok := client.(*geminiClient)
+		if !ok || gc == nil {
+			t.Fatalf("expected *geminiClient, got %#v", client)
+		}
+		if gc.apiKey != "g-real-key" {
+			t.Fatalf("apiKey=%q want=g-real-key", gc.apiKey)
+		}
+		if gc.baseURL != "https://generativelanguage.googleapis.com" {
+			t.Fatalf("baseURL=%q want=https://generativelanguage.googleapis.com", gc.baseURL)
+		}
+		if gc.model != "gemini-4-hydrogen" {
+			t.Fatalf("model=%q want=gemini-4-hydrogen", gc.model)
+		}
+	})
+}
