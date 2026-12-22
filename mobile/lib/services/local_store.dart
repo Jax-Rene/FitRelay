@@ -32,6 +32,7 @@ class FitRelayStore {
   static const _dirtyPresetsKey = 'dirty_exercise_presets_v1';
   static const _deletedPresetsKey = 'deleted_exercise_presets_v1';
   static const _syncBootstrappedKey = 'server_sync_v1_bootstrapped';
+  static const _restTickSoundEnabledKey = 'rest_tick_sound_enabled_v1';
 
   final WorkoutHistoryStore _historyStore = WorkoutHistoryStore();
   TrainingRemoteSync? _remoteSync;
@@ -297,6 +298,16 @@ class FitRelayStore {
     }
   }
 
+  Future<bool> loadRestTickSoundEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_restTickSoundEnabledKey) ?? true;
+  }
+
+  Future<void> saveRestTickSoundEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_restTickSoundEnabledKey, enabled);
+  }
+
   Future<Map<String, ExerciseTrainingPreset>> loadExercisePresets() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_exercisePresetsKey);
@@ -317,6 +328,7 @@ class FitRelayStore {
               exerciseSlug: slug,
               loadKg: preset.loadKg,
               sets: preset.sets,
+              restSeconds: preset.restSeconds,
               updatedAtMs: preset.updatedAtMs,
             );
           }
@@ -334,8 +346,10 @@ class FitRelayStore {
     required String slug,
     double? loadKg,
     int? sets,
+    int? restSeconds,
     bool clearLoadKg = false,
     bool clearSets = false,
+    bool clearRestSeconds = false,
   }) async {
     final trimmedSlug = slug.trim();
     if (trimmedSlug.isEmpty || isCardioExercise(trimmedSlug)) return null;
@@ -349,15 +363,21 @@ class FitRelayStore {
     final int? nextSets = clearSets
         ? null
         : (sets != null ? sets.clamp(1, 8) : existing?.sets);
+    final int? nextRestSeconds = clearRestSeconds
+        ? null
+        : (restSeconds != null
+              ? restSeconds.clamp(15, 300)
+              : existing?.restSeconds);
 
     ExerciseTrainingPreset? saved;
-    if (nextLoadKg == null && nextSets == null) {
+    if (nextLoadKg == null && nextSets == null && nextRestSeconds == null) {
       currentMap.remove(trimmedSlug);
     } else {
       saved = ExerciseTrainingPreset(
         exerciseSlug: trimmedSlug,
         loadKg: nextLoadKg,
         sets: nextSets,
+        restSeconds: nextRestSeconds,
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
       );
       currentMap[trimmedSlug] = saved;
@@ -402,6 +422,7 @@ class FitRelayStore {
         slug,
         loadKg: preset.loadKg,
         sets: preset.sets,
+        restSeconds: preset.restSeconds,
         updatedAtMs: preset.updatedAtMs,
       );
       final dirty = await _readStringSet(prefs, _dirtyPresetsKey);
@@ -698,6 +719,7 @@ class FitRelayStore {
             slug,
             loadKg: preset.loadKg,
             sets: preset.sets,
+            restSeconds: preset.restSeconds,
             updatedAtMs: preset.updatedAtMs,
           );
           dirtyPresets.remove(slug);

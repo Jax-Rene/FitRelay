@@ -29,14 +29,15 @@ type server struct {
 }
 
 type exerciseCapabilityInput struct {
-	ExerciseSlug  string  `json:"exercise_slug"`
-	LastLoadKG    float64 `json:"last_load_kg"`
-	LastReps      int     `json:"last_reps"`
-	LastSets      int     `json:"last_sets,omitempty"`
-	PreferredSets int     `json:"preferred_sets,omitempty"`
-	TypicalEffort string  `json:"typical_effort"`
-	Confidence    float64 `json:"confidence"`
-	Source        string  `json:"source,omitempty"`
+	ExerciseSlug         string  `json:"exercise_slug"`
+	LastLoadKG           float64 `json:"last_load_kg"`
+	LastReps             int     `json:"last_reps"`
+	LastSets             int     `json:"last_sets,omitempty"`
+	PreferredSets        int     `json:"preferred_sets,omitempty"`
+	PreferredRestSeconds int     `json:"preferred_rest_seconds,omitempty"`
+	TypicalEffort        string  `json:"typical_effort"`
+	Confidence           float64 `json:"confidence"`
+	Source               string  `json:"source,omitempty"`
 }
 
 type planRequest struct {
@@ -767,6 +768,9 @@ func deterministicPlanForRequest(request planRequest) map[string]any {
 				item["load_basis"] = "previous_session"
 			}
 		}
+		if capItem.PreferredRestSeconds >= 15 && capItem.PreferredRestSeconds <= 300 {
+			item["rest_seconds"] = capItem.PreferredRestSeconds
+		}
 	}
 	base := []map[string]any{
 		{"item_id": "item_1", "order_index": 0, "block_type": "strength", "exercise_slug": "leg_press", "sets": preferredSets, "reps_min": preferredReps, "reps_max": preferredReps, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 65, "load_basis": "conservative_adjustment", "cue": "腰臀贴紧靠背，膝盖与脚尖方向一致。", "alternative_slugs": []string{"machine_leg_extension"}},
@@ -1066,11 +1070,14 @@ func migrate(db *sql.DB) error {
 	CREATE TABLE IF NOT EXISTS ai_runs(id TEXT PRIMARY KEY, installation_id TEXT, request_id TEXT NOT NULL UNIQUE, endpoint TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', prompt_version TEXT NOT NULL DEFAULT 'v1', status TEXT NOT NULL, validation_status TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, retry_count INTEGER NOT NULL DEFAULT 0, error_code TEXT, request_fingerprint TEXT, created_at_ms INTEGER NOT NULL, completed_at_ms INTEGER);
 	CREATE TABLE IF NOT EXISTS course_packs(owner_key TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, exercises_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, last_used_at_ms INTEGER, usage_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner_key, id));
 	CREATE INDEX IF NOT EXISTS course_packs_owner_used_idx ON course_packs(owner_key, COALESCE(last_used_at_ms, updated_at_ms) DESC);
-	CREATE TABLE IF NOT EXISTS exercise_presets(owner_key TEXT NOT NULL, exercise_slug TEXT NOT NULL, load_kg REAL, sets INTEGER, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(owner_key, exercise_slug));`)
+	CREATE TABLE IF NOT EXISTS exercise_presets(owner_key TEXT NOT NULL, exercise_slug TEXT NOT NULL, load_kg REAL, sets INTEGER, rest_seconds INTEGER, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(owner_key, exercise_slug));`)
 	if err != nil {
 		return err
 	}
 	if err := ensureColumn(db, "installations", "invite_code_id", "TEXT"); err != nil {
+		return err
+	}
+	if err := ensureColumn(db, "exercise_presets", "rest_seconds", "INTEGER"); err != nil {
 		return err
 	}
 	columns := map[string]string{

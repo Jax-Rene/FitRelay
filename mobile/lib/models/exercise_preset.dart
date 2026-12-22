@@ -7,26 +7,31 @@ class ExerciseTrainingPreset {
     required this.exerciseSlug,
     this.loadKg,
     this.sets,
+    this.restSeconds,
     required this.updatedAtMs,
   });
 
   final String exerciseSlug;
   final double? loadKg;
   final int? sets;
+  final int? restSeconds;
   final int updatedAtMs;
 
-  bool get hasAny => loadKg != null || sets != null;
+  bool get hasAny => loadKg != null || sets != null || restSeconds != null;
 
   ExerciseTrainingPreset copyWith({
     double? loadKg,
     int? sets,
+    int? restSeconds,
     bool clearLoadKg = false,
     bool clearSets = false,
+    bool clearRestSeconds = false,
     int? updatedAtMs,
   }) => ExerciseTrainingPreset(
     exerciseSlug: exerciseSlug,
     loadKg: clearLoadKg ? null : (loadKg ?? this.loadKg),
     sets: clearSets ? null : (sets ?? this.sets),
+    restSeconds: clearRestSeconds ? null : (restSeconds ?? this.restSeconds),
     updatedAtMs: updatedAtMs ?? this.updatedAtMs,
   );
 
@@ -34,16 +39,21 @@ class ExerciseTrainingPreset {
     'exercise_slug': exerciseSlug,
     if (loadKg != null) 'load_kg': loadKg,
     if (sets != null) 'sets': sets,
+    if (restSeconds != null) 'rest_seconds': restSeconds,
     'updated_at_ms': updatedAtMs,
   };
 
   factory ExerciseTrainingPreset.fromJson(Map<String, dynamic> json) {
     final rawLoad = (json['load_kg'] as num?)?.toDouble();
     final rawSets = (json['sets'] as num?)?.toInt();
+    final rawRest = (json['rest_seconds'] as num?)?.toInt();
     return ExerciseTrainingPreset(
       exerciseSlug: (json['exercise_slug'] as String?)?.trim() ?? '',
       loadKg: rawLoad?.clamp(0.0, 500.0).toDouble(),
       sets: rawSets != null && rawSets > 0 ? rawSets.clamp(1, 8) : null,
+      restSeconds: rawRest != null && rawRest > 0
+          ? rawRest.clamp(15, 300)
+          : null,
       updatedAtMs:
           (json['updated_at_ms'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,
@@ -77,10 +87,15 @@ WorkoutExercise applyExercisePresetToExercise(
     nextLoadBasis = 'previous_session';
   }
 
+  final nextRestSeconds = preset?.restSeconds != null
+      ? preset!.restSeconds!.clamp(15, 300)
+      : exercise.restSeconds;
+
   return exercise.copyWith(
     sets: nextSets,
     loadKg: nextLoadKg,
     loadBasis: nextLoadBasis,
+    restSeconds: nextRestSeconds,
   );
 }
 
@@ -163,7 +178,7 @@ WorkoutExercise buildExerciseFromCatalog(
     sets: sets,
     repsMin: defaultStrengthReps,
     repsMax: defaultStrengthReps,
-    restSeconds: entry.restSeconds,
+    restSeconds: (preset?.restSeconds ?? entry.restSeconds).clamp(15, 300),
     loadKg: loadKg,
     loadBasis: loadBasis,
     cue: entry.cue,

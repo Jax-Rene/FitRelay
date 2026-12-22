@@ -1308,7 +1308,41 @@ func TestExercisePresetsCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
 		t.Fatalf("PUT sets status=%d body=%s", r2.Code, r2.Body.String())
 	}
 
-	// Read on A2 (merged load=40, sets=5)
+	// Merge rest_seconds while keeping load and sets, clamping low/high values
+	putRestLow := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"rest_seconds":5}`))
+	putRestLow.Header.Set("Authorization", "Bearer "+tokenA1)
+	rRestLow := httptest.NewRecorder()
+	handler.ServeHTTP(rRestLow, putRestLow)
+	if rRestLow.Code != http.StatusOK || !bytes.Contains(rRestLow.Body.Bytes(), []byte(`"rest_seconds":15`)) {
+		t.Fatalf("expected rest_seconds clamped to 15, got status=%d body=%s", rRestLow.Code, rRestLow.Body.String())
+	}
+
+	putRestHigh := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"rest_seconds":999}`))
+	putRestHigh.Header.Set("Authorization", "Bearer "+tokenA1)
+	rRestHigh := httptest.NewRecorder()
+	handler.ServeHTTP(rRestHigh, putRestHigh)
+	if rRestHigh.Code != http.StatusOK || !bytes.Contains(rRestHigh.Body.Bytes(), []byte(`"rest_seconds":300`)) {
+		t.Fatalf("expected rest_seconds clamped to 300, got status=%d body=%s", rRestHigh.Code, rRestHigh.Body.String())
+	}
+
+	putRest := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"rest_seconds":120}`))
+	putRest.Header.Set("Authorization", "Bearer "+tokenA1)
+	rRest := httptest.NewRecorder()
+	handler.ServeHTTP(rRest, putRest)
+	if rRest.Code != http.StatusOK {
+		t.Fatalf("PUT rest_seconds status=%d body=%s", rRest.Code, rRest.Body.String())
+	}
+
+	// Updating load_kg alone preserves rest_seconds=120
+	putLoadAgain := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"load_kg":45}`))
+	putLoadAgain.Header.Set("Authorization", "Bearer "+tokenA1)
+	rLoadAgain := httptest.NewRecorder()
+	handler.ServeHTTP(rLoadAgain, putLoadAgain)
+	if rLoadAgain.Code != http.StatusOK || !bytes.Contains(rLoadAgain.Body.Bytes(), []byte(`"rest_seconds":120`)) {
+		t.Fatalf("expected partial load update to preserve rest_seconds=120, got status=%d body=%s", rLoadAgain.Code, rLoadAgain.Body.String())
+	}
+
+	// Read on A2 (merged load=45, sets=5, rest_seconds=120)
 	getA2 := httptest.NewRequest(http.MethodGet, "/v1/exercise-presets", nil)
 	getA2.Header.Set("Authorization", "Bearer "+tokenA2)
 	respA2 := httptest.NewRecorder()
@@ -1320,8 +1354,35 @@ func TestExercisePresetsCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := outA2.Presets["machine_chest_press"]
-	if p.LoadKG == nil || *p.LoadKG != 40 || p.Sets == nil || *p.Sets != 5 {
+	if p.LoadKG == nil || *p.LoadKG != 45 || p.Sets == nil || *p.Sets != 5 || p.RestSeconds == nil || *p.RestSeconds != 120 {
 		t.Fatalf("unexpected merged preset on A2: %#v", p)
+	}
+
+	// Clearing rest_seconds keeps load and sets
+	putClearRest := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"clear_rest_seconds":true}`))
+	putClearRest.Header.Set("Authorization", "Bearer "+tokenA1)
+	rClearRest := httptest.NewRecorder()
+	handler.ServeHTTP(rClearRest, putClearRest)
+	if rClearRest.Code != http.StatusOK || bytes.Contains(rClearRest.Body.Bytes(), []byte(`"rest_seconds"`)) {
+		t.Fatalf("expected rest_seconds cleared, got status=%d body=%s", rClearRest.Code, rClearRest.Body.String())
+	}
+
+	// Fallback plan honors preferred_rest_seconds
+	var fbReq planRequest
+	fbReq.Checkin.AvailableMinutes = 60
+	fbReq.ExerciseCapabilities = []exerciseCapabilityInput{
+		{ExerciseSlug: "machine_chest_press", PreferredRestSeconds: 135},
+	}
+	fbPlan := deterministicPlanForRequest(fbReq)
+	fbExercises, _ := fbPlan["exercises"].([]map[string]any)
+	foundChestRest := false
+	for _, ex := range fbExercises {
+		if ex["exercise_slug"] == "machine_chest_press" && ex["rest_seconds"] == 135 {
+			foundChestRest = true
+		}
+	}
+	if !foundChestRest {
+		t.Fatalf("expected deterministicPlanForRequest to apply preferred_rest_seconds=135 for machine_chest_press, got %#v", fbExercises)
 	}
 
 	// Isolated from user B

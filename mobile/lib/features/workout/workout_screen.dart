@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -244,20 +245,104 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     }
   }
 
+  void _updateExerciseRestSeconds(int nextRest) {
+    final clamped = nextRest.clamp(15, 300);
+    setState(() {
+      _restByExercise[_exerciseIndex] = clamped;
+      _exercises[_exerciseIndex] = _exercise.copyWith(restSeconds: clamped);
+    });
+    unawaited(_persistSession());
+    if (!_exercise.isCardio) {
+      unawaited(
+        _store.saveExercisePreset(
+          slug: _exercise.slug,
+          restSeconds: clamped,
+        ),
+      );
+    }
+  }
+
+  void _showRestDurationPicker() {
+    final currentRest = _currentRest;
+    const restOptions = <int>[30, 45, 60, 75, 90, 120, 150, 180];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.colors.panel,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '组间休息时长',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                  color: context.colors.text,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '修改后会自动记住「${_exercise.name}」的休息时长',
+                style: TextStyle(color: context.colors.muted, fontSize: 12.5),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: restOptions.map((candidate) {
+                  return ChoiceChip(
+                    label: Text('$candidate秒'),
+                    selected: currentRest == candidate,
+                    onSelected: (_) {
+                      Navigator.pop(sheetContext);
+                      _updateExerciseRestSeconds(candidate);
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _showRest({required int seconds, int? endsAtMs}) {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: context.colors.panel,
+      isScrollControlled: true,
       builder: (context) => _RestCountdownSheet(
         seconds: seconds,
         restEndsAtMs: endsAtMs,
         totalSeconds: seconds,
+        store: _store,
+        onRestSecondsChanged: _updateExerciseRestSeconds,
+        onRestEndsAtChanged: (int nextEndsAtMs) {
+          _restEndsAtMs = nextEndsAtMs;
+          unawaited(_persistSession());
+        },
       ),
     ).whenComplete(() {
       if (!mounted) return;
       _restEndsAtMs = null;
       unawaited(_persistSession());
     });
+  }
+
+  void _openCurrentExerciseDetail() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ExerciseDetailScreen(
+          entry: resolveExerciseDetailEntry(_exercise),
+          store: _store,
+          closeLabel: '返回训练',
+        ),
+      ),
+    );
   }
 
   void _finish({bool endedEarly = false}) {
@@ -469,17 +554,42 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                           children: [
                             Hero(
                               tag: 'workout-${_exercise.slug}-$_exerciseIndex',
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: Container(
-                                  width: 64,
-                                  height: 64,
-                                  color: Colors.white,
-                                  child: Image.asset(
-                                    exerciseImageAsset(_exercise.slug),
-                                    width: 64,
-                                    height: 64,
-                                    fit: BoxFit.cover,
+                              child: Semantics(
+                                button: true,
+                                label: '查看${_exercise.name}动作详情',
+                                child: Tooltip(
+                                  message: '查看${_exercise.name}动作详情',
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: SizedBox(
+                                      width: 64,
+                                      height: 64,
+                                      child: Stack(
+                                        fit: StackFit.expand,
+                                        children: [
+                                          ColoredBox(
+                                            color: Colors.white,
+                                            child: Image.asset(
+                                              exerciseImageAsset(
+                                                _exercise.slug,
+                                              ),
+                                              width: 64,
+                                              height: 64,
+                                              fit: BoxFit.cover,
+                                            ),
+                                          ),
+                                          Positioned.fill(
+                                            child: Material(
+                                              type: MaterialType.transparency,
+                                              child: InkWell(
+                                                onTap:
+                                                    _openCurrentExerciseDetail,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -728,41 +838,41 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                             ),
                           ),
                           IconButton(
-                            onPressed: () {
-                              setState(
-                                () => _restByExercise[_exerciseIndex] =
-                                    (currentRest - 15).clamp(15, 300),
-                              );
-                              unawaited(_persistSession());
-                            },
+                            onPressed: () =>
+                                _updateExerciseRestSeconds(currentRest - 15),
                             tooltip: '减少休息 15 秒',
                             icon: const Icon(Icons.remove, size: 18),
                             style: IconButton.styleFrom(
                               minimumSize: const Size(36, 36),
                             ),
                           ),
-                          SizedBox(
-                            width: 56,
-                            child: AnimatedValueText(
-                              '$currentRest 秒',
-                              textAlign: TextAlign.center,
-                              slideOffset: 4.0,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 14,
-                                color: context.colors.text,
-                                fontFeatures: AppTextStyles.tabular,
+                          Tooltip(
+                            message: '选择组间休息时长',
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: _showRestDurationPicker,
+                              child: SizedBox(
+                                width: 62,
+                                height: 34,
+                                child: Center(
+                                  child: AnimatedValueText(
+                                    '$currentRest 秒',
+                                    textAlign: TextAlign.center,
+                                    slideOffset: 4.0,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 14,
+                                      color: context.colors.text,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                           IconButton(
-                            onPressed: () {
-                              setState(
-                                () => _restByExercise[_exerciseIndex] =
-                                    (currentRest + 15).clamp(15, 300),
-                              );
-                              unawaited(_persistSession());
-                            },
+                            onPressed: () =>
+                                _updateExerciseRestSeconds(currentRest + 15),
                             tooltip: '增加休息 15 秒',
                             icon: const Icon(Icons.add, size: 18),
                             style: IconButton.styleFrom(
@@ -1505,41 +1615,123 @@ class _RestCountdownSheet extends StatefulWidget {
     required this.seconds,
     this.restEndsAtMs,
     this.totalSeconds,
+    this.store,
+    this.onRestSecondsChanged,
+    this.onRestEndsAtChanged,
   });
 
   final int seconds;
   final int? restEndsAtMs;
   final int? totalSeconds;
+  final FitRelayStore? store;
+  final ValueChanged<int>? onRestSecondsChanged;
+  final ValueChanged<int>? onRestEndsAtChanged;
 
   @override
   State<_RestCountdownSheet> createState() => _RestCountdownSheetState();
 }
 
 class _RestCountdownSheetState extends State<_RestCountdownSheet>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, TickerProviderStateMixin {
   static const _soundChannel = MethodChannel(
     'ai.suilian.suilian_ai/rest_timer',
   );
+  static const _quickPresets = <int>[60, 90, 120, 180];
 
   Timer? _timer;
   late int _remainingSeconds;
+  late int _totalSeconds;
+  late int _configuredRestSeconds;
+  int? _restEndsAtMs;
   bool _soundPlayed = false;
+  bool _tickSoundEnabled = true;
+  bool _restCustomizedInSheet = false;
+  bool _reduceMotion = false;
+
+  late final AnimationController _pulseController;
+  late final AnimationController _arcController;
+
+  double get _targetProgress =>
+      (1 - _remainingSeconds / _totalSeconds.clamp(1, 600)).clamp(0.0, 1.0);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _remainingSeconds = widget.seconds;
+    _totalSeconds = (widget.totalSeconds ?? widget.seconds).clamp(1, 600);
+    _configuredRestSeconds = (widget.totalSeconds ?? widget.seconds).clamp(
+      15,
+      300,
+    );
+    _restEndsAtMs = widget.restEndsAtMs;
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 280),
+    );
+    _arcController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+      value: _targetProgress,
+    );
+    unawaited(_loadTickSoundPref());
+    _startTimer();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+  }
+
+  Future<void> _loadTickSoundPref() async {
+    final store = widget.store;
+    if (store == null) return;
+    final enabled = await store.loadRestTickSoundEnabled();
+    if (!mounted) return;
+    setState(() => _tickSoundEnabled = enabled);
+  }
+
+  Future<void> _toggleTickSound() async {
+    final next = !_tickSoundEnabled;
+    setState(() => _tickSoundEnabled = next);
+    if (next) {
+      unawaited(
+        _playTickSound(
+          isTock: _remainingSeconds.isEven,
+          isFinalCountdown: false,
+        ),
+      );
+    }
+    await widget.store?.saveRestTickSoundEnabled(next);
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+  }
+
+  void _animateArc() {
+    final next = _targetProgress;
+    if (_reduceMotion) {
+      _arcController.value = next;
+    } else {
+      _arcController.animateTo(next, curve: Curves.easeOutCubic);
+    }
+  }
+
+  void _triggerPulse() {
+    if (_reduceMotion) return;
+    _pulseController.forward(from: 0);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed || widget.restEndsAtMs == null) {
+    if (state != AppLifecycleState.resumed || _restEndsAtMs == null) {
       return;
     }
     final remaining =
-        ((widget.restEndsAtMs! - DateTime.now().millisecondsSinceEpoch) / 1000)
+        ((_restEndsAtMs! - DateTime.now().millisecondsSinceEpoch) / 1000)
             .ceil()
             .clamp(0, 600);
     if (!mounted) return;
@@ -1547,6 +1739,7 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
       _complete();
     } else {
       setState(() => _remainingSeconds = remaining);
+      _animateArc();
     }
   }
 
@@ -1556,14 +1749,90 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
       return;
     }
     setState(() => _remainingSeconds--);
+    _animateArc();
+    _triggerPulse();
+    final isFinal = _remainingSeconds <= 3;
+    if (_tickSoundEnabled) {
+      unawaited(
+        _playTickSound(
+          isTock: _remainingSeconds.isEven,
+          isFinalCountdown: isFinal,
+        ),
+      );
+    }
+    if (isFinal) {
+      HapticFeedback.selectionClick();
+    }
   }
 
   void _complete() {
     _timer?.cancel();
     setState(() => _remainingSeconds = 0);
+    _animateArc();
+    _triggerPulse();
     if (!_soundPlayed) {
       _soundPlayed = true;
+      HapticFeedback.heavyImpact();
       unawaited(_playCompletionSound());
+    }
+  }
+
+  void _adjustRestBy(int delta) {
+    HapticFeedback.selectionClick();
+    final wasFinished = _remainingSeconds == 0;
+    final nextConfigured = (_configuredRestSeconds + delta).clamp(15, 300);
+    final nextRemaining = (_remainingSeconds + delta).clamp(1, 600);
+    final nextTotal = (_totalSeconds + delta).clamp(nextRemaining, 600);
+    final nextEndsAt =
+        DateTime.now().millisecondsSinceEpoch + nextRemaining * 1000;
+    setState(() {
+      _configuredRestSeconds = nextConfigured;
+      _remainingSeconds = nextRemaining;
+      _totalSeconds = nextTotal;
+      _restEndsAtMs = nextEndsAt;
+      _restCustomizedInSheet = true;
+      if (wasFinished) _soundPlayed = false;
+    });
+    _animateArc();
+    _triggerPulse();
+    if (wasFinished) {
+      _startTimer();
+    }
+    widget.onRestSecondsChanged?.call(nextConfigured);
+    widget.onRestEndsAtChanged?.call(nextEndsAt);
+  }
+
+  void _selectRestPreset(int seconds) {
+    HapticFeedback.selectionClick();
+    final nextEndsAt = DateTime.now().millisecondsSinceEpoch + seconds * 1000;
+    setState(() {
+      _configuredRestSeconds = seconds;
+      _totalSeconds = seconds;
+      _remainingSeconds = seconds;
+      _restEndsAtMs = nextEndsAt;
+      _soundPlayed = false;
+      _restCustomizedInSheet = true;
+    });
+    _animateArc();
+    _triggerPulse();
+    _startTimer();
+    widget.onRestSecondsChanged?.call(seconds);
+    widget.onRestEndsAtChanged?.call(nextEndsAt);
+  }
+
+  Future<void> _playTickSound({
+    required bool isTock,
+    required bool isFinalCountdown,
+  }) async {
+    try {
+      await _soundChannel.invokeMethod<void>('playTickSound', {
+        'isTock': isTock,
+        'isFinalCountdown': isFinalCountdown,
+      });
+    } on MissingPluginException {
+      await SystemSound.play(SystemSoundType.click);
+    } on PlatformException {
+      await SystemSound.play(SystemSoundType.click);
     }
   }
 
@@ -1581,63 +1850,181 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _pulseController.dispose();
+    _arcController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final finished = _remainingSeconds == 0;
-    final total = (widget.totalSeconds ?? widget.seconds).clamp(1, 600);
-    final progress = (1 - _remainingSeconds / total).clamp(0.0, 1.0);
+    final isFinal = !finished && _remainingSeconds <= 3;
+    final c = context.colors;
+    final activeColor = finished
+        ? c.sage
+        : isFinal
+        ? c.danger
+        : c.accent;
+
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CompletionSparkBurst(
-              triggerKey: finished ? 1 : 0,
-              size: 36,
-              color: context.colors.sage,
-              secondaryColor: context.colors.accent,
-              child: Text(
-                finished ? '休息完成' : '休息中',
-                style: TextStyle(
-                  color: finished ? context.colors.sage : context.colors.muted,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
+            Row(
+              children: [
+                const SizedBox(width: 40),
+                Expanded(
+                  child: Center(
+                    child: CompletionSparkBurst(
+                      triggerKey: finished ? 1 : 0,
+                      size: 36,
+                      color: c.sage,
+                      secondaryColor: c.accent,
+                      child: Text(
+                        finished ? '休息完成' : '休息中',
+                        style: TextStyle(
+                          color: finished ? c.sage : c.muted,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: _tickSoundEnabled ? '关闭滴答声' : '开启滴答声',
+                  onPressed: _toggleTickSound,
+                  icon: Icon(
+                    _tickSoundEnabled
+                        ? Icons.volume_up_rounded
+                        : Icons.volume_off_rounded,
+                    size: 20,
+                    color: _tickSoundEnabled ? c.text : c.muted,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: 176,
+              height: 176,
+              child: AnimatedBuilder(
+                animation: Listenable.merge([
+                  _pulseController,
+                  _arcController,
+                ]),
+                builder: (context, child) {
+                  final pulse = Curves.easeOut.transform(
+                    _pulseController.value,
+                  );
+                  final digitBounce = _reduceMotion
+                      ? 1.0
+                      : 1.0 + 0.035 * math.sin(math.pi * pulse);
+                  return CustomPaint(
+                    painter: _RestCountdownRingPainter(
+                      progress: _arcController.value,
+                      pulse: _reduceMotion ? 0.0 : pulse,
+                      activeColor: activeColor,
+                      trackColor: c.backgroundRaised,
+                      tickColor: c.line,
+                      finished: finished,
+                    ),
+                    child: Center(
+                      child: Transform.scale(
+                        scale: digitBounce,
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedValueText(
+                      '$_remainingSeconds 秒',
+                      slideOffset: 5.0,
+                      duration: const Duration(milliseconds: 160),
+                      style: TextStyle(
+                        color: finished ? c.sage : c.text,
+                        fontSize: 38,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.8,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      isFinal
+                          ? '倒数准备'
+                          : finished
+                          ? '准备下一组'
+                          : '目标 $_configuredRestSeconds 秒',
+                      style: TextStyle(
+                        color: isFinal ? c.danger : c.muted,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(height: 10),
-            AnimatedValueText(
-              '$_remainingSeconds 秒',
-              slideOffset: 5.0,
-              duration: const Duration(milliseconds: 160),
-              style: TextStyle(
-                color: finished ? context.colors.sage : context.colors.text,
-                fontSize: 48,
-                fontWeight: FontWeight.w800,
-                fontFeatures: AppTextStyles.tabular,
-              ),
+            const SizedBox(height: 14),
+            Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                OutlinedButton(
+                  onPressed: () => _adjustRestBy(-15),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('-15s', style: TextStyle(fontSize: 12)),
+                ),
+                for (final sec in _quickPresets)
+                  ChoiceChip(
+                    label: Text(
+                      '${sec}s',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    selected: _configuredRestSeconds == sec,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    onSelected: (_) => _selectRestPreset(sec),
+                  ),
+                OutlinedButton(
+                  onPressed: () => _adjustRestBy(15),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('+15s', style: TextStyle(fontSize: 12)),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            CadenceProgressBar(
-              value: progress,
-              activeColor: finished ? context.colors.sage : context.colors.accent,
-              trackColor: context.colors.backgroundRaised,
-              height: 6,
-            ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 220),
               child: Text(
-                finished ? '提示音已响，可以开始下一组' : '倒计时结束后会响铃提醒',
-                key: ValueKey(finished),
-                style: TextStyle(color: context.colors.muted, fontSize: 13),
+                finished
+                    ? '提示音已响，可以开始下一组'
+                    : _restCustomizedInSheet
+                    ? '已记住本动作休息 $_configuredRestSeconds 秒 · 结束会响铃提醒'
+                    : '倒计时结束后会响铃提醒',
+                key: ValueKey('${finished}_$_restCustomizedInSheet'),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: c.muted, fontSize: 12.5),
               ),
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 18),
             TactilePress(
               haptic: true,
               child: FilledButton(
@@ -1656,4 +2043,120 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
       ),
     );
   }
+}
+
+class _RestCountdownRingPainter extends CustomPainter {
+  const _RestCountdownRingPainter({
+    required this.progress,
+    required this.pulse,
+    required this.activeColor,
+    required this.trackColor,
+    required this.tickColor,
+    required this.finished,
+  });
+
+  final double progress;
+  final double pulse;
+  final Color activeColor;
+  final Color trackColor;
+  final Color tickColor;
+  final bool finished;
+
+  static const int _tickCount = 36;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final baseRadius = math.min(size.width, size.height) / 2 - 14;
+    final clampedProgress = progress.clamp(0.0, 1.0);
+
+    // Subtle radial pulse halo on each tick.
+    if (pulse > 0.0 && pulse < 1.0) {
+      final haloRadius = baseRadius * (1.0 + 0.08 * pulse);
+      final haloAlpha = (0.42 * (1.0 - pulse)).clamp(0.0, 1.0);
+      final haloPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0 + 2.0 * (1.0 - pulse)
+        ..color = activeColor.withValues(alpha: haloAlpha);
+      canvas.drawCircle(center, haloRadius, haloPaint);
+    }
+
+    // Dial tick marks around outer perimeter.
+    final tickOuter = baseRadius + 9;
+    final tickInner = baseRadius + 4.5;
+    final majorInner = baseRadius + 2.5;
+    final tickPaint = Paint()
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+
+    for (var i = 0; i < _tickCount; i++) {
+      final fraction = i / _tickCount;
+      final angle = -math.pi / 2 + fraction * 2 * math.pi;
+      final isMajor = i % 9 == 0;
+      final isLit = finished || fraction <= clampedProgress;
+      tickPaint
+        ..strokeWidth = isMajor ? 2.0 : 1.2
+        ..color = isLit
+            ? activeColor.withValues(alpha: isMajor ? 0.9 : 0.6)
+            : tickColor.withValues(alpha: isMajor ? 0.85 : 0.45);
+      final inner = isMajor ? majorInner : tickInner;
+      final p1 = Offset(
+        center.dx + math.cos(angle) * inner,
+        center.dy + math.sin(angle) * inner,
+      );
+      final p2 = Offset(
+        center.dx + math.cos(angle) * tickOuter,
+        center.dy + math.sin(angle) * tickOuter,
+      );
+      canvas.drawLine(p1, p2, tickPaint);
+    }
+
+    // Track ring.
+    final trackPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 6
+      ..color = trackColor;
+    canvas.drawCircle(center, baseRadius, trackPaint);
+
+    // Sweeping progress arc.
+    if (clampedProgress > 0) {
+      final sweep = clampedProgress * 2 * math.pi;
+      final arcPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 6
+        ..strokeCap = StrokeCap.round
+        ..color = activeColor;
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: baseRadius),
+        -math.pi / 2,
+        sweep,
+        false,
+        arcPaint,
+      );
+
+      // Glowing leading dot.
+      if (!finished) {
+        final tipAngle = -math.pi / 2 + sweep;
+        final tip = Offset(
+          center.dx + math.cos(tipAngle) * baseRadius,
+          center.dy + math.sin(tipAngle) * baseRadius,
+        );
+        canvas.drawCircle(
+          tip,
+          7,
+          Paint()..color = activeColor.withValues(alpha: 0.24),
+        );
+        canvas.drawCircle(tip, 4, Paint()..color = activeColor);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RestCountdownRingPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.pulse != pulse ||
+      oldDelegate.activeColor != activeColor ||
+      oldDelegate.trackColor != trackColor ||
+      oldDelegate.tickColor != tickColor ||
+      oldDelegate.finished != finished;
 }

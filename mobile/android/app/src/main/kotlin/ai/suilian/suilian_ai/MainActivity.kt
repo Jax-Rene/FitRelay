@@ -5,9 +5,11 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.health.connect.HealthConnectManager
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.net.Uri
@@ -46,6 +48,10 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.Executors
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +63,11 @@ import kotlinx.coroutines.withContext
 class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val soundExecutor = Executors.newSingleThreadExecutor()
+    private val soundLock = Any()
+    private var tickTrack: AudioTrack? = null
+    private var tockTrack: AudioTrack? = null
+    private var finalTickTrack: AudioTrack? = null
 
     private var voiceEventSink: EventChannel.EventSink? = null
     private var audioRecord: AudioRecord? = null
@@ -83,22 +94,31 @@ class MainActivity : FlutterActivity() {
             messenger,
             "ai.suilian.suilian_ai/rest_timer",
         ).setMethodCallHandler { call, result ->
-            if (call.method != "playCompletionSound") {
-                result.notImplemented()
-                return@setMethodCallHandler
-            }
-            try {
-                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
-                tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 900)
-                mainHandler.postDelayed({
+            when (call.method) {
+                "playCompletionSound" -> {
                     try {
-                        tone.release()
-                    } catch (_: Throwable) {
+                        val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
+                        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 900)
+                        mainHandler.postDelayed({
+                            try {
+                                tone.release()
+                            } catch (_: Throwable) {
+                            }
+                        }, 1000)
+                        result.success(null)
+                    } catch (error: Throwable) {
+                        result.error("SOUND_FAILED", error.message, null)
                     }
-                }, 1000)
-                result.success(null)
-            } catch (error: Throwable) {
-                result.error("SOUND_FAILED", error.message, null)
+                }
+                "playTickSound" -> {
+                    val isTock = call.argument<Boolean>("isTock") ?: false
+                    val isFinalCountdown = call.argument<Boolean>("isFinalCountdown") ?: false
+                    soundExecutor.execute {
+                        playRestTick(isTock = isTock, isFinalCountdown = isFinalCountdown)
+                    }
+                    result.success(null)
+                }
+                else -> result.notImplemented()
             }
         }
 
@@ -943,7 +963,92 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun createTickTrack(
+        frequencyHz: Double,
+        durationMs: Int,
+        decaySeconds: Double,
+        amplitude: Double,
+    ): AudioTrack {
+        val sampleRate = 22050
+        val sampleCount = (sampleRate * durationMs) / 1000
+        val attackSamples = maxOf(1, (sampleRate * 0.0012).toInt())
+        val pcm = ShortArray(sampleCount)
+        for (i in 0 until sampleCount) {
+            val t = i.toDouble() / sampleRate
+            val attack = if (i < attackSamples) i.toDouble() / attackSamples else 1.0
+            val envelope = attack * exp(-t / decaySeconds)
+            val sample = sin(2.0 * PI * frequencyHz * t) * envelope * amplitude
+            pcm[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+        }
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val format = AudioFormat.Builder()
+            .setSampleRate(sampleRate)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .build()
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(attributes)
+            .setAudioFormat(format)
+            .setBufferSizeInBytes(pcm.size * 2)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        track.write(pcm, 0, pcm.size)
+        return track
+    }
+
+    private fun playRestTick(isTock: Boolean, isFinalCountdown: Boolean) {
+        synchronized(soundLock) {
+            try {
+                val track = when {
+                    isFinalCountdown -> finalTickTrack ?: createTickTrack(
+                        frequencyHz = 1560.0,
+                        durationMs = 40,
+                        decaySeconds = 0.012,
+                        amplitude = 0.48,
+                    ).also { finalTickTrack = it }
+                    isTock -> tockTrack ?: createTickTrack(
+                        frequencyHz = 880.0,
+                        durationMs = 24,
+                        decaySeconds = 0.0065,
+                        amplitude = 0.32,
+                    ).also { tockTrack = it }
+                    else -> tickTrack ?: createTickTrack(
+                        frequencyHz = 1180.0,
+                        durationMs = 24,
+                        decaySeconds = 0.006,
+                        amplitude = 0.35,
+                    ).also { tickTrack = it }
+                }
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.stop()
+                }
+                track.reloadStaticData()
+                track.play()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun releaseTickTracks() {
+        synchronized(soundLock) {
+            listOf(tickTrack, tockTrack, finalTickTrack).forEach { track ->
+                try {
+                    track?.release()
+                } catch (_: Throwable) {
+                }
+            }
+            tickTrack = null
+            tockTrack = null
+            finalTickTrack = null
+        }
+    }
+
     override fun onDestroy() {
+        releaseTickTracks()
+        soundExecutor.shutdownNow()
         cleanupRecorder()
         uiScope.cancel()
         super.onDestroy()

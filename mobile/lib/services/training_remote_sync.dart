@@ -20,8 +20,10 @@ abstract interface class TrainingRemoteSync {
     String slug, {
     double? loadKg,
     int? sets,
+    int? restSeconds,
     bool clearLoadKg = false,
     bool clearSets = false,
+    bool clearRestSeconds = false,
     int? updatedAtMs,
   });
 
