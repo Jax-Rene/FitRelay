@@ -33,6 +33,7 @@ class FitRelayStore {
   static const _deletedPresetsKey = 'deleted_exercise_presets_v1';
   static const _syncBootstrappedKey = 'server_sync_v1_bootstrapped';
   static const _restTickSoundEnabledKey = 'rest_tick_sound_enabled_v1';
+  static const _coachGreetingCacheKey = 'coach_greeting_cache_v1';
 
   final WorkoutHistoryStore _historyStore = WorkoutHistoryStore();
   TrainingRemoteSync? _remoteSync;
@@ -245,8 +246,11 @@ class FitRelayStore {
 
   Future<void> updateRecordSummary({
     required String recordId,
-    required String headline,
-    required String factualMessage,
+    String? headline,
+    String? factualMessage,
+    String? moodTag,
+    String? selfNote,
+    String? coachComment,
   }) async {
     final records = await _historyStore.load();
     final index = records.indexWhere((r) => r.id == recordId);
@@ -254,9 +258,45 @@ class FitRelayStore {
     final updated = records[index].copyWith(
       headline: headline,
       factualMessage: factualMessage,
+      moodTag: moodTag,
+      selfNote: selfNote,
+      coachComment: coachComment,
     );
     await _historyStore.save(updated);
     revision.value++;
+  }
+
+  Future<Map<String, dynamic>?> loadCachedCoachGreeting(
+    String cacheKey,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_coachGreetingCacheKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      if (decoded['cache_key'] != cacheKey) return null;
+      return decoded;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  Future<void> saveCachedCoachGreeting(
+    String cacheKey,
+    Map<String, dynamic> data,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _coachGreetingCacheKey,
+      jsonEncode({...data, 'cache_key': cacheKey}),
+    );
+  }
+
+  Future<void> clearCachedCoachGreeting() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_coachGreetingCacheKey);
   }
 
   Future<Map<String, ExerciseCapability>> loadCapabilities() async {

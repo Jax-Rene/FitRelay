@@ -10,6 +10,7 @@ import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/coach_companion.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/muscle_body_map.dart';
@@ -31,6 +32,9 @@ class SummaryScreen extends StatefulWidget {
     this.endedEarly = false,
     this.savedHeadline,
     this.savedFactualMessage,
+    this.savedMoodTag,
+    this.savedSelfNote,
+    this.savedCoachComment,
     this.recordId,
     this.store,
   });
@@ -48,6 +52,9 @@ class SummaryScreen extends StatefulWidget {
   final bool endedEarly;
   final String? savedHeadline;
   final String? savedFactualMessage;
+  final String? savedMoodTag;
+  final String? savedSelfNote;
+  final String? savedCoachComment;
   final String? recordId;
   final FitRelayStore? store;
 
@@ -67,6 +74,9 @@ class SummaryScreen extends StatefulWidget {
     endedEarly: record.endedEarly,
     savedHeadline: record.headline,
     savedFactualMessage: record.factualMessage,
+    savedMoodTag: record.moodTag,
+    savedSelfNote: record.selfNote,
+    savedCoachComment: record.coachComment,
     recordId: record.id,
     store: store,
   );
@@ -79,6 +89,11 @@ class _SummaryScreenState extends State<SummaryScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late String _headline;
   late String _factualMessage;
+  late String _coachComment;
+  String? _selectedMoodTag;
+  String? _selfNote;
+  bool _commentLoading = false;
+  int _commentSeq = 0;
   String? _recordId;
   bool _savedAsPack = false;
   List<CoachMemory> _memoryCandidates = const [];
@@ -86,12 +101,22 @@ class _SummaryScreenState extends State<SummaryScreen> {
   @override
   void initState() {
     super.initState();
+    _recordId = widget.recordId;
+    _selectedMoodTag = widget.savedMoodTag;
+    _selfNote = widget.savedSelfNote;
     _headline = widget.savedHeadline?.trim().isNotEmpty == true
         ? widget.savedHeadline!
         : _localHeadline();
     _factualMessage = widget.savedFactualMessage?.trim().isNotEmpty == true
         ? widget.savedFactualMessage!
         : '本次实际完成 ${widget.completedSets} 个有效组。';
+    _coachComment = widget.savedCoachComment?.trim().isNotEmpty == true
+        ? widget.savedCoachComment!
+        : buildLocalCoachComment(
+            completedSets: widget.completedSets,
+            moodTag: _selectedMoodTag,
+            selfNote: _selfNote,
+          );
     if (widget.saveRecord) {
       unawaited(_persistAndSummarize());
     }
@@ -146,10 +171,21 @@ class _SummaryScreenState extends State<SummaryScreen> {
       muscleCoverage: coverage,
       cardioMinutes: widget.cardioMinutes,
       comparableHistory: comparableHistory,
+      moodTag: _selectedMoodTag,
+      selfNote: _selfNote,
+      planTitle: widget.planTitle,
     );
     if (!mounted) return;
     final nextHeadline = (data['headline'] as String?) ?? _headline;
     final nextFact = (data['factual_message'] as String?) ?? _factualMessage;
+    final nextComment =
+        (data['coach_comment'] as String?)?.trim().isNotEmpty == true
+        ? (data['coach_comment'] as String).trim()
+        : buildLocalCoachComment(
+            completedSets: widget.completedSets,
+            moodTag: _selectedMoodTag,
+            selfNote: _selfNote,
+          );
     final remoteCandidates =
         ((data['memory_candidates'] as List<dynamic>?) ?? const [])
             .whereType<Map<String, dynamic>>()
@@ -173,6 +209,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
     setState(() {
       _headline = nextHeadline;
       _factualMessage = nextFact;
+      _coachComment = nextComment;
+      _commentSeq++;
       if (remoteCandidates.isNotEmpty) {
         _memoryCandidates = [..._memoryCandidates, ...remoteCandidates];
       }
@@ -182,7 +220,91 @@ class _SummaryScreenState extends State<SummaryScreen> {
         recordId: _recordId!,
         headline: nextHeadline,
         factualMessage: nextFact,
+        moodTag: _selectedMoodTag,
+        selfNote: _selfNote,
+        coachComment: nextComment,
       );
+    }
+  }
+
+  Future<void> _onSelectMoodSticker(WorkoutMoodSticker sticker) async {
+    setState(() {
+      _selectedMoodTag = sticker.code;
+      _coachComment = buildLocalCoachComment(
+        completedSets: widget.completedSets,
+        moodTag: sticker.code,
+        selfNote: _selfNote,
+      );
+      _commentSeq++;
+    });
+    await _persistReflectionAndRefreshComment();
+  }
+
+  Future<void> _openSelfNoteSheet() async {
+    final result = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.colors.panel,
+      builder: (_) => _SelfNoteSheet(initialNote: _selfNote ?? ''),
+    );
+    if (result == null || !mounted) return;
+    final trimmed = result.trim();
+    setState(() {
+      _selfNote = trimmed;
+      _coachComment = buildLocalCoachComment(
+        completedSets: widget.completedSets,
+        moodTag: _selectedMoodTag,
+        selfNote: trimmed,
+      );
+      _commentSeq++;
+    });
+    await _persistReflectionAndRefreshComment();
+  }
+
+  Future<void> _persistReflectionAndRefreshComment() async {
+    final recordId = _recordId;
+    if (recordId != null) {
+      await _store.updateRecordSummary(
+        recordId: recordId,
+        moodTag: _selectedMoodTag,
+        selfNote: _selfNote,
+        coachComment: _coachComment,
+      );
+    }
+    await _store.clearCachedCoachGreeting();
+    if (!_store.hasRemoteSync || widget.completedSets <= 0) return;
+
+    setState(() => _commentLoading = true);
+    try {
+      final muscleSets = _muscleSets(widget.completedSetsByExercise);
+      final coverage = muscleSets.map(
+        (muscle, sets) => MapEntry(muscle, (sets * 28).clamp(1, 100).toDouble()),
+      );
+      final data = await ApiClient(store: _store).createSummary(
+        seconds: widget.durationSeconds,
+        completedSets: widget.completedSets,
+        muscleCoverage: coverage,
+        cardioMinutes: widget.cardioMinutes,
+        moodTag: _selectedMoodTag,
+        selfNote: _selfNote,
+        planTitle: widget.planTitle,
+      );
+      if (!mounted) return;
+      final nextComment = (data['coach_comment'] as String?)?.trim();
+      if (nextComment != null && nextComment.isNotEmpty) {
+        setState(() {
+          _coachComment = nextComment;
+          _commentSeq++;
+        });
+        if (recordId != null) {
+          await _store.updateRecordSummary(
+            recordId: recordId,
+            coachComment: nextComment,
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _commentLoading = false);
     }
   }
 
@@ -455,6 +577,144 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       ],
                     ),
                   ),
+                  if (hasCompletedWork) ...[
+                    const SizedBox(height: 18),
+                    StaggeredEntrance(
+                      index: 2,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CoachCompanionAvatar(
+                            mood: _selectedMoodTag == 'tough'
+                                ? CoachMood.rest
+                                : CoachMood.proud,
+                            size: 46,
+                            triggerKey: _commentSeq,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: HandDrawnSpeechCard(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text(
+                                        '搭子点评',
+                                        style: TextStyle(
+                                          color: context.colors.accent,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      if (_commentLoading) ...[
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          '搭子正在写点评…',
+                                          style: TextStyle(
+                                            color: context.colors.muted,
+                                            fontSize: 10.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  SmoothReveal(
+                                    child: Text(
+                                      _coachComment,
+                                      key: ValueKey(_coachComment),
+                                      style: TextStyle(
+                                        color: context.colors.text,
+                                        fontSize: 13.5,
+                                        height: 1.5,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      '今日状态贴纸',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.muted,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: WorkoutMoodSticker.values.map((sticker) {
+                        final selected = _selectedMoodTag == sticker.code ||
+                            _selectedMoodTag == sticker.label;
+                        return TactilePress(
+                          haptic: true,
+                          child: ChoiceChip(
+                            avatar: HandDrawnMoodIcon(
+                              sticker: sticker,
+                              size: 15,
+                              color: selected
+                                  ? context.colors.accent
+                                  : context.colors.muted,
+                            ),
+                            label: Text(sticker.label),
+                            selected: selected,
+                            onSelected: (_) => _onSelectMoodSticker(sticker),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 14),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _openSelfNoteSheet,
+                      child: HandDrawnSpeechCard(
+                        showTail: false,
+                        backgroundColor: context.colors.panelSoft,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 11,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.edit_note_rounded,
+                              size: 19,
+                              color: context.colors.accent,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                (_selfNote?.trim().isNotEmpty ?? false)
+                                    ? _selfNote!.trim()
+                                    : '给下次自己留张小纸条（比如：右肩有点紧，下次多热身）',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: (_selfNote?.trim().isNotEmpty ?? false)
+                                      ? context.colors.text
+                                      : context.colors.muted,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: context.colors.muted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                   SmoothReveal(
                     child: _memoryCandidates.isNotEmpty
                         ? Padding(
@@ -735,6 +995,85 @@ class _SetLogSection extends StatelessWidget {
       ],
     );
   }
+}
+
+class _SelfNoteSheet extends StatefulWidget {
+  const _SelfNoteSheet({required this.initialNote});
+
+  final String initialNote;
+
+  @override
+  State<_SelfNoteSheet> createState() => _SelfNoteSheetState();
+}
+
+class _SelfNoteSheetState extends State<_SelfNoteSheet> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialNote,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+    child: SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '给下次自己的小纸条',
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+                color: context.colors.text,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '下次开练前，随练搭子会顺口提醒你',
+              style: TextStyle(color: context.colors.muted, fontSize: 12.5),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              maxLines: 3,
+              maxLength: 80,
+              decoration: const InputDecoration(
+                hintText: '例如：右肩有点紧，下次热身久一点',
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消'),
+                ),
+                const Spacer(),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                  ),
+                  onPressed: () =>
+                      Navigator.pop(context, _controller.text.trim()),
+                  child: const Text('贴好纸条'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _BodyCoverage extends StatelessWidget {

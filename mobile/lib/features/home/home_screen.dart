@@ -17,6 +17,7 @@ import '../../services/update_service.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/brand_mark.dart';
+import '../../widgets/coach_companion.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/plan_thinking_sheet.dart';
@@ -80,6 +81,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? _environmentError;
   HealthConnectStatus _healthStatus = HealthConnectStatus.unavailable;
   HealthSnapshot? _healthSnapshot;
+  CoachGreetingResult? _coachGreeting;
+  String? _lastGreetingCacheKey;
+  bool _greetingFetching = false;
+  int _mascotTapCount = 0;
 
   late final EnvironmentService _environmentService =
       widget.environmentService ?? LiveEnvironmentService();
@@ -187,6 +192,111 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_store.hasRemoteSync) {
       unawaited(_store.syncWithRemote());
     }
+    unawaited(_refreshCoachGreeting());
+  }
+
+  CoachGreetingResult _localGreetingForNow() {
+    final today = widget.date ?? DateTime.now();
+    final latest = _records.firstOrNull;
+    final hasToday = latest != null && _isSameDay(latest.completedAt, today);
+    final daysSince = latest == null
+        ? null
+        : today.difference(latest.completedAt).inDays.clamp(0, 365);
+    final top = _topLiftFromRecord(latest);
+    final lastNote = latest != null &&
+            (latest.selfNote?.trim().isNotEmpty ?? false)
+        ? latest.selfNote!.trim()
+        : null;
+    final sleepMinutes = _healthSnapshot?.sleep?.totalMinutes;
+    return buildLocalCoachGreeting(
+      localHour: today.hour,
+      hasTodayWorkout: hasToday,
+      daysSinceLastWorkout: daysSince,
+      weather: _environment?.weatherLabel,
+      sleepMinutes: sleepMinutes,
+      lastSelfNote: lastNote,
+      topExercise: top?.$1,
+      topLoadKg: top?.$2,
+    );
+  }
+
+  (String, double)? _topLiftFromRecord(WorkoutRecord? record) {
+    if (record == null || record.setLogs.isEmpty) return null;
+    CompletedSetLog? best;
+    for (final log in record.setLogs) {
+      if (log.loadKg <= 0) continue;
+      if (best == null || log.loadKg > best.loadKg) best = log;
+    }
+    if (best == null) return null;
+    final name = best.exerciseName.isNotEmpty
+        ? best.exerciseName
+        : exerciseNameForSlug(best.exerciseSlug);
+    return (name, best.loadKg);
+  }
+
+  Future<void> _refreshCoachGreeting() async {
+    if (_greetingFetching) return;
+    final today = widget.date ?? DateTime.now();
+    final latest = _records.firstOrNull;
+    final hasToday = latest != null && _isSameDay(latest.completedAt, today);
+    final bucket = today.hour ~/ 4;
+    final sleepMin = _healthSnapshot?.sleep?.totalMinutes;
+    final sleepBucket = sleepMin == null ? 'none' : '${sleepMin ~/ 60}';
+    final noteKey = latest?.selfNote?.trim() ?? '';
+    final cacheKey =
+        '${today.year}-${today.month}-${today.day}_b${bucket}_${latest?.id ?? "none"}_${hasToday ? 1 : 0}_${sleepBucket}_${noteKey.hashCode}';
+
+    if (_lastGreetingCacheKey == cacheKey && _coachGreeting != null) return;
+    _lastGreetingCacheKey = cacheKey;
+
+    final cached = await _store.loadCachedCoachGreeting(cacheKey);
+    if (cached != null && mounted) {
+      final parsed = CoachGreetingResult.fromJson(cached);
+      if (parsed.greeting.isNotEmpty) {
+        setState(() => _coachGreeting = parsed);
+        return;
+      }
+    }
+
+    if (!_store.hasRemoteSync && widget.apiClient == null) return;
+    _greetingFetching = true;
+    try {
+      final daysSince = latest == null
+          ? null
+          : today.difference(latest.completedAt).inDays.clamp(0, 365);
+      final top = _topLiftFromRecord(latest);
+      final healthCtx = _healthSnapshot?.hasAnyData == true
+          ? _healthSnapshot!.toApiContext()
+          : null;
+      final lastWorkout = latest == null
+          ? null
+          : <String, dynamic>{
+              if (latest.planTitle != null && latest.planTitle!.isNotEmpty)
+                'title': latest.planTitle,
+              'completed_sets': latest.completedSets,
+              if (latest.moodTag != null && latest.moodTag!.isNotEmpty)
+                'mood_tag': latest.moodTag,
+              if (latest.selfNote != null && latest.selfNote!.isNotEmpty)
+                'self_note': latest.selfNote,
+              if (top != null) 'top_exercise': top.$1,
+              if (top != null) 'top_load_kg': top.$2,
+            };
+      final result = await _apiClient.fetchCoachGreeting(
+        localHour: today.hour,
+        hasTodayWorkout: hasToday,
+        daysSinceLastWorkout: daysSince,
+        weather: _environment?.weatherLabel,
+        healthContext: healthCtx,
+        lastWorkout: lastWorkout,
+      );
+      if (!mounted) return;
+      setState(() => _coachGreeting = result);
+      if (result.source == 'ai') {
+        await _store.saveCachedCoachGreeting(cacheKey, result.toJson());
+      }
+    } finally {
+      _greetingFetching = false;
+    }
   }
 
   Future<void> _loadHealthData({bool forceRead = false}) async {
@@ -252,6 +362,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _selectedEnergy = _lastIntent!.energyLevel;
       }
     });
+    unawaited(_refreshCoachGreeting());
   }
 
   Future<void> _loadRecords() => _loadLocalState();
@@ -689,7 +800,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 style: TextStyle(color: context.colors.muted, fontSize: 14),
               ),
             ],
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
+            StaggeredEntrance(
+              index: 1,
+              child: _CoachCompanionBanner(
+                result: _coachGreeting ?? _localGreetingForNow(),
+                tapCount: _mascotTapCount,
+                onTap: () => setState(() => _mascotTapCount++),
+              ),
+            ),
+            const SizedBox(height: 14),
             // Health Connect Overview Card (visible when available or seeded)
             StaggeredEntrance(
               index: 2,
@@ -1076,6 +1196,89 @@ class _HomeCoursePackRow extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _CoachCompanionBanner extends StatelessWidget {
+  const _CoachCompanionBanner({
+    required this.result,
+    required this.tapCount,
+    required this.onTap,
+  });
+
+  final CoachGreetingResult result;
+  final int tapCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        CoachCompanionAvatar(
+          mood: result.mood,
+          size: 50,
+          triggerKey: tapCount,
+          onTap: onTap,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: HandDrawnSpeechCard(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.accentSoft,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        result.tag,
+                        style: TextStyle(
+                          color: c.accent,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '随练搭子',
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                SmoothReveal(
+                  child: Text(
+                    result.greeting,
+                    key: ValueKey(result.greeting),
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 13,
+                      height: 1.4,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

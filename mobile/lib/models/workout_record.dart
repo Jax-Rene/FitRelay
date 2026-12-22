@@ -354,6 +354,9 @@ class WorkoutRecord {
     this.endedEarly = false,
     this.headline,
     this.factualMessage,
+    this.moodTag,
+    this.selfNote,
+    this.coachComment,
     this.setLogs = const [],
   });
 
@@ -367,6 +370,9 @@ class WorkoutRecord {
   final bool endedEarly;
   final String? headline;
   final String? factualMessage;
+  final String? moodTag;
+  final String? selfNote;
+  final String? coachComment;
   final List<CompletedSetLog> setLogs;
 
   WorkoutRecord copyWith({
@@ -375,6 +381,9 @@ class WorkoutRecord {
     bool? endedEarly,
     String? headline,
     String? factualMessage,
+    String? moodTag,
+    String? selfNote,
+    String? coachComment,
     List<CompletedSetLog>? setLogs,
   }) => WorkoutRecord(
     id: id,
@@ -387,6 +396,9 @@ class WorkoutRecord {
     endedEarly: endedEarly ?? this.endedEarly,
     headline: headline ?? this.headline,
     factualMessage: factualMessage ?? this.factualMessage,
+    moodTag: moodTag ?? this.moodTag,
+    selfNote: selfNote ?? this.selfNote,
+    coachComment: coachComment ?? this.coachComment,
     setLogs: setLogs ?? this.setLogs,
   );
 
@@ -401,6 +413,10 @@ class WorkoutRecord {
     if (endedEarly) 'ended_early': endedEarly,
     if (headline != null) 'headline': headline,
     if (factualMessage != null) 'factual_message': factualMessage,
+    if (moodTag != null && moodTag!.isNotEmpty) 'mood_tag': moodTag,
+    if (selfNote != null && selfNote!.isNotEmpty) 'self_note': selfNote,
+    if (coachComment != null && coachComment!.isNotEmpty)
+      'coach_comment': coachComment,
     if (setLogs.isNotEmpty)
       'set_logs': setLogs.map((log) => log.toJson()).toList(),
   };
@@ -421,6 +437,9 @@ class WorkoutRecord {
     endedEarly: (json['ended_early'] as bool?) ?? false,
     headline: json['headline'] as String?,
     factualMessage: json['factual_message'] as String?,
+    moodTag: json['mood_tag'] as String?,
+    selfNote: json['self_note'] as String?,
+    coachComment: json['coach_comment'] as String?,
     setLogs: ((json['set_logs'] as List<dynamic>?) ?? const [])
         .map((item) => CompletedSetLog.fromJson(item as Map<String, dynamic>))
         .toList(),
