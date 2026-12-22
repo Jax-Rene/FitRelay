@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Import the complete free-exercise-db catalog and media for FitRelay.
+"""Import the complete hasaneyldrm/exercises-dataset catalog and media for FitRelay.
 
-The upstream dataset is public domain / Unlicense. The app keeps the original
-English names and instructions for bulk-imported exercises so safety guidance
-is not silently changed by machine translation. The original twelve curated
-chest entries continue to use the project's reviewed Chinese copy and defaults.
+Upstream: https://github.com/hasaneyldrm/exercises-dataset
+- Structured metadata & multilingual (zh) instructions: MIT License
+- Exercise thumbnails & animation GIFs (180x180): © Gym visual (gymvisual.com),
+  used here for personal learning with attribution preserved.
+
+Each exercise is stored locally as two compact WebP files:
+- `<stem>_thumb.webp`: lightweight static cover thumbnail for fast list scrolling
+  and paused / reduced-motion preview states.
+- `<stem>_anim.webp`: lossy animated WebP converted via `gif2webp` (~65-70%
+  smaller than raw GIF while preserving full looping motion in Flutter).
 """
 
 from __future__ import annotations
@@ -16,6 +22,8 @@ import json
 import re
 import shutil
 import subprocess
+import tarfile
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -28,99 +36,128 @@ GENERATED_DART = (
     ROOT / "mobile" / "lib" / "models" / "exercise_catalog_data.g.dart"
 )
 
-UPSTREAM_REPOSITORY = "https://github.com/yuhonas/free-exercise-db"
-UPSTREAM_REF = "b0eed061e1c832b3ed815fbaa4b45b3cdc14df49"
+UPSTREAM_REPOSITORY = "https://github.com/hasaneyldrm/exercises-dataset"
+UPSTREAM_REF = "7455efae41b330c265e7cd4b78dfa848e7ce5ebd"
 RAW_ROOT = (
-    "https://raw.githubusercontent.com/yuhonas/free-exercise-db/"
+    "https://raw.githubusercontent.com/hasaneyldrm/exercises-dataset/"
     f"{UPSTREAM_REF}"
 )
-DATA_URL = f"{RAW_ROOT}/dist/exercises.json"
-MEDIA_ROOT = f"{RAW_ROOT}/exercises"
-MEDIA_EXTENSION = ".webp"
-MEDIA_MAX_EDGE = 480
-MEDIA_QUALITY = 60
+ARCHIVE_URL = f"{UPSTREAM_REPOSITORY}/archive/{UPSTREAM_REF}.tar.gz"
+DATA_URL = f"{RAW_ROOT}/data/exercises.json"
 
-# These entries already have reviewed Chinese names, steps, cues and defaults
-# in exercise_catalog.dart. Keep their existing asset names for stable builds.
+THUMB_SUFFIX = "_thumb.webp"
+ANIM_SUFFIX = "_anim.webp"
+THUMB_QUALITY = 80
+ANIM_QUALITY = 65
+
+# The 12 curated chest entries keep reviewed Chinese names, cues, and stable
+# slugs in exercise_catalog.dart while upgrading their media to exercises-dataset.
 CURATED_ASSETS = {
-    "Leverage_Chest_Press": "leverage-chest-press",
-    "Butterfly": "butterfly",
-    "Leverage_Incline_Chest_Press": "leverage-incline-chest-press",
-    "Dumbbell_Bench_Press": "dumbbell-bench-press",
-    "Incline_Dumbbell_Press": "incline-dumbbell-press",
-    "Dumbbell_Flyes": "dumbbell-flyes",
-    "Barbell_Bench_Press_-_Medium_Grip": (
-        "barbell-bench-press---medium-grip"
-    ),
-    "Barbell_Incline_Bench_Press_-_Medium_Grip": (
-        "barbell-incline-bench-press---medium-grip"
-    ),
-    "Decline_Barbell_Bench_Press": "decline-barbell-bench-press",
-    "Pushups": "pushups",
-    "Incline_Push-Up": "incline-push-up",
-    "Push-Ups_With_Feet_Elevated": "push-ups-with-feet-elevated",
+    "0577": "leverage-chest-press",
+    "0596": "butterfly",
+    "1299": "leverage-incline-chest-press",
+    "0289": "dumbbell-bench-press",
+    "0314": "incline-dumbbell-press",
+    "0308": "dumbbell-flyes",
+    "0025": "barbell-bench-press---medium-grip",
+    "0047": "barbell-incline-bench-press---medium-grip",
+    "0033": "decline-barbell-bench-press",
+    "0662": "pushups",
+    "0493": "incline-push-up",
+    "0279": "push-ups-with-feet-elevated",
 }
 
-MUSCLE_LABELS = {
-    "abdominals": "核心",
-    "abductors": "腿部",
-    "adductors": "腿部",
-    "biceps": "二头",
-    "calves": "腿部",
-    "chest": "胸部",
-    "forearms": "前臂",
-    "glutes": "腿部",
-    "hamstrings": "腿部",
+TARGET_MUSCLE_LABELS = {
+    "pectorals": "胸部",
     "lats": "背部",
-    "lower back": "背部",
-    "middle back": "背部",
-    "neck": "颈部",
-    "quadriceps": "腿部",
-    "shoulders": "肩部",
+    "upper back": "背部",
     "traps": "背部",
+    "spine": "背部",
+    "quads": "腿部",
+    "hamstrings": "腿部",
+    "glutes": "腿部",
+    "calves": "腿部",
+    "adductors": "腿部",
+    "abductors": "腿部",
+    "delts": "肩部",
+    "biceps": "二头",
     "triceps": "三头",
+    "abs": "核心",
+    "serratus anterior": "核心",
+    "forearms": "前臂",
+    "levator scapulae": "颈部",
+    "cardiovascular system": "有氧",
+}
+
+BODY_PART_FALLBACK_LABELS = {
+    "chest": "胸部",
+    "back": "背部",
+    "upper legs": "腿部",
+    "lower legs": "腿部",
+    "shoulders": "肩部",
+    "upper arms": "二头",
+    "lower arms": "前臂",
+    "waist": "核心",
+    "neck": "颈部",
+    "cardio": "有氧",
 }
 
 EQUIPMENT_ENUMS = {
-    None: "other",
-    "bands": "bands",
+    "assisted": "machine",
+    "band": "bands",
     "barbell": "barbell",
-    "body only": "bodyweight",
+    "body weight": "bodyweight",
+    "bosu ball": "exerciseBall",
     "cable": "cable",
     "dumbbell": "dumbbell",
-    "e-z curl bar": "ezBar",
-    "exercise ball": "exerciseBall",
-    "foam roll": "foamRoller",
-    "kettlebells": "kettlebell",
-    "machine": "machine",
+    "elliptical machine": "cardio",
+    "ez barbell": "ezBar",
+    "hammer": "other",
+    "kettlebell": "kettlebell",
+    "leverage machine": "machine",
     "medicine ball": "medicineBall",
-    "other": "other",
+    "olympic barbell": "barbell",
+    "resistance band": "bands",
+    "roller": "foamRoller",
+    "rope": "cable",
+    "skierg machine": "cardio",
+    "sled machine": "machine",
+    "smith machine": "machine",
+    "stability ball": "exerciseBall",
+    "stationary bike": "cardio",
+    "stepmill machine": "cardio",
+    "tire": "other",
+    "trap bar": "barbell",
+    "upper body ergometer": "cardio",
+    "weighted": "bodyweight",
+    "wheel roller": "foamRoller",
 }
 
-CATEGORY_ENUMS = {
-    "cardio": "cardio",
-    "olympic weightlifting": "olympicWeightlifting",
-    "plyometrics": "plyometrics",
-    "powerlifting": "powerlifting",
-    "strength": "strength",
-    "stretching": "stretching",
-    "strongman": "strongman",
-}
-
-LEVEL_LABELS = {
-    "beginner": "入门",
-    "intermediate": "中级",
-    "expert": "进阶",
+CARDIO_EQUIPMENT = {
+    "elliptical machine",
+    "stationary bike",
+    "stepmill machine",
+    "skierg machine",
+    "upper body ergometer",
 }
 
 CATEGORY_DEFAULTS = {
     "cardio": (10, 20, 0),
-    "olympic weightlifting": (3, 6, 180),
+    "olympicWeightlifting": (3, 6, 180),
     "plyometrics": (6, 12, 90),
     "powerlifting": (3, 6, 180),
     "strength": (8, 12, 90),
     "stretching": (1, 3, 30),
     "strongman": (6, 10, 120),
+}
+
+ACRONYM_TOKENS = {
+    "ez": "EZ",
+    "trx": "TRX",
+    "rdl": "RDL",
+    "v.": "v.",
+    "ii": "II",
+    "iii": "III",
 }
 
 
@@ -132,7 +169,7 @@ def fetch(url: str) -> bytes:
     last_error: Exception | None = None
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(request, timeout=45) as response:
+            with urllib.request.urlopen(request, timeout=60) as response:
                 return response.read()
         except Exception as error:  # noqa: BLE001 - preserve the last network error
             last_error = error
@@ -145,17 +182,54 @@ def slugify(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
 
 
+def format_exercise_name(raw: str) -> str:
+    def cap_word(match: re.Match[str]) -> str:
+        word = match.group(0)
+        lower = word.lower()
+        if lower in ACRONYM_TOKENS:
+            return ACRONYM_TOKENS[lower]
+        if lower in {"of", "on", "in", "to", "with", "and", "at", "for", "by"}:
+            return lower
+        return word[0].upper() + word[1:]
+
+    formatted = re.sub(r"[A-Za-z][A-Za-z0-9.]*", cap_word, raw.strip())
+    if formatted:
+        formatted = formatted[0].upper() + formatted[1:]
+    return formatted
+
+
 def dart_string(value: str) -> str:
-    # JSON string literals are valid Dart string literals after escaping "$",
-    # which would otherwise start Dart interpolation.
     return json.dumps(value, ensure_ascii=False).replace("$", r"\$")
 
 
-def load_catalog() -> list[dict[str, Any]]:
-    catalog = json.loads(fetch(DATA_URL))
+def load_catalog(source_dir: Path | None) -> list[dict[str, Any]]:
+    if source_dir is not None:
+        json_path = source_dir / "data" / "exercises.json"
+        catalog = json.loads(json_path.read_text(encoding="utf-8"))
+    else:
+        catalog = json.loads(fetch(DATA_URL))
     if not isinstance(catalog, list):
         raise SystemExit("upstream catalog is not a JSON array")
     return catalog
+
+
+def build_slug_map(catalog: list[dict[str, Any]]) -> dict[str, str]:
+    counts: dict[str, int] = {}
+    for entry in catalog:
+        if entry["id"] in CURATED_ASSETS:
+            continue
+        base = f"ex_{slugify(entry['name'])}"
+        counts[base] = counts.get(base, 0) + 1
+
+    slugs: dict[str, str] = {}
+    for entry in catalog:
+        source_id = entry["id"]
+        if source_id in CURATED_ASSETS:
+            continue
+        base = f"ex_{slugify(entry['name'])}"
+        slug = base if counts[base] == 1 else f"{base}_{source_id}"
+        slugs[source_id] = slug
+    return slugs
 
 
 def validate_catalog(catalog: list[dict[str, Any]]) -> None:
@@ -169,118 +243,204 @@ def validate_catalog(catalog: list[dict[str, Any]]) -> None:
             f"missing curated upstream entries: {', '.join(missing_curated)}"
         )
 
-    generated_slugs: dict[str, str] = {}
     errors: list[str] = []
     for entry in catalog:
         source_id = entry.get("id")
         name = entry.get("name")
-        images = entry.get("images")
-        primary_muscles = entry.get("primaryMuscles")
-        instructions = entry.get("instructions")
-        category = entry.get("category")
+        image = entry.get("image")
+        gif_url = entry.get("gif_url")
+        target = entry.get("target")
+        body_part = entry.get("body_part")
         equipment = entry.get("equipment")
+        steps = entry.get("instruction_steps")
 
         if not isinstance(source_id, str) or not source_id:
             errors.append("entry without a source ID")
             continue
         if not isinstance(name, str) or not name:
             errors.append(f"{source_id}: missing name")
-        if not isinstance(images, list) or len(images) != 2:
-            errors.append(f"{source_id}: expected exactly two images")
-        if not isinstance(primary_muscles, list) or not primary_muscles:
-            errors.append(f"{source_id}: missing primary muscle")
-        if not isinstance(instructions, list):
-            errors.append(f"{source_id}: instructions are not an array")
-        if category not in CATEGORY_ENUMS:
-            errors.append(f"{source_id}: unsupported category {category!r}")
+        if not isinstance(image, str) or not image:
+            errors.append(f"{source_id}: missing image path")
+        if not isinstance(gif_url, str) or not gif_url:
+            errors.append(f"{source_id}: missing gif_url path")
+        if target not in TARGET_MUSCLE_LABELS and body_part not in BODY_PART_FALLBACK_LABELS:
+            errors.append(
+                f"{source_id}: unsupported target/body_part {target!r}/{body_part!r}"
+            )
         if equipment not in EQUIPMENT_ENUMS:
             errors.append(f"{source_id}: unsupported equipment {equipment!r}")
-
-        generated_slug = f"free_{slugify(source_id)}"
-        previous = generated_slugs.get(generated_slug)
-        if previous is not None:
-            errors.append(
-                f"slug collision: {source_id} and {previous} -> {generated_slug}"
-            )
-        generated_slugs[generated_slug] = source_id
+        if not isinstance(steps, dict):
+            errors.append(f"{source_id}: instruction_steps is not an object")
 
     if errors:
-        raise SystemExit("\n".join(errors))
+        raise SystemExit("\n".join(errors[:50]))
+
+    slug_map = build_slug_map(catalog)
+    if len(slug_map) != len(set(slug_map.values())):
+        raise SystemExit("generated slug collision detected")
 
 
-def local_asset_stem(source_id: str) -> str:
-    return CURATED_ASSETS.get(source_id, slugify(source_id).replace("_", "-"))
+def local_asset_stem(entry: dict[str, Any]) -> str:
+    source_id = entry["id"]
+    if source_id in CURATED_ASSETS:
+        return CURATED_ASSETS[source_id]
+    short_slug = slugify(entry["name"]).replace("_", "-")[:56].strip("-")
+    return f"{source_id}-{short_slug}"
 
 
-def local_asset_paths(entry: dict[str, Any]) -> list[Path]:
-    stem = local_asset_stem(entry["id"])
-    return [OUTPUT / f"{stem}_{index}{MEDIA_EXTENSION}" for index in range(2)]
+def local_asset_paths(entry: dict[str, Any]) -> tuple[Path, Path]:
+    stem = local_asset_stem(entry)
+    return (
+        OUTPUT / f"{stem}{THUMB_SUFFIX}",
+        OUTPUT / f"{stem}{ANIM_SUFFIX}",
+    )
 
 
-def jpeg_dimensions(data: bytes) -> tuple[int, int]:
-    if not data.startswith(b"\xff\xd8"):
-        raise ValueError("source image is not a JPEG")
+def infer_category(entry: dict[str, Any]) -> str:
+    name = entry["name"].lower()
+    body_part = entry["body_part"].lower()
+    target = entry["target"].lower()
+    equipment = entry["equipment"].lower()
 
-    offset = 2
-    start_of_frame_markers = {
-        0xC0,
-        0xC1,
-        0xC2,
-        0xC3,
-        0xC5,
-        0xC6,
-        0xC7,
-        0xC9,
-        0xCA,
-        0xCB,
-        0xCD,
-        0xCE,
-        0xCF,
-    }
-    while offset + 4 <= len(data):
-        if data[offset] != 0xFF:
-            offset += 1
-            continue
-        while offset < len(data) and data[offset] == 0xFF:
-            offset += 1
-        if offset >= len(data):
-            break
+    if (
+        body_part == "cardio"
+        or target == "cardiovascular system"
+        or equipment in CARDIO_EQUIPMENT
+    ):
+        return "cardio"
+    if (
+        "stretch" in name
+        or "yoga" in name
+        or "pose" in name
+        or "mobility" in name
+        or (equipment == "roller" and "wheel" not in name)
+    ):
+        return "stretching"
+    if any(
+        kw in name
+        for kw in (
+            "snatch",
+            "power clean",
+            "hang clean",
+            "clean and",
+            "clean &",
+            "split jerk",
+            "push jerk",
+            "clean pull",
+        )
+    ):
+        return "olympicWeightlifting"
+    if equipment in {"tire", "hammer"} or any(
+        kw in name for kw in ("farmer", "sled ", "yoke", "atlas", "tire flip")
+    ):
+        return "strongman"
+    if any(
+        kw in name
+        for kw in (
+            "jump",
+            "hop ",
+            "hops",
+            "bound",
+            "clap ",
+            "plyo",
+            "explosive",
+            "slam",
+            "throw",
+        )
+    ):
+        return "plyometrics"
+    if equipment in {"barbell", "olympic barbell"} and any(
+        kw in name
+        for kw in (
+            "barbell deadlift",
+            "barbell sumo deadlift",
+            "barbell full squat",
+            "barbell rack pull",
+            "barbell floor press",
+            "barbell good morning",
+            "barbell box squat",
+        )
+    ):
+        return "powerlifting"
+    return "strength"
 
-        marker = data[offset]
-        offset += 1
-        if marker in {0x01, 0xD8, 0xD9}:
-            continue
-        if offset + 2 > len(data):
-            break
-        segment_length = int.from_bytes(data[offset : offset + 2], "big")
-        if segment_length < 2 or offset + segment_length > len(data):
-            break
-        if marker in start_of_frame_markers:
-            if segment_length < 7:
-                break
-            height = int.from_bytes(data[offset + 3 : offset + 5], "big")
-            width = int.from_bytes(data[offset + 5 : offset + 7], "big")
-            if width > 0 and height > 0:
-                return width, height
-            break
-        offset += segment_length
 
-    raise ValueError("could not read JPEG dimensions")
+def infer_level(entry: dict[str, Any], category: str) -> str:
+    name = entry["name"].lower()
+    equipment = entry["equipment"].lower()
+
+    if category in {"olympicWeightlifting", "strongman", "plyometrics"} or any(
+        kw in name
+        for kw in (
+            "one arm",
+            "single leg",
+            "pistol",
+            "handstand",
+            "muscle up",
+            "dragon flag",
+            "planche",
+            "human flag",
+            "archer",
+        )
+    ):
+        return "进阶"
+    if category in {"stretching", "cardio"} or equipment in {
+        "assisted",
+        "leverage machine",
+        "smith machine",
+        "cable",
+        "band",
+        "resistance band",
+        "stability ball",
+        "roller",
+    }:
+        return "入门"
+    if equipment in {
+        "barbell",
+        "olympic barbell",
+        "kettlebell",
+        "trap bar",
+        "ez barbell",
+        "weighted",
+    }:
+        return "中级"
+    return "入门"
 
 
-def encode_webp(data: bytes, destination: Path) -> None:
+def muscle_label(entry: dict[str, Any], category: str) -> str:
+    if category == "cardio":
+        return "有氧"
+    target = entry.get("target", "")
+    if target in TARGET_MUSCLE_LABELS:
+        return TARGET_MUSCLE_LABELS[target]
+    return BODY_PART_FALLBACK_LABELS.get(entry.get("body_part", ""), "全身")
+
+
+def zh_instructions(entry: dict[str, Any]) -> list[str]:
+    steps_map = entry.get("instruction_steps") or {}
+    zh_steps = [
+        str(step).strip()
+        for step in (steps_map.get("zh") or [])
+        if str(step).strip()
+    ]
+    if zh_steps:
+        return zh_steps
+    en_steps = [
+        str(step).strip()
+        for step in (steps_map.get("en") or [])
+        if str(step).strip()
+    ]
+    if en_steps:
+        return en_steps
+    return ["保持动作可控，循序渐进完成每一次动作。"]
+
+
+def encode_thumb_webp(data: bytes, destination: Path) -> None:
     cwebp = shutil.which("cwebp")
     if cwebp is None:
-        raise RuntimeError(
-            "cwebp is required to import optimized exercise images"
-        )
-
-    width, height = jpeg_dimensions(data)
-    scale = min(1.0, MEDIA_MAX_EDGE / max(width, height))
-    resized_width = max(1, round(width * scale))
-    resized_height = max(1, round(height * scale))
+        raise RuntimeError("cwebp is required to encode exercise thumbnails")
     source = destination.with_suffix(".source.jpg")
-    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    temporary = destination.with_suffix(".tmp.webp")
     source.write_bytes(data)
     try:
         subprocess.run(
@@ -291,10 +451,7 @@ def encode_webp(data: bytes, destination: Path) -> None:
                 "-m",
                 "6",
                 "-q",
-                str(MEDIA_QUALITY),
-                "-resize",
-                str(resized_width),
-                str(resized_height),
+                str(THUMB_QUALITY),
                 str(source),
                 "-o",
                 str(temporary),
@@ -307,13 +464,37 @@ def encode_webp(data: bytes, destination: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def muscle_label(entry: dict[str, Any]) -> str:
-    if entry["category"] == "cardio":
-        return "有氧"
-    return MUSCLE_LABELS.get(entry["primaryMuscles"][0], "全身")
+def encode_anim_webp(data: bytes, destination: Path) -> None:
+    gif2webp = shutil.which("gif2webp")
+    if gif2webp is None:
+        raise RuntimeError("gif2webp is required to encode exercise animations")
+    source = destination.with_suffix(".source.gif")
+    temporary = destination.with_suffix(".tmp.webp")
+    source.write_bytes(data)
+    try:
+        subprocess.run(
+            [
+                gif2webp,
+                "-quiet",
+                "-lossy",
+                "-m",
+                "4",
+                "-q",
+                str(ANIM_QUALITY),
+                str(source),
+                "-o",
+                str(temporary),
+            ],
+            check=True,
+        )
+        temporary.replace(destination)
+    finally:
+        source.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
 
 
 def generated_dart(catalog: list[dict[str, Any]]) -> str:
+    slug_map = build_slug_map(catalog)
     entries = [
         entry for entry in catalog if entry["id"] not in CURATED_ASSETS
     ]
@@ -330,41 +511,41 @@ def generated_dart(catalog: list[dict[str, Any]]) -> str:
     ]
 
     for entry in entries:
-        category = entry["category"]
+        source_id = entry["id"]
+        category = infer_category(entry)
         reps_min, reps_max, rest_seconds = CATEGORY_DEFAULTS[category]
-        paths = local_asset_paths(entry)
-        instructions = entry["instructions"] or [
-            "The source dataset does not provide instructions for this "
-            "exercise. Practice only with qualified professional guidance."
+        thumb_path, anim_path = local_asset_paths(entry)
+        instructions = zh_instructions(entry)
+        level = infer_level(entry, category)
+        equipment = EQUIPMENT_ENUMS[entry["equipment"]]
+        display_name = format_exercise_name(entry["name"])
+        target = str(entry.get("target") or "").strip().lower()
+        secondary = [
+            str(m).strip().lower()
+            for m in (entry.get("secondary_muscles") or [])
+            if str(m).strip()
         ]
-        level = LEVEL_LABELS.get(entry.get("level"), "未分级")
-        equipment = EQUIPMENT_ENUMS[entry.get("equipment")]
 
         lines.extend(
             [
                 "  ExerciseCatalogEntry(",
-                f"    slug: {dart_string(f'free_{slugify(entry['id'])}')},",
-                f"    sourceId: {dart_string(entry['id'])},",
-                f"    name: {dart_string(entry['name'])},",
-                f"    muscle: {dart_string(muscle_label(entry))},",
+                f"    slug: {dart_string(slug_map[source_id])},",
+                f"    sourceId: {dart_string(source_id)},",
+                f"    name: {dart_string(display_name)},",
+                f"    muscle: {dart_string(muscle_label(entry, category))},",
                 f"    equipment: ExerciseEquipment.{equipment},",
-                f"    category: ExerciseCategory.{CATEGORY_ENUMS[category]},",
+                f"    category: ExerciseCategory.{category},",
                 f"    level: {dart_string(level)},",
+                f"    targetMuscle: {dart_string(target)},",
+                "    secondaryMuscles: [",
+                *[f"      {dart_string(m)}," for m in secondary],
+                "    ],",
                 "    images: [",
-                *[
-                    "      "
-                    + dart_string(
-                        "assets/exercise_library/" + path.name
-                    )
-                    + ","
-                    for path in paths
-                ],
+                f"      {dart_string('assets/exercise_library/' + thumb_path.name)},",
+                f"      {dart_string('assets/exercise_library/' + anim_path.name)},",
                 "    ],",
                 "    instructions: [",
-                *[
-                    f"      {dart_string(str(instruction))},"
-                    for instruction in instructions
-                ],
+                *[f"      {dart_string(step)}," for step in instructions],
                 "    ],",
                 "    cue: '保持动作可控；若出现疼痛或明显不适，请立即停止。',",
                 "    defaultLoadKg: 0,",
@@ -381,52 +562,56 @@ def generated_dart(catalog: list[dict[str, Any]]) -> str:
 
 def media_jobs(
     catalog: list[dict[str, Any]],
-) -> list[tuple[str, Path]]:
-    jobs: list[tuple[str, Path]] = []
+) -> list[tuple[str, Path, bool]]:
+    """Return `(relative_source_path, destination_path, is_anim)` tuples."""
+    jobs: list[tuple[str, Path, bool]] = []
     for entry in catalog:
-        destinations = local_asset_paths(entry)
-        for source_path, destination in zip(
-            entry["images"],
-            destinations,
-            strict=True,
-        ):
-            jobs.append((f"{MEDIA_ROOT}/{source_path}", destination))
+        thumb_dest, anim_dest = local_asset_paths(entry)
+        jobs.append((entry["image"], thumb_dest, False))
+        jobs.append((entry["gif_url"], anim_dest, True))
     return jobs
 
 
-def download_media(
-    job: tuple[str, Path],
+def process_media_job(
+    job: tuple[str, Path, bool],
     *,
+    source_dir: Path | None,
     refresh: bool,
 ) -> tuple[Path, bool]:
-    url, destination = job
+    rel_src, destination, is_anim = job
     if (
         not refresh
         and destination.is_file()
-        and destination.stat().st_size > 0
+        and destination.stat().st_size >= 512
     ):
         return destination, False
 
-    legacy_jpeg = destination.with_suffix(".jpg")
-    migrated_legacy_jpeg = not refresh and legacy_jpeg.is_file()
-    data = legacy_jpeg.read_bytes() if migrated_legacy_jpeg else fetch(url)
+    if source_dir is not None:
+        src_path = source_dir / rel_src
+        if not src_path.is_file():
+            raise RuntimeError(f"missing source media file: {src_path}")
+        data = src_path.read_bytes()
+    else:
+        data = fetch(f"{RAW_ROOT}/{rel_src}")
     if not data:
-        raise RuntimeError(f"empty media response for {url}")
-    encode_webp(data, destination)
-    if migrated_legacy_jpeg:
-        legacy_jpeg.unlink()
+        raise RuntimeError(f"empty media data for {rel_src}")
+
+    if is_anim:
+        encode_anim_webp(data, destination)
+    else:
+        encode_thumb_webp(data, destination)
     return destination, True
 
 
 def verify_assets(
-    jobs: list[tuple[str, Path]],
+    jobs: list[tuple[str, Path, bool]],
 ) -> list[tuple[Path, str]]:
     problems: list[tuple[Path, str]] = []
-    for _, destination in jobs:
+    for _, destination, _ in jobs:
         if not destination.is_file():
             problems.append((destination, "missing"))
             continue
-        if destination.stat().st_size < 1024:
+        if destination.stat().st_size < 512:
             problems.append((destination, "file is unexpectedly small"))
             continue
         with destination.open("rb") as image:
@@ -434,6 +619,31 @@ def verify_assets(
         if not (header.startswith(b"RIFF") and header[8:12] == b"WEBP"):
             problems.append((destination, "invalid WebP header"))
     return problems
+
+
+def remove_orphan_assets(expected_paths: set[Path]) -> int:
+    removed = 0
+    if not OUTPUT.is_dir():
+        return 0
+    for existing in OUTPUT.iterdir():
+        if existing.is_file() and existing not in expected_paths:
+            existing.unlink()
+            removed += 1
+    return removed
+
+
+def download_and_extract_archive(temp_dir: Path) -> Path:
+    archive_path = temp_dir / "archive.tar.gz"
+    archive_path.write_bytes(fetch(ARCHIVE_URL))
+    with tarfile.open(archive_path, "r:gz") as tar:
+        tar.extractall(temp_dir, filter="data")
+    extracted = temp_dir / f"exercises-dataset-{UPSTREAM_REF}"
+    if not extracted.is_dir():
+        candidates = [p for p in temp_dir.iterdir() if p.is_dir()]
+        if not candidates:
+            raise RuntimeError("archive did not contain expected directory")
+        extracted = candidates[0]
+    return extracted
 
 
 def main() -> None:
@@ -446,75 +656,100 @@ def main() -> None:
     parser.add_argument(
         "--refresh",
         action="store_true",
-        help="redownload media that already exists",
+        help="re-encode media that already exists",
+    )
+    parser.add_argument(
+        "--source-dir",
+        type=Path,
+        default=None,
+        help="local extracted exercises-dataset directory (avoids network fetches)",
     )
     parser.add_argument(
         "--jobs",
         type=int,
-        default=12,
-        help="parallel media download workers (default: 12)",
+        default=8,
+        help="parallel media conversion workers (default: 8)",
     )
     args = parser.parse_args()
 
-    catalog = load_catalog()
-    validate_catalog(catalog)
-    expected_dart = generated_dart(catalog)
-    jobs = media_jobs(catalog)
+    source_dir: Path | None = args.source_dir
+    temp_ctx: tempfile.TemporaryDirectory[str] | None = None
+    try:
+        if not args.check and source_dir is None:
+            temp_ctx = tempfile.TemporaryDirectory()
+            source_dir = download_and_extract_archive(Path(temp_ctx.name))
 
-    if args.check:
-        problems: list[str] = []
-        if not GENERATED_DART.is_file():
-            problems.append(
-                f"missing generated catalog: {GENERATED_DART.relative_to(ROOT)}"
-            )
-        elif GENERATED_DART.read_text() != expected_dart:
-            problems.append(
-                f"stale generated catalog: {GENERATED_DART.relative_to(ROOT)}"
-            )
-        asset_problems = verify_assets(jobs)
-        if asset_problems:
-            paths = "\n".join(
-                f"{path.relative_to(ROOT)}: {reason}"
-                for path, reason in asset_problems
-            )
-            problems.append(f"invalid local assets:\n{paths}")
-        if problems:
-            raise SystemExit("\n".join(problems))
-    else:
-        OUTPUT.mkdir(parents=True, exist_ok=True)
-        GENERATED_DART.parent.mkdir(parents=True, exist_ok=True)
-        GENERATED_DART.write_text(expected_dart)
+        catalog = load_catalog(source_dir)
+        validate_catalog(catalog)
+        expected_dart = generated_dart(catalog)
+        jobs = media_jobs(catalog)
+        expected_paths = {dest for _, dest, _ in jobs}
 
-        downloaded = 0
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(1, args.jobs)
-        ) as executor:
-            futures = [
-                executor.submit(download_media, job, refresh=args.refresh)
-                for job in jobs
-            ]
-            for future in concurrent.futures.as_completed(futures):
-                _, changed = future.result()
-                downloaded += int(changed)
+        if args.check:
+            problems: list[str] = []
+            if not GENERATED_DART.is_file():
+                problems.append(
+                    f"missing generated catalog: {GENERATED_DART.relative_to(ROOT)}"
+                )
+            elif GENERATED_DART.read_text(encoding="utf-8") != expected_dart:
+                problems.append(
+                    f"stale generated catalog: {GENERATED_DART.relative_to(ROOT)}"
+                )
+            asset_problems = verify_assets(jobs)
+            if asset_problems:
+                paths = "\n".join(
+                    f"{path.relative_to(ROOT)}: {reason}"
+                    for path, reason in asset_problems[:30]
+                )
+                problems.append(f"invalid local assets:\n{paths}")
+            if problems:
+                raise SystemExit("\n".join(problems))
+        else:
+            OUTPUT.mkdir(parents=True, exist_ok=True)
+            GENERATED_DART.parent.mkdir(parents=True, exist_ok=True)
+            GENERATED_DART.write_text(expected_dart, encoding="utf-8")
 
-        asset_problems = verify_assets(jobs)
-        if asset_problems:
-            paths = "\n".join(
-                f"{path.relative_to(ROOT)}: {reason}"
-                for path, reason in asset_problems
+            converted = 0
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=max(1, args.jobs)
+            ) as executor:
+                futures = [
+                    executor.submit(
+                        process_media_job,
+                        job,
+                        source_dir=source_dir,
+                        refresh=args.refresh,
+                    )
+                    for job in jobs
+                ]
+                for future in concurrent.futures.as_completed(futures):
+                    _, changed = future.result()
+                    converted += int(changed)
+
+            removed = remove_orphan_assets(expected_paths)
+            asset_problems = verify_assets(jobs)
+            if asset_problems:
+                paths = "\n".join(
+                    f"{path.relative_to(ROOT)}: {reason}"
+                    for path, reason in asset_problems[:30]
+                )
+                raise SystemExit(
+                    f"invalid local assets after import:\n{paths}"
+                )
+
+            print(
+                f"encoded {converted} media files (removed {removed} stale); "
+                f"verified {len(catalog)} exercises and {len(jobs)} WebP assets"
             )
-            raise SystemExit(f"invalid local assets after import:\n{paths}")
 
+        digest = hashlib.sha256(expected_dart.encode()).hexdigest()[:12]
         print(
-            f"downloaded {downloaded} media files; "
-            f"verified {len(catalog)} exercises and {len(jobs)} images"
+            f"catalog OK: {len(catalog)} exercises, {len(jobs)} assets, "
+            f"generated sha256 {digest}"
         )
-
-    digest = hashlib.sha256(expected_dart.encode()).hexdigest()[:12]
-    print(
-        f"catalog OK: {len(catalog)} exercises, {len(jobs)} images, "
-        f"generated sha256 {digest}"
-    )
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
 
 
 if __name__ == "__main__":

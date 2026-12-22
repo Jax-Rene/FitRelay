@@ -54,17 +54,19 @@ void main() {
     );
 
     final pulldown = exerciseCatalog.firstWhere(
-      (e) => e.slug == 'free_close_grip_front_lat_pulldown',
+      (e) =>
+          e.muscle == '背部' && e.name.toLowerCase().contains('lat pulldown'),
     );
     final backFocus = ExerciseMuscleFocus.forEntry(pulldown);
     expect(backFocus.primaryRegions, contains(MuscleRegions.back));
     expect(
       backFocus.secondaryRegions,
-      containsAll([MuscleRegions.biceps, MuscleRegions.forearms]),
+      contains(MuscleRegions.biceps),
     );
 
     final legPress = exerciseCatalog.firstWhere(
-      (e) => e.slug == 'free_leg_press',
+      (e) =>
+          e.muscle == '腿部' && e.name.toLowerCase().contains('leg press'),
     );
     final legFocus = ExerciseMuscleFocus.forEntry(legPress);
     expect(

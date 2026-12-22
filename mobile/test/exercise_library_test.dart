@@ -9,12 +9,17 @@ import 'package:suilian_ai/theme/app_theme.dart';
 
 void main() {
   test('imports the complete exercise catalog with unique local media', () {
-    expect(exerciseCatalog, hasLength(873));
+    expect(exerciseCatalog, hasLength(1324));
     expect(
       exerciseCatalog.map((entry) => entry.sourceId).toSet(),
-      hasLength(873),
+      hasLength(1324),
     );
     expect(exerciseCatalog.every((entry) => entry.images.length == 2), isTrue);
+    expect(exerciseCatalog.every((entry) => entry.hasLoopAnimation), isTrue);
+    expect(
+      exerciseCatalog.every((entry) => entry.instructions.isNotEmpty),
+      isTrue,
+    );
     expect(
       exerciseCatalog.map((entry) => entry.muscle).toSet(),
       containsAll(<String>['胸部', '背部', '腿部', '肩部', '二头', '三头', '核心', '有氧']),
@@ -36,7 +41,7 @@ void main() {
         for (final image in entry.images) {
           try {
             final bytes = await rootBundle.load(image);
-            if (bytes.lengthInBytes < 1024) failures.add('$image 内容为空');
+            if (bytes.lengthInBytes < 512) failures.add('$image 内容为空');
           } on Object catch (error) {
             failures.add('$image: $error');
           }
@@ -76,7 +81,7 @@ void main() {
     expect(find.text('示范图暂不可用'), findsOneWidget);
   });
 
-  testWidgets('preloads frames and advances the demonstration smoothly', (
+  testWidgets('plays looping animation and supports pause/resume toggle', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -87,24 +92,23 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
-    expect(find.text('起始姿势'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('动图演示'), findsOneWidget);
+    expect(find.text('动作循环演示中'), findsOneWidget);
     expect(find.byTooltip('暂停播放'), findsOneWidget);
-
-    for (var step = 0; step < 30; step++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      if (find.text('结束姿势').evaluate().isNotEmpty) break;
-    }
-    expect(find.text('结束姿势'), findsOneWidget);
 
     await tester.tap(find.byTooltip('暂停播放'));
     await tester.pump();
+    expect(find.text('静态预览'), findsOneWidget);
+    expect(find.text('已暂停（静态帧）'), findsOneWidget);
     expect(find.byTooltip('继续播放'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 2));
-    expect(find.text('结束姿势'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('继续播放'));
+    await tester.pump();
+    expect(find.text('动图演示'), findsOneWidget);
   });
 
-  testWidgets('respects reduced motion and offers manual frame advance', (
+  testWidgets('respects reduced motion and allows manual animation playback', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -120,11 +124,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.pump(const Duration(seconds: 2));
-    expect(find.text('起始姿势'), findsOneWidget);
-    await tester.tap(find.byTooltip('显示结束姿势'));
+    expect(find.text('静态预览'), findsOneWidget);
+    expect(find.byTooltip('继续播放'), findsOneWidget);
+    await tester.tap(find.byTooltip('继续播放'));
     await tester.pump();
-    expect(find.text('结束姿势'), findsOneWidget);
+    expect(find.text('动图演示'), findsOneWidget);
   });
 
   testWidgets('opens the full catalog and filters a non-chest muscle', (
@@ -138,7 +142,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('找到 873 个动作'), findsOneWidget);
+    expect(find.text('找到 1324 个动作'), findsOneWidget);
     await tester.tap(find.widgetWithText(FilterChip, '腿部'));
     await tester.pumpAndSettle();
     expect(legCount, greaterThan(100));

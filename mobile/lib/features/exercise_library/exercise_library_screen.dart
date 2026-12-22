@@ -91,6 +91,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
           query.isEmpty ||
           entry.name.toLowerCase().contains(query) ||
           entry.sourceId.toLowerCase().contains(query) ||
+          entry.targetMuscle.toLowerCase().contains(query) ||
           entry.muscle.contains(query) ||
           entry.equipment.label.contains(query) ||
           entry.category.label.contains(query);
@@ -102,6 +103,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
     }).toList();
 
     if (widget.selectionMode || _prefFilter == 'frequent') {
+      final order = <String, int>{
+        for (var i = 0; i < filtered.length; i++) filtered[i].slug: i,
+      };
       filtered.sort((a, b) {
         final aDis = _prefs.isDisliked(a.slug) ? 1 : 0;
         final bDis = _prefs.isDisliked(b.slug) ? 1 : 0;
@@ -119,7 +123,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
           final cmp = bRank.compareTo(aRank);
           if (cmp != 0) return cmp;
         }
-        return 0;
+        return (order[a.slug] ?? 0).compareTo(order[b.slug] ?? 0);
       });
     }
     return filtered;
@@ -634,7 +638,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              '动作资料来自 free-exercise-db（Public Domain / Unlicense）。身体不适时请停止动作并咨询专业人士。',
+              '动作资料来自 exercises-dataset（MIT），示范动图 © Gym visual（gymvisual.com）。身体不适时请停止动作并咨询专业人士。',
               style: TextStyle(
                 color: context.colors.muted,
                 fontSize: 11,
@@ -753,8 +757,17 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
   int _frame = 0;
   Timer? _timer;
   bool _pausedByUser = false;
+  bool _manualPlayInReducedMotion = false;
   bool _reduceMotion = false;
   int? _cacheWidth;
+
+  bool get _isLoopAnim => widget.entry.hasLoopAnimation;
+
+  bool get _isLoopPlaying {
+    if (!_isLoopAnim) return false;
+    if (_reduceMotion) return _manualPlayInReducedMotion;
+    return !_pausedByUser;
+  }
 
   @override
   void didChangeDependencies() {
@@ -781,6 +794,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
     _timer?.cancel();
     _frame = 0;
     _pausedByUser = false;
+    _manualPlayInReducedMotion = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _prepareFrames(_cacheWidth);
     });
@@ -794,6 +808,18 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
 
   Future<void> _prepareFrames(int? cacheWidth) async {
     final entry = widget.entry;
+    if (entry.hasLoopAnimation) {
+      try {
+        await precacheImage(
+          AssetImage(entry.thumbnailAsset),
+          context,
+          onError: (_, _) {},
+        );
+      } on Object {
+        // The image widget below owns the visible recovery state.
+      }
+      return;
+    }
     await Future.wait(
       entry.images.map((path) async {
         try {
@@ -813,7 +839,10 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
   void _syncTimer() {
     _timer?.cancel();
     _timer = null;
-    if (_reduceMotion || _pausedByUser || widget.entry.images.length < 2) {
+    if (_isLoopAnim ||
+        _reduceMotion ||
+        _pausedByUser ||
+        widget.entry.images.length < 2) {
       return;
     }
     _timer = Timer.periodic(_frameHoldDuration, (_) => _showNextFrame());
@@ -831,19 +860,140 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
   }
 
   void _togglePlayback() {
+    if (_isLoopAnim) {
+      setState(() {
+        if (_reduceMotion) {
+          _manualPlayInReducedMotion = !_manualPlayInReducedMotion;
+        } else {
+          _pausedByUser = !_pausedByUser;
+        }
+      });
+      return;
+    }
     if (_reduceMotion) return;
     setState(() => _pausedByUser = !_pausedByUser);
     _syncTimer();
   }
 
   String get _poseLabel {
+    if (_isLoopAnim) {
+      return _isLoopPlaying ? '动作循环演示中' : '已暂停（静态帧）';
+    }
     if (_frame == 0) return '起始姿势';
     if (_frame == widget.entry.images.length - 1) return '结束姿势';
     return '动作阶段 ${_frame + 1}';
   }
 
   @override
-  Widget build(BuildContext context) => Semantics(
+  Widget build(BuildContext context) {
+    if (_isLoopAnim) {
+      final playing = _isLoopPlaying;
+      final activePath = playing
+          ? widget.entry.animationAsset!
+          : widget.entry.thumbnailAsset;
+      return Semantics(
+        label: '${widget.entry.name}动作动画演示',
+        image: true,
+        child: Container(
+          height: 256,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: context.colors.cardBorder),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 34, top: 8),
+                child: _ExerciseAssetImage(
+                  key: ValueKey('${widget.entry.slug}-${playing ? 'anim' : 'thumb'}'),
+                  path: activePath,
+                  semanticLabel: '${widget.entry.name}动作演示',
+                  cacheWidth: null,
+                  fit: BoxFit.contain,
+                  compact: false,
+                  excludeFromSemantics: true,
+                ),
+              ),
+              Positioned(
+                left: 12,
+                top: 12,
+                child: _PreviewBadge(label: playing ? '动图演示' : '静态预览'),
+              ),
+              Positioned(
+                right: 10,
+                top: 10,
+                child: Material(
+                  color: const Color(0xCC111827),
+                  borderRadius: BorderRadius.circular(6),
+                  child: IconButton(
+                    tooltip: playing ? '暂停播放' : '继续播放',
+                    onPressed: _togglePlayback,
+                    icon: Icon(
+                      playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 12,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC111827),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: playing
+                              ? context.colors.accent
+                              : Colors.white38,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _poseLabel,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        playing ? 'GIF · 循环' : '点击右上角播放',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Semantics(
     label: '${widget.entry.name}动作演示，第 ${_frame + 1} 帧',
     image: true,
     child: Container(
@@ -990,6 +1140,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
       ),
     ),
   );
+  }
 }
 
 class _ExerciseAssetImage extends StatelessWidget {
@@ -1166,14 +1317,18 @@ class _ExerciseCard extends StatelessWidget {
             ClipRRect(
               borderRadius: BorderRadius.circular(6),
               child: Container(
-                width: 76,
-                height: 60,
-                color: context.colors.panelSoft,
+                width: 66,
+                height: 66,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: context.colors.line),
+                ),
                 child: _ExerciseAssetImage(
-                  path: entry.images.first,
-                  semanticLabel: '${entry.name}起始姿势',
+                  path: entry.thumbnailAsset,
+                  semanticLabel: '${entry.name}动作封面',
                   cacheWidth: thumbnailCacheWidth,
-                  fit: BoxFit.cover,
+                  fit: BoxFit.contain,
                   compact: true,
                 ),
               ),

@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../services/api_client.dart';
 import '../services/voice_input_service.dart';
 import '../theme/app_theme.dart';
+import 'voice_wave_view.dart';
 
 Future<String?> showVoiceRecordSheet(
   BuildContext context, {
@@ -45,25 +45,16 @@ class _VoiceRecordSheet extends StatefulWidget {
   State<_VoiceRecordSheet> createState() => _VoiceRecordSheetState();
 }
 
-class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
-    with SingleTickerProviderStateMixin {
-  static const _barCount = 28;
-
-  late final AnimationController _pulseController = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1200),
-  );
-
+class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
   _VoicePhase _phase = _VoicePhase.starting;
   String? _error;
   int _elapsedSeconds = 0;
   Timer? _elapsedTimer;
-  Timer? _waveTimer;
   bool _recordingActive = false;
 
-  // Real-time amplitude waveform ring buffer
-  final List<double> _levels = List<double>.filled(_barCount, 0.12);
-  double _latestLevel = 0.0;
+  // Real-time normalized microphone amplitude (0.0..1.0) fed directly to the
+  // 60fps CustomPainter waveform without rebuilding the sheet tree.
+  final ValueNotifier<double> _audioLevel = ValueNotifier<double>(0.0);
   StreamSubscription<VoiceAudioChunk>? _audioSub;
 
   // Real-time Gemini Live WebSocket streaming state
@@ -82,22 +73,11 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _pulseController.stop();
-    } else if (!_pulseController.isAnimating) {
-      _pulseController.repeat(reverse: true);
-    }
-  }
-
-  @override
   void dispose() {
     _elapsedTimer?.cancel();
-    _waveTimer?.cancel();
     _audioSub?.cancel();
     _wsSub?.cancel();
-    _pulseController.dispose();
+    _audioLevel.dispose();
     final socket = _liveSocket;
     _liveSocket = null;
     socket?.close();
@@ -192,7 +172,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
     _liveSocket?.close();
     _liveSocket = null;
     _elapsedTimer?.cancel();
-    _waveTimer?.cancel();
+    _audioLevel.value = 0.0;
 
     setState(() {
       _phase = _VoicePhase.starting;
@@ -202,7 +182,6 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
       _interimTranscript = '';
       _liveReady = false;
       _liveFailed = false;
-      _latestLevel = 0.0;
     });
 
     try {
@@ -216,7 +195,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
 
       // Subscribe to live 16kHz PCM audio chunks & amplitude levels.
       _audioSub = widget.voiceService.audioStream.listen((chunk) {
-        _latestLevel = chunk.level;
+        _audioLevel.value = chunk.level;
         final socket = _liveSocket;
         if (socket != null &&
             socket.readyState == WebSocket.open &&
@@ -238,20 +217,6 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
           _finish();
         }
       });
-
-      _waveTimer = Timer.periodic(const Duration(milliseconds: 90), (_) {
-        if (!mounted || _phase != _VoicePhase.recording) return;
-        final idleWave =
-            0.12 +
-            0.08 *
-                (0.5 + 0.5 * math.sin(DateTime.now().millisecondsSinceEpoch / 240));
-        final target = math.max(_latestLevel, idleWave).clamp(0.08, 1.0);
-        _latestLevel *= 0.65;
-        setState(() {
-          _levels.removeAt(0);
-          _levels.add(target);
-        });
-      });
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -264,8 +229,8 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
   Future<void> _finish() async {
     if (_phase != _VoicePhase.recording) return;
     _elapsedTimer?.cancel();
-    _waveTimer?.cancel();
     _audioSub?.cancel();
+    _audioLevel.value = 0.0;
     _recordingActive = false;
 
     setState(() {
@@ -319,8 +284,8 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
 
   Future<void> _cancel() async {
     _elapsedTimer?.cancel();
-    _waveTimer?.cancel();
     _audioSub?.cancel();
+    _audioLevel.value = 0.0;
     _wsSub?.cancel();
     _liveSocket?.close();
     _liveSocket = null;
@@ -351,6 +316,12 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
         : '正在连接实时转写…';
 
     final c = context.colors;
+    final waveMode = switch (_phase) {
+      _VoicePhase.starting => VoiceWaveMode.connecting,
+      _VoicePhase.recording => VoiceWaveMode.listening,
+      _VoicePhase.finishing => VoiceWaveMode.processing,
+      _VoicePhase.error => VoiceWaveMode.connecting,
+    };
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(22, 8, 22, 24),
@@ -437,13 +408,12 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                       children: [
                         Row(
                           children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                color: _liveReady ? c.accent : c.muted,
-                                shape: BoxShape.circle,
-                              ),
+                            LivePulseDot(
+                              color:
+                                  _liveReady || _phase == _VoicePhase.recording
+                                  ? c.accent
+                                  : c.muted,
+                              active: _phase == _VoicePhase.recording,
                             ),
                             const SizedBox(width: 6),
                             Text(
@@ -503,82 +473,41 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet>
                     ),
             ),
             const SizedBox(height: 18),
-            // Animated Pulsing Mic Halo + Live Waveform Bars
+            // Synchronized Mic Ripple Beacon + Continuous Flowing `〰️` Waveform
             if (_phase != _VoicePhase.error)
               Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 14,
+                  horizontal: 12,
+                  vertical: 10,
                 ),
                 decoration: BoxDecoration(
                   color: c.panelSoft,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: c.line),
+                  border: Border.all(
+                    color: _phase == _VoicePhase.recording
+                        ? c.accentBorder
+                        : c.line,
+                  ),
                 ),
                 child: Row(
                   children: [
-                    AnimatedBuilder(
-                      animation: _pulseController,
-                      builder: (context, child) {
-                        final t = _pulseController.value;
-                        return Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: c.accent,
-                            boxShadow: [
-                              BoxShadow(
-                                color: c.accent.withValues(
-                                  alpha: 0.25 + 0.18 * t,
-                                ),
-                                blurRadius: 8 + 8 * t,
-                                spreadRadius: 1 + 4 * t,
-                              ),
-                            ],
-                          ),
-                          child: child,
-                        );
-                      },
-                      child: _phase == _VoicePhase.finishing
-                          ? const Padding(
-                              padding: EdgeInsets.all(12),
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Icon(
-                              Icons.mic_rounded,
-                              color: Colors.white,
-                              size: 22,
-                            ),
+                    VoiceMicBeacon(
+                      key: const Key('voice_mic_beacon'),
+                      mode: waveMode,
+                      color: c.accent,
+                      levelListenable: _audioLevel,
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 10),
                     Expanded(
-                      child: SizedBox(
-                        height: 36,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            for (var i = 0; i < _levels.length; i++)
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 80),
-                                width: 3.2,
-                                height: (6 + _levels[i] * 28).clamp(5.0, 34.0),
-                                decoration: BoxDecoration(
-                                  color: c.accent.withValues(
-                                    alpha: (0.35 + 0.65 * _levels[i]).clamp(
-                                      0.35,
-                                      1.0,
-                                    ),
-                                  ),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                              ),
-                          ],
-                        ),
+                      child: VoiceWaveView(
+                        key: const Key('voice_wave_view'),
+                        mode: waveMode,
+                        primaryColor: c.accent,
+                        secondaryColor: c.amber,
+                        baselineColor: c.lineStrong,
+                        levelListenable: _audioLevel,
+                        height: 48,
+                        isDark: c.isDark,
                       ),
                     ),
                   ],
