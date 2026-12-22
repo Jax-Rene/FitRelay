@@ -15,6 +15,7 @@ import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/coach_companion.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/voice_record_sheet.dart';
@@ -70,6 +71,9 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   bool _finishing = false;
   bool _adjusting = false;
   bool _allowPop = false;
+  String? _coachReaction;
+  CoachMood _coachReactionMood = CoachMood.cheer;
+  int _coachReactionSeq = 0;
 
   WorkoutExercise get _exercise => _exercises[_exerciseIndex];
 
@@ -195,17 +199,59 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     super.dispose();
   }
 
+  (String, CoachMood) _buildSetReaction({
+    required WorkoutExercise exercise,
+    required int setIndex,
+    required double loadKg,
+    required SetEffort? effort,
+    required ExerciseCapability? capability,
+  }) {
+    final isLastSet = setIndex >= exercise.sets;
+    final prBeat = capability != null &&
+        capability.lastLoadKg > 0 &&
+        loadKg > capability.lastLoadKg;
+    if (prBeat) {
+      final diff = loadKg - capability.lastLoadKg;
+      final diffText = diff % 1 == 0
+          ? diff.toStringAsFixed(0)
+          : diff.toStringAsFixed(1);
+      return ('比上次涨了 $diffText kg，状态真在线！', CoachMood.proud);
+    }
+    if (isLastSet) {
+      return ('最后一组顶住了！换口气准备下一个动作。', CoachMood.proud);
+    }
+    if (effort == SetEffort.heavy) {
+      return ('这组确实吃力，歇透一点，不行就减 2.5 kg。', CoachMood.rest);
+    }
+    if (effort == SetEffort.easy) {
+      return ('看起来挺轻松的，下组想试试加点重量吗？', CoachMood.ready);
+    }
+    if (setIndex == 1) {
+      return ('开局很稳，抖抖手臂准备第二组。', CoachMood.cheer);
+    }
+    return ('节奏刚好，继续保持这个控制感！', CoachMood.cheer);
+  }
+
   void _completeSet() {
     HapticFeedback.mediumImpact();
     final setIndex = _currentSetIndex;
     final restSec = _currentRest;
+    final effort = _selectedEffort;
+    final prevCap = _capabilities[_exercise.slug];
+    final reaction = _buildSetReaction(
+      exercise: _exercise,
+      setIndex: setIndex,
+      loadKg: _currentLoad,
+      effort: effort,
+      capability: prevCap,
+    );
     final log = CompletedSetLog(
       exerciseSlug: _exercise.slug,
       exerciseName: _exercise.name,
       setIndex: setIndex,
       loadKg: _currentLoad,
       reps: _currentReps,
-      effort: _selectedEffort,
+      effort: effort,
       completedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
 
@@ -213,6 +259,9 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       _setBurstCount++;
       _completedSetLogs.add(log);
       _selectedEffort = null;
+      _coachReaction = reaction.$1;
+      _coachReactionMood = reaction.$2;
+      _coachReactionSeq++;
     });
     if (!_exercise.isCardio && _currentLoad > 0) {
       unawaited(
@@ -645,6 +694,42 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ),
                       ),
                     ),
+                    if (_coachReaction != null) ...[
+                      const SizedBox(height: 8),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 240),
+                        child: Row(
+                          key: ValueKey(_coachReactionSeq),
+                          children: [
+                            CoachCompanionAvatar(
+                              mood: _coachReactionMood,
+                              size: 36,
+                              triggerKey: _coachReactionSeq,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: HandDrawnSpeechCard(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 7,
+                                ),
+                                child: Text(
+                                  _coachReaction!,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: context.colors.text,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     // Crisp Hairline Set Progress Segments
                     Row(
@@ -1874,7 +1959,21 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
           children: [
             Row(
               children: [
-                const SizedBox(width: 40),
+                CoachCompanionAvatar(
+                  size: 40,
+                  mood: finished
+                      ? CoachMood.proud
+                      : (isFinal || _remainingSeconds <= 15
+                            ? CoachMood.ready
+                            : CoachMood.rest),
+                  triggerKey: finished
+                      ? 3
+                      : isFinal
+                      ? 2
+                      : _remainingSeconds <= 15
+                      ? 1
+                      : 0,
+                ),
                 Expanded(
                   child: Center(
                     child: CompletionSparkBurst(
@@ -2017,9 +2116,15 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
                 finished
                     ? '提示音已响，可以开始下一组'
                     : _restCustomizedInSheet
-                    ? '已记住本动作休息 $_configuredRestSeconds 秒 · 结束会响铃提醒'
-                    : '倒计时结束后会响铃提醒',
-                key: ValueKey('${finished}_$_restCustomizedInSheet'),
+                    ? '已记住本动作休息 $_configuredRestSeconds 秒 · 到点叫你'
+                    : isFinal
+                    ? '3、2、1，稳住呼吸准备上！'
+                    : _remainingSeconds <= 15
+                    ? '深吸一口气，准备回到器械前'
+                    : '喝口水，抖抖手臂放松一下',
+                key: ValueKey(
+                  '${finished}_${_restCustomizedInSheet}_${isFinal}_${_remainingSeconds <= 15}',
+                ),
                 textAlign: TextAlign.center,
                 style: TextStyle(color: c.muted, fontSize: 12.5),
               ),

@@ -1411,3 +1411,70 @@ func TestExercisePresetsCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
 		t.Fatalf("expected preset deleted on A2, got %s", respA2After.Body.String())
 	}
 }
+
+func TestCoachGreetingAndSummaryCommentary(t *testing.T) {
+	_, handler := testServer(t)
+	token := installWithCode(t, handler, "EARLY-ACCESS-001")
+
+	// Late-night fallback greeting
+	nightReq := httptest.NewRequest(http.MethodPost, "/v1/coach/greeting", bytes.NewBufferString(`{
+		"request_id":"greet_night",
+		"local_hour":23
+	}`))
+	nightReq.Header.Set("Authorization", "Bearer "+token)
+	nightResp := httptest.NewRecorder()
+	handler.ServeHTTP(nightResp, nightReq)
+	if nightResp.Code != http.StatusOK {
+		t.Fatalf("greeting status=%d body=%s", nightResp.Code, nightResp.Body.String())
+	}
+	if !bytes.Contains(nightResp.Body.Bytes(), []byte(`"mood":"night"`)) {
+		t.Fatalf("expected night mood greeting, got %s", nightResp.Body.String())
+	}
+
+	// Self-note recall greeting
+	noteReq := httptest.NewRequest(http.MethodPost, "/v1/coach/greeting", bytes.NewBufferString(`{
+		"request_id":"greet_note",
+		"local_hour":19,
+		"last_workout":{"self_note":"右肩有点紧，下次多热身"}
+	}`))
+	noteReq.Header.Set("Authorization", "Bearer "+token)
+	noteResp := httptest.NewRecorder()
+	handler.ServeHTTP(noteResp, noteReq)
+	if noteResp.Code != http.StatusOK || !bytes.Contains(noteResp.Body.Bytes(), []byte("右肩有点紧")) {
+		t.Fatalf("expected self_note recall greeting, got status=%d body=%s", noteResp.Code, noteResp.Body.String())
+	}
+
+	// Low-sleep greeting
+	sleepReq := httptest.NewRequest(http.MethodPost, "/v1/coach/greeting", bytes.NewBufferString(`{
+		"request_id":"greet_sleep",
+		"local_hour":18,
+		"health_context":{"sleep_minutes":310}
+	}`))
+	sleepReq.Header.Set("Authorization", "Bearer "+token)
+	sleepResp := httptest.NewRecorder()
+	handler.ServeHTTP(sleepResp, sleepReq)
+	if sleepResp.Code != http.StatusOK || !bytes.Contains(sleepResp.Body.Bytes(), []byte(`"mood":"rest"`)) {
+		t.Fatalf("expected low-sleep rest mood greeting, got status=%d body=%s", sleepResp.Code, sleepResp.Body.String())
+	}
+
+	// Summary returns coach_comment reacting to mood_tag & self_note
+	sumReq := httptest.NewRequest(http.MethodPost, "/v1/coach/summaries", bytes.NewBufferString(`{
+		"request_id":"sum_comment_1",
+		"session":{
+			"actual_duration_seconds":1800,
+			"completed_sets":12,
+			"mood_tag":"great",
+			"self_note":"今天状态真好，下次尝试加 2.5 kg"
+		}
+	}`))
+	sumReq.Header.Set("Authorization", "Bearer "+token)
+	sumResp := httptest.NewRecorder()
+	handler.ServeHTTP(sumResp, sumReq)
+	if sumResp.Code != http.StatusOK {
+		t.Fatalf("summary status=%d body=%s", sumResp.Code, sumResp.Body.String())
+	}
+	if !bytes.Contains(sumResp.Body.Bytes(), []byte(`"coach_comment"`)) ||
+		!bytes.Contains(sumResp.Body.Bytes(), []byte("小纸条")) {
+		t.Fatalf("expected warm coach_comment acknowledging self_note, got %s", sumResp.Body.String())
+	}
+}

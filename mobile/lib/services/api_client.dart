@@ -10,6 +10,7 @@ import '../models/exercise_catalog.dart';
 import '../models/exercise_preset.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
+import '../widgets/coach_companion.dart';
 import 'checkin_parser.dart';
 import 'health_connect_service.dart';
 import 'local_planner.dart';
@@ -336,7 +337,15 @@ class ApiClient implements TrainingRemoteSync {
     int cardioMinutes = 0,
     List<Map<String, String>> comparableHistory = const [],
     List<String> notes = const [],
+    String? moodTag,
+    String? selfNote,
+    String? planTitle,
   }) async {
+    final localComment = buildLocalCoachComment(
+      completedSets: completedSets,
+      moodTag: moodTag,
+      selfNote: selfNote,
+    );
     try {
       final token = await _token();
       final response = await _client
@@ -355,13 +364,23 @@ class ApiClient implements TrainingRemoteSync {
                 'cardio_minutes': cardioMinutes,
                 'muscle_coverage': muscleCoverage,
                 if (notes.isNotEmpty) 'notes': notes,
+                if (moodTag != null && moodTag.isNotEmpty) 'mood_tag': moodTag,
+                if (selfNote != null && selfNote.isNotEmpty)
+                  'self_note': selfNote,
+                if (planTitle != null && planTitle.isNotEmpty)
+                  'plan_title': planTitle,
               },
               'comparable_history': comparableHistory,
             }),
           )
           .timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final comment = (decoded['coach_comment'] as String?)?.trim();
+        if (comment == null || comment.isEmpty) {
+          decoded['coach_comment'] = localComment;
+        }
+        return decoded;
       }
     } catch (error) {
       onFallback?.call(error);
@@ -374,10 +393,69 @@ class ApiClient implements TrainingRemoteSync {
           ? '今天先到这里。'
           : '完成 $completedSets 个有效组，训练已记录。',
       'factual_message': localFact,
+      'coach_comment': localComment,
       'grounded_facts': [localFact],
       'memory_candidates': const [],
       'source': 'local_fallback',
     };
+  }
+
+  Future<CoachGreetingResult> fetchCoachGreeting({
+    required int localHour,
+    required bool hasTodayWorkout,
+    int? daysSinceLastWorkout,
+    String? weather,
+    Map<String, dynamic>? healthContext,
+    Map<String, dynamic>? lastWorkout,
+  }) async {
+    final fallback = buildLocalCoachGreeting(
+      localHour: localHour,
+      hasTodayWorkout: hasTodayWorkout,
+      daysSinceLastWorkout: daysSinceLastWorkout,
+      weather: weather,
+      sleepMinutes: (healthContext?['sleep_minutes'] as num?)?.toInt(),
+      lastSelfNote: lastWorkout?['self_note'] as String?,
+      topExercise: lastWorkout?['top_exercise'] as String?,
+      topLoadKg: (lastWorkout?['top_load_kg'] as num?)?.toDouble(),
+    );
+    try {
+      final token = await _token();
+      final response = await _client
+          .post(
+            Uri.parse('$baseUrl/v1/coach/greeting'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'request_id': 'greet_${DateTime.now().microsecondsSinceEpoch}',
+              'local_hour': localHour,
+              'has_today_workout': hasTodayWorkout,
+              'days_since_last_workout': ?daysSinceLastWorkout,
+              if (weather != null && weather.isNotEmpty) 'weather': weather,
+              'health_context': ?healthContext,
+              'last_workout': ?lastWorkout,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final greeting = (decoded['greeting'] as String?)?.trim() ?? '';
+        if (greeting.isNotEmpty) {
+          return CoachGreetingResult(
+            greeting: greeting,
+            mood: CoachMood.fromCode(decoded['mood'] as String?),
+            tag: (decoded['tag'] as String?)?.trim().isNotEmpty == true
+                ? (decoded['tag'] as String).trim()
+                : fallback.tag,
+            source: (decoded['source'] as String?) ?? 'ai',
+          );
+        }
+      }
+    } catch (error) {
+      onFallback?.call(error);
+    }
+    return fallback;
   }
 
   Future<WorkoutPlan> adjustPlan(
@@ -864,4 +942,146 @@ WorkoutPlan fallbackPlan(int minutes) {
     source: 'local_fallback',
     exercises: exercises.take(exerciseCount).toList(),
   );
+}
+
+class CoachGreetingResult {
+  const CoachGreetingResult({
+    required this.greeting,
+    required this.mood,
+    required this.tag,
+    this.source = 'local',
+  });
+
+  final String greeting;
+  final CoachMood mood;
+  final String tag;
+  final String source;
+
+  Map<String, dynamic> toJson() => {
+    'greeting': greeting,
+    'mood': mood.code,
+    'tag': tag,
+    'source': source,
+  };
+
+  factory CoachGreetingResult.fromJson(Map<String, dynamic> json) =>
+      CoachGreetingResult(
+        greeting: (json['greeting'] as String?)?.trim() ?? '',
+        mood: CoachMood.fromCode(json['mood'] as String?),
+        tag: (json['tag'] as String?)?.trim() ?? '陪练中',
+        source: (json['source'] as String?) ?? 'local',
+      );
+}
+
+CoachGreetingResult buildLocalCoachGreeting({
+  required int localHour,
+  required bool hasTodayWorkout,
+  int? daysSinceLastWorkout,
+  String? weather,
+  int? sleepMinutes,
+  String? lastSelfNote,
+  String? topExercise,
+  double? topLoadKg,
+}) {
+  if (hasTodayWorkout) {
+    return const CoachGreetingResult(
+      greeting: '今天已经把训练拿下了，剩下的时间安心吃饭休息就好。',
+      mood: CoachMood.proud,
+      tag: '已打卡',
+    );
+  }
+  if (localHour >= 22 || localHour < 5) {
+    return const CoachGreetingResult(
+      greeting: '这么晚还准备动一动？别硬冲极限，活动开出点汗就挺好。',
+      mood: CoachMood.night,
+      tag: '深夜陪练',
+    );
+  }
+  final note = lastSelfNote?.trim() ?? '';
+  if (note.isNotEmpty) {
+    final clipped = note.length > 18 ? '${note.substring(0, 18)}…' : note;
+    return CoachGreetingResult(
+      greeting: '上次你留了纸条「$clipped」，今天开练前记得先留意一下。',
+      mood: CoachMood.ready,
+      tag: '上次纸条',
+    );
+  }
+  if (sleepMinutes != null && sleepMinutes > 0 && sleepMinutes < 360) {
+    final hours = (sleepMinutes / 60).toStringAsFixed(1);
+    return CoachGreetingResult(
+      greeting: '昨晚只睡了约 $hours 小时，今天重量咱们先稳住，不拼极限。',
+      mood: CoachMood.rest,
+      tag: '轻一点练',
+    );
+  }
+  if (daysSinceLastWorkout != null && daysSinceLastWorkout >= 5) {
+    return CoachGreetingResult(
+      greeting: '隔了 $daysSinceLastWorkout 天又见面啦，今天先拿轻一点的重量找找发力感。',
+      mood: CoachMood.cheer,
+      tag: '欢迎回来',
+    );
+  }
+  if (topExercise != null &&
+      topExercise.isNotEmpty &&
+      topLoadKg != null &&
+      topLoadKg > 0) {
+    final loadText = topLoadKg % 1 == 0
+        ? topLoadKg.toStringAsFixed(0)
+        : topLoadKg.toStringAsFixed(1);
+    return CoachGreetingResult(
+      greeting: '上次 $topExercise 做到 $loadText kg，今天状态好咱们稳稳冲完 4 组。',
+      mood: CoachMood.ready,
+      tag: '状态在线',
+    );
+  }
+  if (weather != null && weather.contains('雨')) {
+    return const CoachGreetingResult(
+      greeting: '外面下雨懒得出门也正常，真去了就先从热身慢慢活动开。',
+      mood: CoachMood.wave,
+      tag: '雨天开练',
+    );
+  }
+  if (localHour < 11) {
+    return const CoachGreetingResult(
+      greeting: '早安！早起活动开，一整天状态都会顺很多。',
+      mood: CoachMood.cheer,
+      tag: '元气开练',
+    );
+  }
+  if (localHour < 18) {
+    return const CoachGreetingResult(
+      greeting: '下午好，准备抽点时间给身体充个电吗？今天想练啥跟我说。',
+      mood: CoachMood.wave,
+      tag: '随时开练',
+    );
+  }
+  return const CoachGreetingResult(
+    greeting: '忙完一天来出点汗最解压了，跟我说说今晚有多少时间？',
+    mood: CoachMood.wave,
+    tag: '今晚陪练',
+  );
+}
+
+String buildLocalCoachComment({
+  required int completedSets,
+  String? moodTag,
+  String? selfNote,
+}) {
+  if (completedSets <= 0) {
+    return '来都来了就已经赢一半，歇够了下次再接着练。';
+  }
+  final String base = switch (moodTag?.trim()) {
+    'great' || '爽到了' => '听得出来今天练得很通透，回去好好吃一顿、早点睡。',
+    'pumped' || '泵感拉满' => '这充血感值回票价了！拉伸一下肩背，让恢复更快点。',
+    'steady' || '稳稳拿下' => '节奏稳稳当当就是最厉害的进步，下次继续保持这股劲儿。',
+    'tough' || '勉强撑完' => '不太顺的一天也能扛完，这种日子其实最攒底气，记得多喝水早休息。',
+    'light' || '活动了一下' => '不用每次都拼尽全力，把身体活动开、出点汗就已经很棒啦。',
+    _ => completedSets >= 12
+        ? '今天这训练量挺足的，练完放松一下，明天会感觉身体更轻。'
+        : '踏实把今天这一练落袋了，不着急，咱们一次次慢慢来。',
+  };
+  if (selfNote != null && selfNote.trim().isNotEmpty) {
+    return '$base 小纸条我帮你收好啦，下次开练前会提醒你。';
+  }
+  return base;
 }

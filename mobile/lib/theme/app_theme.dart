@@ -5,18 +5,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Backward-compatible light palette constants (prefer `context.colors` in widgets).
 abstract final class AppColors {
-  static const background = Color(0xFFFFFFFF);
-  static const backgroundRaised = Color(0xFFF3F4F6);
-  static const panel = Color(0xFFFFFFFF);
-  static const panelSoft = Color(0xFFF6F7F9);
-  static const ink = Color(0xFF111827);
-  static const text = Color(0xFF111827);
-  static const obsidian = Color(0xFF111827);
-  static const obsidianSurface = Color(0xFF1F2937);
-  static const obsidianLine = Color(0xFF374151);
-  static const line = Color(0xFFECEEF2);
-  static const lineStrong = Color(0xFFD1D5DB);
-  static const muted = Color(0xFF6B7280);
+  static const background = Color(0xFFFAF8F4);
+  static const backgroundRaised = Color(0xFFF1ECE3);
+  static const panel = Color(0xFFFFFDF9);
+  static const panelSoft = Color(0xFFF5F0E7);
+  static const ink = Color(0xFF1F1C18);
+  static const text = Color(0xFF1F1C18);
+  static const obsidian = Color(0xFF1F1C18);
+  static const obsidianSurface = Color(0xFF2B2621);
+  static const obsidianLine = Color(0xFF423B34);
+  static const line = Color(0xFFEAE3D7);
+  static const lineStrong = Color(0xFFD6CEC0);
+  static const muted = Color(0xFF756E64);
 
   // Purposeful athletic color semantics
   static const accent = Color(0xFFE85028);
@@ -120,15 +120,15 @@ class AppPalette extends ThemeExtension<AppPalette> {
       isDark ? const Color(0x55000000) : const Color(0x0F0F172A);
 
   static const light = AppPalette(
-    background: Color(0xFFFFFFFF),
-    backgroundRaised: Color(0xFFF3F4F6),
-    panel: Color(0xFFFFFFFF),
-    panelSoft: Color(0xFFF6F7F9),
-    cardBorder: Color(0xFFE5E7EB),
-    text: Color(0xFF111827),
-    muted: Color(0xFF6B7280),
-    line: Color(0xFFECEEF2),
-    lineStrong: Color(0xFFD1D5DB),
+    background: Color(0xFFFAF8F4),
+    backgroundRaised: Color(0xFFF1ECE3),
+    panel: Color(0xFFFFFDF9),
+    panelSoft: Color(0xFFF5F0E7),
+    cardBorder: Color(0xFFE6DFD3),
+    text: Color(0xFF1F1C18),
+    muted: Color(0xFF756E64),
+    line: Color(0xFFEAE3D7),
+    lineStrong: Color(0xFFD6CEC0),
     accent: Color(0xFFE85028),
     accentSoft: Color(0xFFFFF1EC),
     accentBorder: Color(0xFFFCD5C8),
@@ -150,15 +150,15 @@ class AppPalette extends ThemeExtension<AppPalette> {
   );
 
   static const dark = AppPalette(
-    background: Color(0xFF0B0C0F),
-    backgroundRaised: Color(0xFF1A1D26),
-    panel: Color(0xFF0B0C0F),
-    panelSoft: Color(0xFF151821),
-    cardBorder: Color(0xFF222633),
-    text: Color(0xFFF3F4F6),
-    muted: Color(0xFF9CA3AF),
-    line: Color(0xFF1E222D),
-    lineStrong: Color(0xFF374151),
+    background: Color(0xFF121110),
+    backgroundRaised: Color(0xFF25211D),
+    panel: Color(0xFF171513),
+    panelSoft: Color(0xFF1E1B18),
+    cardBorder: Color(0xFF2E2924),
+    text: Color(0xFFF5F1EA),
+    muted: Color(0xFFA39B90),
+    line: Color(0xFF2A2622),
+    lineStrong: Color(0xFF423B34),
     accent: Color(0xFFF0643E),
     accentSoft: Color(0xFF2E1B16),
     accentBorder: Color(0xFF5B2E22),

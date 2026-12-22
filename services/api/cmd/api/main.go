@@ -92,10 +92,31 @@ type summaryRequest struct {
 		CardioMinutes         int                `json:"cardio_minutes"`
 		MuscleCoverage        map[string]float64 `json:"muscle_coverage"`
 		Notes                 []string           `json:"notes"`
+		MoodTag               string             `json:"mood_tag,omitempty"`
+		SelfNote              string             `json:"self_note,omitempty"`
+		PlanTitle             string             `json:"plan_title,omitempty"`
 	} `json:"session"`
 	ComparableHistory []struct {
 		Fact string `json:"fact"`
 	} `json:"comparable_history"`
+}
+
+type greetingRequest struct {
+	RequestID            string         `json:"request_id"`
+	LocalHour            int            `json:"local_hour"`
+	Weekday              string         `json:"weekday,omitempty"`
+	HasTodayWorkout      bool           `json:"has_today_workout"`
+	DaysSinceLastWorkout *int           `json:"days_since_last_workout,omitempty"`
+	Weather              string         `json:"weather,omitempty"`
+	HealthContext        map[string]any `json:"health_context,omitempty"`
+	LastWorkout          *struct {
+		Title         string  `json:"title,omitempty"`
+		CompletedSets int     `json:"completed_sets,omitempty"`
+		MoodTag       string  `json:"mood_tag,omitempty"`
+		SelfNote      string  `json:"self_note,omitempty"`
+		TopExercise   string  `json:"top_exercise,omitempty"`
+		TopLoadKG     float64 `json:"top_load_kg,omitempty"`
+	} `json:"last_workout,omitempty"`
 }
 
 type apiError struct {
@@ -168,6 +189,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/coach/plans", s.withAuth(s.plan))
 	mux.HandleFunc("POST /v1/coach/adjustments", s.withAuth(s.adjust))
 	mux.HandleFunc("POST /v1/coach/summaries", s.withAuth(s.summary))
+	mux.HandleFunc("POST /v1/coach/greeting", s.withAuth(s.coachGreeting))
 	mux.HandleFunc("POST /v1/coach/transcribe", s.withAuth(s.transcribe))
 	mux.HandleFunc("GET /v1/coach/transcribe/live", s.liveTranscribe)
 	mux.HandleFunc("GET /v1/course-packs", s.withAuth(s.listCoursePacks))
@@ -460,13 +482,14 @@ func (s *server) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact := fmt.Sprintf("本次实际完成 %d 个有效组。", request.Session.CompletedSets)
-	headline := "一次有效的恢复训练。"
+	headline := "一次扎实的训练。"
 	if request.Session.CompletedSets <= 0 || request.Session.ActualDurationSeconds <= 0 {
 		headline = "今天先到这里，没有虚构完成数据。"
 	}
 	if len(request.ComparableHistory) > 0 && request.ComparableHistory[0].Fact != "" {
 		fact = request.ComparableHistory[0].Fact
 	}
+	fallbackComment := deterministicCoachComment(request)
 	if s.ai != nil && request.RequestID != "" {
 		allowedFacts := []string{fmt.Sprintf("本次实际完成 %d 个有效组。", request.Session.CompletedSets)}
 		for _, history := range request.ComparableHistory {
@@ -481,14 +504,202 @@ func (s *server) summary(w http.ResponseWriter, r *http.Request) {
 			err = validateAISummary(generated, allowedFacts)
 		}
 		if err == nil {
+			comment := strings.TrimSpace(generated.CoachComment)
+			if comment == "" {
+				comment = fallbackComment
+			}
 			s.recordAIRun(r, request.RequestID, "summaries", "succeeded", time.Since(started))
-			writeJSON(w, http.StatusOK, map[string]any{"request_id": request.RequestID, "headline": generated.Headline, "factual_message": generated.FactualMessage, "grounded_facts": generated.GroundedFacts, "memory_candidates": []any{}, "source": "ai"})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"request_id":       request.RequestID,
+				"headline":         generated.Headline,
+				"factual_message":  generated.FactualMessage,
+				"grounded_facts":   generated.GroundedFacts,
+				"coach_comment":    comment,
+				"memory_candidates": []any{},
+				"source":           "ai",
+			})
 			return
 		}
 		log.Printf("AI summary fallback request_id=%s reason=%v", request.RequestID, err)
 		s.recordAIRun(r, request.RequestID, "summaries", "fallback", time.Since(started))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"request_id": request.RequestID, "headline": headline, "factual_message": fact, "grounded_facts": []string{fact}, "memory_candidates": []any{}, "source": "deterministic_fallback"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"request_id":       request.RequestID,
+		"headline":         headline,
+		"factual_message":  fact,
+		"grounded_facts":   []string{fact},
+		"coach_comment":    fallbackComment,
+		"memory_candidates": []any{},
+		"source":           "deterministic_fallback",
+	})
+}
+
+func deterministicCoachComment(request summaryRequest) string {
+	note := strings.TrimSpace(request.Session.SelfNote)
+	mood := strings.TrimSpace(request.Session.MoodTag)
+	if request.Session.CompletedSets <= 0 {
+		return "来都来了就已经赢一半，歇够了下次再接着练。"
+	}
+	var base string
+	switch mood {
+	case "great", "爽到了":
+		base = "听得出来今天练得很通透，回去好好吃一顿、早点睡。"
+	case "pumped", "泵感拉满":
+		base = "这充血感值回票价了！拉伸一下肩背，让恢复更快点。"
+	case "steady", "稳稳拿下":
+		base = "节奏稳稳当当就是最厉害的进步，下次继续保持这股劲儿。"
+	case "tough", "勉强撑完":
+		base = "不太顺的一天也能扛完，这种日子其实最攒底气，记得多喝水早休息。"
+	case "light", "活动了一下":
+		base = "不用每次都拼尽全力，把身体活动开、出点汗就已经很棒啦。"
+	default:
+		if request.Session.CompletedSets >= 12 {
+			base = "今天这训练量挺足的，练完放松一下，明天会感觉身体更轻。"
+		} else {
+			base = "踏实把今天这一练落袋了，不着急，咱们一次次慢慢来。"
+		}
+	}
+	if note != "" {
+		return base + " 小纸条我帮你收好啦，下次开练前会提醒你。"
+	}
+	return base
+}
+
+func normalizeGreetingMood(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "night", "cheer", "rest", "ready", "proud", "wave":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "wave"
+	}
+}
+
+func deterministicCoachGreeting(req greetingRequest) aiGreeting {
+	if req.HasTodayWorkout {
+		return aiGreeting{
+			Greeting: "今天已经把训练拿下了，剩下的时间安心吃饭休息就好。",
+			Mood:     "proud",
+			Tag:      "已打卡",
+		}
+	}
+	if req.LocalHour >= 22 || req.LocalHour < 5 {
+		return aiGreeting{
+			Greeting: "这么晚还准备动一动？别硬冲极限，活动开出点汗就挺好。",
+			Mood:     "night",
+			Tag:      "深夜陪练",
+		}
+	}
+	if req.LastWorkout != nil && strings.TrimSpace(req.LastWorkout.SelfNote) != "" {
+		note := strings.TrimSpace(req.LastWorkout.SelfNote)
+		if len([]rune(note)) > 18 {
+			note = string([]rune(note)[:18]) + "…"
+		}
+		return aiGreeting{
+			Greeting: fmt.Sprintf("上次你留了纸条「%s」，今天开练前记得先留意一下。", note),
+			Mood:     "ready",
+			Tag:      "上次纸条",
+		}
+	}
+	if sleepRaw, ok := req.HealthContext["sleep_minutes"]; ok {
+		var sleepMin float64
+		switch v := sleepRaw.(type) {
+		case float64:
+			sleepMin = v
+		case int:
+			sleepMin = float64(v)
+		}
+		if sleepMin > 0 && sleepMin < 360 {
+			return aiGreeting{
+				Greeting: fmt.Sprintf("昨晚只睡了约 %.1f 小时，今天重量咱们先稳住，不拼极限。", sleepMin/60.0),
+				Mood:     "rest",
+				Tag:      "轻一点练",
+			}
+		}
+	}
+	if req.DaysSinceLastWorkout != nil && *req.DaysSinceLastWorkout >= 5 {
+		return aiGreeting{
+			Greeting: fmt.Sprintf("隔了 %d 天又见面啦，今天先拿轻一点的重量找找发力感。", *req.DaysSinceLastWorkout),
+			Mood:     "cheer",
+			Tag:      "欢迎回来",
+		}
+	}
+	if req.LastWorkout != nil && req.LastWorkout.TopExercise != "" && req.LastWorkout.TopLoadKG > 0 {
+		loadStr := fmt.Sprintf("%.1f", req.LastWorkout.TopLoadKG)
+		if req.LastWorkout.TopLoadKG == float64(int(req.LastWorkout.TopLoadKG)) {
+			loadStr = fmt.Sprintf("%d", int(req.LastWorkout.TopLoadKG))
+		}
+		return aiGreeting{
+			Greeting: fmt.Sprintf("上次 %s 做到 %s kg，今天状态好咱们稳稳冲完 4 组。", req.LastWorkout.TopExercise, loadStr),
+			Mood:     "ready",
+			Tag:      "状态在线",
+		}
+	}
+	if strings.Contains(req.Weather, "雨") {
+		return aiGreeting{
+			Greeting: "外面下雨懒得出门也正常，真去了就先从热身慢慢活动开。",
+			Mood:     "wave",
+			Tag:      "雨天开练",
+		}
+	}
+	if req.LocalHour < 11 {
+		return aiGreeting{
+			Greeting: "早安！早起活动开，一整天状态都会顺很多。",
+			Mood:     "cheer",
+			Tag:      "元气开练",
+		}
+	}
+	if req.LocalHour < 18 {
+		return aiGreeting{
+			Greeting: "下午好，准备抽点时间给身体充个电吗？今天想练啥跟我说。",
+			Mood:     "wave",
+			Tag:      "随时开练",
+		}
+	}
+	return aiGreeting{
+		Greeting: "忙完一天来出点汗最解压了，跟我说说今晚有多少时间？",
+		Mood:     "wave",
+		Tag:      "今晚陪练",
+	}
+}
+
+func (s *server) coachGreeting(w http.ResponseWriter, r *http.Request) {
+	var request greetingRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	fallback := deterministicCoachGreeting(request)
+	if s.ai != nil && request.RequestID != "" {
+		started := time.Now()
+		var generated aiGreeting
+		err := s.ai.completeJSON(r.Context(), "coach_greeting", request, &generated)
+		if err == nil && strings.TrimSpace(generated.Greeting) != "" {
+			mood := normalizeGreetingMood(generated.Mood)
+			tag := strings.TrimSpace(generated.Tag)
+			if tag == "" {
+				tag = fallback.Tag
+			}
+			s.recordAIRun(r, request.RequestID, "greeting", "succeeded", time.Since(started))
+			writeJSON(w, http.StatusOK, map[string]any{
+				"request_id": request.RequestID,
+				"greeting":   strings.TrimSpace(generated.Greeting),
+				"mood":       mood,
+				"tag":        tag,
+				"source":     "ai",
+			})
+			return
+		}
+		if err != nil {
+			log.Printf("AI greeting fallback request_id=%s reason=%v", request.RequestID, err)
+		}
+		s.recordAIRun(r, request.RequestID, "greeting", "fallback", time.Since(started))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"request_id": request.RequestID,
+		"greeting":   fallback.Greeting,
+		"mood":       fallback.Mood,
+		"tag":        fallback.Tag,
+		"source":     "deterministic_fallback",
+	})
 }
 
 func detectHighRisk(request planRequest) (string, string, bool) {
