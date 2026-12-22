@@ -88,6 +88,67 @@ class ExerciseMuscleFocus {
   final List<String> primaryLabels;
   final List<String> secondaryLabels;
 
+  static String? _regionForDatasetMuscle(String raw) {
+    final m = raw.trim().toLowerCase();
+    if (m.isEmpty) return null;
+    if (m.contains('pectoral') || m.contains('chest')) {
+      return MuscleRegions.chest;
+    }
+    if (m.contains('levator scapulae') ||
+        m.contains('neck') ||
+        m.contains('sternocleidomastoid')) {
+      return MuscleRegions.neck;
+    }
+    if (m.contains('lat') ||
+        m.contains('back') ||
+        m.contains('spine') ||
+        m.contains('rhomboid') ||
+        m.contains('trap') ||
+        m.contains('erector')) {
+      return MuscleRegions.back;
+    }
+    if (m.contains('quad') ||
+        m.contains('hip flexor') ||
+        m.contains('adductor') ||
+        m.contains('abductor') ||
+        m.contains('groin')) {
+      return MuscleRegions.quads;
+    }
+    if (m.contains('hamstring')) return MuscleRegions.hamstrings;
+    if (m.contains('glute')) return MuscleRegions.glutes;
+    if (m.contains('calf') ||
+        m.contains('calves') ||
+        m.contains('soleus') ||
+        m.contains('ankle') ||
+        m.contains('shin') ||
+        m.contains('tibialis')) {
+      return MuscleRegions.calves;
+    }
+    if (m.contains('delt') ||
+        m.contains('shoulder') ||
+        m.contains('rotator cuff')) {
+      return MuscleRegions.shoulders;
+    }
+    if (m.contains('bicep') || m.contains('brachialis')) {
+      return MuscleRegions.biceps;
+    }
+    if (m.contains('tricep')) return MuscleRegions.triceps;
+    if (m.contains('forearm') ||
+        m.contains('wrist') ||
+        m.contains('hand') ||
+        m.contains('grip')) {
+      return MuscleRegions.forearms;
+    }
+    if (m.contains('abs') ||
+        m.contains('abdom') ||
+        m.contains('core') ||
+        m.contains('oblique') ||
+        m.contains('serratus')) {
+      return MuscleRegions.core;
+    }
+    return null;
+  }
+
   static ExerciseMuscleFocus forEntry(ExerciseCatalogEntry entry) {
     final hay = '${entry.slug} ${entry.sourceId} ${entry.name}'.toLowerCase();
     bool hasAny(List<String> keys) => keys.any(hay.contains);
@@ -95,7 +156,19 @@ class ExerciseMuscleFocus {
     final primary = <String>{};
     final secondary = <String>{};
 
-    switch (entry.muscle) {
+    final datasetTarget = _regionForDatasetMuscle(entry.targetMuscle);
+    if (datasetTarget != null) {
+      primary.add(datasetTarget);
+    }
+    for (final raw in entry.secondaryMuscles) {
+      final region = _regionForDatasetMuscle(raw);
+      if (region != null) {
+        secondary.add(region);
+      }
+    }
+
+    if (primary.isEmpty || entry.muscle == '腿部' || entry.muscle == '有氧') {
+      switch (entry.muscle) {
       case '胸部':
         primary.add(MuscleRegions.chest);
         if (hasAny(['fly', 'pec_deck', '夹胸', '飞鸟', 'pullover', 'stretch', '拉伸'])) {
@@ -188,7 +261,7 @@ class ExerciseMuscleFocus {
             MuscleRegions.calves,
             MuscleRegions.core,
           ]);
-        } else {
+        } else if (primary.isEmpty) {
           primary.addAll([MuscleRegions.quads, MuscleRegions.hamstrings]);
           secondary.add(MuscleRegions.glutes);
         }
@@ -239,6 +312,7 @@ class ExerciseMuscleFocus {
         }
       default:
         primary.add(MuscleRegions.core);
+      }
     }
 
     // Ensure no overlap between primary and secondary sets.

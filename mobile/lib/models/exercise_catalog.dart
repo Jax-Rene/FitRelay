@@ -53,6 +53,8 @@ class ExerciseCatalogEntry {
     required this.cue,
     required this.defaultLoadKg,
     this.category = ExerciseCategory.strength,
+    this.targetMuscle = '',
+    this.secondaryMuscles = const [],
     this.repsMin = 8,
     this.repsMax = 12,
     this.restSeconds = 90,
@@ -65,6 +67,8 @@ class ExerciseCatalogEntry {
   final ExerciseEquipment equipment;
   final ExerciseCategory category;
   final String level;
+  final String targetMuscle;
+  final List<String> secondaryMuscles;
   final List<String> images;
   final List<String> instructions;
   final String cue;
@@ -72,6 +76,16 @@ class ExerciseCatalogEntry {
   final int repsMin;
   final int repsMax;
   final int restSeconds;
+
+  String get thumbnailAsset => images.first;
+
+  String? get animationAsset =>
+      images.length >= 2 &&
+          (images.last.endsWith('_anim.webp') || images.last.endsWith('.gif'))
+      ? images.last
+      : null;
+
+  bool get hasLoopAnimation => animationAsset != null;
 
   WorkoutExercise replace(WorkoutExercise current) => WorkoutExercise(
     slug: slug,
@@ -90,14 +104,16 @@ const _assetRoot = 'assets/exercise_library';
 const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ExerciseCatalogEntry(
     slug: 'machine_chest_press',
-    sourceId: 'Leverage_Chest_Press',
+    sourceId: '0577',
     name: '器械推胸',
     muscle: '胸部',
     equipment: ExerciseEquipment.machine,
     level: '入门友好',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps'],
     images: [
-      '$_assetRoot/leverage-chest-press_0.webp',
-      '$_assetRoot/leverage-chest-press_1.webp',
+      '$_assetRoot/leverage-chest-press_thumb.webp',
+      '$_assetRoot/leverage-chest-press_anim.webp',
     ],
     instructions: ['调整座椅，让把手与胸部中线齐平。', '肩胛向后下方收紧，推出时不要耸肩。', '缓慢回到起点，保持胸部持续发力。'],
     cue: '肩胛稳定，不耸肩，回程保持控制。',
@@ -105,12 +121,17 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'pec_deck_fly',
-    sourceId: 'Butterfly',
+    sourceId: '0596',
     name: '蝴蝶机夹胸',
     muscle: '胸部',
     equipment: ExerciseEquipment.machine,
     level: '入门友好',
-    images: ['$_assetRoot/butterfly_0.webp', '$_assetRoot/butterfly_1.webp'],
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders'],
+    images: [
+      '$_assetRoot/butterfly_thumb.webp',
+      '$_assetRoot/butterfly_anim.webp',
+    ],
     instructions: ['背部贴紧靠垫，手肘与肩部大致同高。', '像抱住大树一样把手臂向胸前合拢。', '停顿后慢慢打开，不让配重撞击。'],
     cue: '用胸去合拢手臂，不要用手腕硬推。',
     defaultLoadKg: 25,
@@ -120,14 +141,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'machine_incline_chest_press',
-    sourceId: 'Leverage_Incline_Chest_Press',
+    sourceId: '1299',
     name: '上斜器械推胸',
     muscle: '胸部',
     equipment: ExerciseEquipment.machine,
     level: '入门友好',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps'],
     images: [
-      '$_assetRoot/leverage-incline-chest-press_0.webp',
-      '$_assetRoot/leverage-incline-chest-press_1.webp',
+      '$_assetRoot/leverage-incline-chest-press_thumb.webp',
+      '$_assetRoot/leverage-incline-chest-press_anim.webp',
     ],
     instructions: ['让把手起点位于上胸两侧。', '脚掌踩稳，肩胛贴紧靠垫。', '向前上方推起，肘部不要完全锁死。'],
     cue: '把力量送向上胸，肩膀不要向前顶。',
@@ -135,14 +158,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'dumbbell_bench_press',
-    sourceId: 'Dumbbell_Bench_Press',
+    sourceId: '0289',
     name: '哑铃卧推',
     muscle: '胸部',
     equipment: ExerciseEquipment.dumbbell,
     level: '入门友好',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps'],
     images: [
-      '$_assetRoot/dumbbell-bench-press_0.webp',
-      '$_assetRoot/dumbbell-bench-press_1.webp',
+      '$_assetRoot/dumbbell-bench-press_thumb.webp',
+      '$_assetRoot/dumbbell-bench-press_anim.webp',
     ],
     instructions: [
       '双脚踩稳，肩胛向后下方固定。',
@@ -154,14 +179,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'incline_dumbbell_press',
-    sourceId: 'Incline_Dumbbell_Press',
+    sourceId: '0314',
     name: '上斜哑铃卧推',
     muscle: '胸部',
     equipment: ExerciseEquipment.dumbbell,
     level: '入门友好',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps'],
     images: [
-      '$_assetRoot/incline-dumbbell-press_0.webp',
-      '$_assetRoot/incline-dumbbell-press_1.webp',
+      '$_assetRoot/incline-dumbbell-press_thumb.webp',
+      '$_assetRoot/incline-dumbbell-press_anim.webp',
     ],
     instructions: ['将训练凳调到约 30°。', '哑铃从上胸两侧开始，肩胛保持稳定。', '向上推起并缓慢下降，避免哑铃碰撞。'],
     cue: '凳子不要太陡，优先感受上胸而不是肩前束。',
@@ -169,14 +196,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'dumbbell_fly',
-    sourceId: 'Dumbbell_Flyes',
+    sourceId: '0308',
     name: '哑铃飞鸟',
     muscle: '胸部',
     equipment: ExerciseEquipment.dumbbell,
     level: '需要控制',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders'],
     images: [
-      '$_assetRoot/dumbbell-flyes_0.webp',
-      '$_assetRoot/dumbbell-flyes_1.webp',
+      '$_assetRoot/dumbbell-flyes_thumb.webp',
+      '$_assetRoot/dumbbell-flyes_anim.webp',
     ],
     instructions: ['用明显轻于卧推的重量开始。', '保持手肘微屈，沿弧线打开双臂。', '胸部有拉伸感后合拢，不追求过深幅度。'],
     cue: '全程保持同样的肘部角度，避免肩前侧不适。',
@@ -187,14 +216,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'barbell_bench_press',
-    sourceId: 'Barbell_Bench_Press_-_Medium_Grip',
+    sourceId: '0025',
     name: '杠铃卧推',
     muscle: '胸部',
     equipment: ExerciseEquipment.barbell,
     level: '基础进阶',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps'],
     images: [
-      '$_assetRoot/barbell-bench-press---medium-grip_0.webp',
-      '$_assetRoot/barbell-bench-press---medium-grip_1.webp',
+      '$_assetRoot/barbell-bench-press---medium-grip_thumb.webp',
+      '$_assetRoot/barbell-bench-press---medium-grip_anim.webp',
     ],
     instructions: ['眼睛位于杠铃正下方，双脚踩稳。', '收紧肩胛，把杠铃下放到胸部中下段。', '沿略向后的轨迹推起，始终握紧杠铃。'],
     cue: '先固定肩胛再出杠，最好让同伴保护。',
@@ -205,14 +236,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'incline_barbell_bench_press',
-    sourceId: 'Barbell_Incline_Bench_Press_-_Medium_Grip',
+    sourceId: '0047',
     name: '上斜杠铃卧推',
     muscle: '胸部',
     equipment: ExerciseEquipment.barbell,
     level: '基础进阶',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps'],
     images: [
-      '$_assetRoot/barbell-incline-bench-press---medium-grip_0.webp',
-      '$_assetRoot/barbell-incline-bench-press---medium-grip_1.webp',
+      '$_assetRoot/barbell-incline-bench-press---medium-grip_thumb.webp',
+      '$_assetRoot/barbell-incline-bench-press---medium-grip_anim.webp',
     ],
     instructions: ['将训练凳调到约 30°，脚掌踩稳。', '杠铃下放到锁骨下方的上胸位置。', '保持肩胛稳定，向上推起。'],
     cue: '上斜角度适中，避免动作变成肩推。',
@@ -223,14 +256,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'decline_barbell_bench_press',
-    sourceId: 'Decline_Barbell_Bench_Press',
+    sourceId: '0033',
     name: '下斜杠铃卧推',
     muscle: '胸部',
     equipment: ExerciseEquipment.barbell,
     level: '基础进阶',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps'],
     images: [
-      '$_assetRoot/decline-barbell-bench-press_0.webp',
-      '$_assetRoot/decline-barbell-bench-press_1.webp',
+      '$_assetRoot/decline-barbell-bench-press_thumb.webp',
+      '$_assetRoot/decline-barbell-bench-press_anim.webp',
     ],
     instructions: ['固定双腿并确认器械安全。', '把杠铃下放到胸部下缘。', '稳定推起，不让手腕向后折。'],
     cue: '下斜位出杠不便，建议使用保护杆或同伴保护。',
@@ -241,12 +276,17 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'push_up',
-    sourceId: 'Pushups',
+    sourceId: '0662',
     name: '标准俯卧撑',
     muscle: '胸部',
     equipment: ExerciseEquipment.bodyweight,
     level: '随时可练',
-    images: ['$_assetRoot/pushups_0.webp', '$_assetRoot/pushups_1.webp'],
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps', 'core'],
+    images: [
+      '$_assetRoot/pushups_thumb.webp',
+      '$_assetRoot/pushups_anim.webp',
+    ],
     instructions: ['双手略宽于肩，身体从头到脚保持直线。', '屈肘下降，肘部与身体约成 45°。', '胸部接近地面后推回起点。'],
     cue: '收紧腹部和臀部，不要塌腰或耸肩。',
     defaultLoadKg: 0,
@@ -256,14 +296,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'incline_push_up',
-    sourceId: 'Incline_Push-Up',
+    sourceId: '0493',
     name: '上斜俯卧撑',
     muscle: '胸部',
     equipment: ExerciseEquipment.bodyweight,
     level: '新手首选',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps', 'core'],
     images: [
-      '$_assetRoot/incline-push-up_0.webp',
-      '$_assetRoot/incline-push-up_1.webp',
+      '$_assetRoot/incline-push-up_thumb.webp',
+      '$_assetRoot/incline-push-up_anim.webp',
     ],
     instructions: ['双手撑在稳定的长凳或高台上。', '身体保持一条直线，胸部靠近支撑面。', '推回起点，逐渐降低支撑高度来进阶。'],
     cue: '支撑越高越轻松，先保证身体不塌腰。',
@@ -274,14 +316,16 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
   ),
   ExerciseCatalogEntry(
     slug: 'decline_push_up',
-    sourceId: 'Push-Ups_With_Feet_Elevated',
+    sourceId: '0279',
     name: '脚抬高俯卧撑',
     muscle: '胸部',
     equipment: ExerciseEquipment.bodyweight,
     level: '进阶挑战',
+    targetMuscle: 'pectorals',
+    secondaryMuscles: ['shoulders', 'triceps', 'core'],
     images: [
-      '$_assetRoot/push-ups-with-feet-elevated_0.webp',
-      '$_assetRoot/push-ups-with-feet-elevated_1.webp',
+      '$_assetRoot/push-ups-with-feet-elevated_thumb.webp',
+      '$_assetRoot/push-ups-with-feet-elevated_anim.webp',
     ],
     instructions: ['双脚放在稳定高台，双手略宽于肩。', '保持核心收紧，胸部向地面下降。', '推回起点，避免头部先抬起。'],
     cue: '脚越高难度越大，肩前侧不适时改做标准俯卧撑。',
