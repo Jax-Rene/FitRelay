@@ -24,6 +24,7 @@ type exercisePresetPayload struct {
 	ExerciseSlug string   `json:"exercise_slug"`
 	LoadKG       *float64 `json:"load_kg,omitempty"`
 	Sets         *int     `json:"sets,omitempty"`
+	RestSeconds  *int     `json:"rest_seconds,omitempty"`
 	UpdatedAtMs  int64    `json:"updated_at_ms"`
 }
 
@@ -287,7 +288,7 @@ func (s *server) listExercisePresets(w http.ResponseWriter, r *http.Request) {
 	ownerKey := ownerKeyFromContext(r)
 	rows, err := s.db.QueryContext(
 		r.Context(),
-		`SELECT exercise_slug, load_kg, sets, updated_at_ms
+		`SELECT exercise_slug, load_kg, sets, rest_seconds, updated_at_ms
 		 FROM exercise_presets
 		 WHERE owner_key=?`,
 		ownerKey,
@@ -303,7 +304,8 @@ func (s *server) listExercisePresets(w http.ResponseWriter, r *http.Request) {
 		var p exercisePresetPayload
 		var load sql.NullFloat64
 		var sets sql.NullInt64
-		if err := rows.Scan(&p.ExerciseSlug, &load, &sets, &p.UpdatedAtMs); err != nil {
+		var rest sql.NullInt64
+		if err := rows.Scan(&p.ExerciseSlug, &load, &sets, &rest, &p.UpdatedAtMs); err != nil {
 			writeError(w, http.StatusInternalServerError, "storage_error", "无法解析动作预设。", "", true)
 			return
 		}
@@ -315,7 +317,11 @@ func (s *server) listExercisePresets(w http.ResponseWriter, r *http.Request) {
 			v := int(sets.Int64)
 			p.Sets = &v
 		}
-		if p.LoadKG != nil || p.Sets != nil {
+		if rest.Valid {
+			v := int(rest.Int64)
+			p.RestSeconds = &v
+		}
+		if p.LoadKG != nil || p.Sets != nil || p.RestSeconds != nil {
 			presets[p.ExerciseSlug] = p
 		}
 	}
@@ -334,11 +340,13 @@ func (s *server) upsertExercisePreset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		LoadKG      *float64 `json:"load_kg,omitempty"`
-		Sets        *int     `json:"sets,omitempty"`
-		ClearLoadKG bool     `json:"clear_load_kg,omitempty"`
-		ClearSets   bool     `json:"clear_sets,omitempty"`
-		UpdatedAtMs int64    `json:"updated_at_ms,omitempty"`
+		LoadKG           *float64 `json:"load_kg,omitempty"`
+		Sets             *int     `json:"sets,omitempty"`
+		RestSeconds      *int     `json:"rest_seconds,omitempty"`
+		ClearLoadKG      bool     `json:"clear_load_kg,omitempty"`
+		ClearSets        bool     `json:"clear_sets,omitempty"`
+		ClearRestSeconds bool     `json:"clear_rest_seconds,omitempty"`
+		UpdatedAtMs      int64    `json:"updated_at_ms,omitempty"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -346,11 +354,12 @@ func (s *server) upsertExercisePreset(w http.ResponseWriter, r *http.Request) {
 
 	var existingLoad sql.NullFloat64
 	var existingSets sql.NullInt64
+	var existingRest sql.NullInt64
 	err := s.db.QueryRowContext(
 		r.Context(),
-		`SELECT load_kg, sets FROM exercise_presets WHERE owner_key=? AND exercise_slug=?`,
+		`SELECT load_kg, sets, rest_seconds FROM exercise_presets WHERE owner_key=? AND exercise_slug=?`,
 		ownerKey, slug,
-	).Scan(&existingLoad, &existingSets)
+	).Scan(&existingLoad, &existingSets, &existingRest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusInternalServerError, "storage_error", "无法读取现有动作预设。", "", true)
 		return
@@ -390,7 +399,24 @@ func (s *server) upsertExercisePreset(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if nextLoad == nil && nextSets == nil {
+	var nextRest *int
+	if !req.ClearRestSeconds {
+		if req.RestSeconds != nil {
+			v := *req.RestSeconds
+			if v < 15 {
+				v = 15
+			}
+			if v > 300 {
+				v = 300
+			}
+			nextRest = &v
+		} else if existingRest.Valid {
+			v := int(existingRest.Int64)
+			nextRest = &v
+		}
+	}
+
+	if nextLoad == nil && nextSets == nil && nextRest == nil {
 		_, _ = s.db.ExecContext(
 			r.Context(),
 			`DELETE FROM exercise_presets WHERE owner_key=? AND exercise_slug=?`,
@@ -412,15 +438,20 @@ func (s *server) upsertExercisePreset(w http.ResponseWriter, r *http.Request) {
 	if nextSets != nil {
 		setsVal = *nextSets
 	}
+	var restVal any
+	if nextRest != nil {
+		restVal = *nextRest
+	}
 	if _, err := s.db.ExecContext(
 		r.Context(),
-		`INSERT INTO exercise_presets(owner_key, exercise_slug, load_kg, sets, updated_at_ms)
-		 VALUES(?,?,?,?,?)
+		`INSERT INTO exercise_presets(owner_key, exercise_slug, load_kg, sets, rest_seconds, updated_at_ms)
+		 VALUES(?,?,?,?,?,?)
 		 ON CONFLICT(owner_key, exercise_slug) DO UPDATE SET
 		   load_kg=excluded.load_kg,
 		   sets=excluded.sets,
+		   rest_seconds=excluded.rest_seconds,
 		   updated_at_ms=excluded.updated_at_ms`,
-		ownerKey, slug, loadVal, setsVal, updatedAt,
+		ownerKey, slug, loadVal, setsVal, restVal, updatedAt,
 	); err != nil {
 		writeError(w, http.StatusInternalServerError, "storage_error", "无法保存动作预设。", "", true)
 		return
@@ -431,6 +462,7 @@ func (s *server) upsertExercisePreset(w http.ResponseWriter, r *http.Request) {
 			ExerciseSlug: slug,
 			LoadKG:       nextLoad,
 			Sets:         nextSets,
+			RestSeconds:  nextRest,
 			UpdatedAtMs:  updatedAt,
 		},
 	})

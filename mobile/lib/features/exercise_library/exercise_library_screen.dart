@@ -483,12 +483,14 @@ class ExerciseDetailScreen extends StatefulWidget {
     this.isCurrent = false,
     this.selectionMode = false,
     this.store,
+    this.closeLabel,
   });
 
   final ExerciseCatalogEntry entry;
   final bool isCurrent;
   final bool selectionMode;
   final FitRelayStore? store;
+  final String? closeLabel;
 
   @override
   State<ExerciseDetailScreen> createState() => _ExerciseDetailScreenState();
@@ -539,13 +541,20 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
             ? existingCap.lastLoadKg
             : entry.defaultLoadKg);
     var step = load < 20 ? 2.5 : 5.0;
+    var restSeconds = (existingPreset?.restSeconds ?? entry.restSeconds).clamp(
+      15,
+      300,
+    );
+    var restCustomized = existingPreset?.restSeconds != null;
+    const restOptions = <int>[30, 45, 60, 75, 90, 120, 150, 180];
 
     final action = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: context.colors.panel,
       builder: (sheetContext) => StatefulBuilder(
         builder: (context, setSheetState) => SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -595,6 +604,31 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
                     );
                   }).toList(),
                 ),
+                const SizedBox(height: 14),
+                Text(
+                  '组间休息 · $restSeconds 秒',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: context.colors.text,
+                    fontFeatures: AppTextStyles.tabular,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: restOptions.map((candidate) {
+                    return ChoiceChip(
+                      label: Text('$candidate秒'),
+                      selected: restSeconds == candidate,
+                      onSelected: (_) => setSheetState(() {
+                        restSeconds = candidate;
+                        restCustomized = true;
+                      }),
+                    );
+                  }).toList(),
+                ),
                 const SizedBox(height: 18),
                 Row(
                   children: [
@@ -639,6 +673,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
         slug: entry.slug,
         loadKg: load,
         sets: sets,
+        restSeconds: restCustomized ? restSeconds : null,
       );
     }
     await _loadPrefs();
@@ -862,7 +897,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
                   ? '当前正在使用'
                   : selectionMode
                   ? '换成这个动作'
-                  : '返回动作库',
+                  : (widget.closeLabel ?? '返回动作库'),
             ),
           ),
         ),
@@ -882,7 +917,10 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
     final sets = _preset?.sets ?? defaultStrengthSets;
     final weight = _effectivePresetWeight();
     final weightText = weight > 0 ? '${_fmtPresetWeight(weight)} kg' : '未设重量';
-    return '$weightText · $sets 组 × $defaultStrengthReps 次';
+    final restText = _preset?.restSeconds != null
+        ? ' · 休 ${_preset!.restSeconds} 秒'
+        : '';
+    return '$weightText · $sets 组 × $defaultStrengthReps 次$restText';
   }
 }
 
@@ -1137,6 +1175,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
     if (_isLoopAnim) {
       return _isLoopPlaying ? '动作循环演示中' : '已暂停（静态帧）';
     }
+    if (widget.entry.images.length <= 1) return '动作图示';
     if (_frame == 0) return '起始姿势';
     if (_frame == widget.entry.images.length - 1) return '结束姿势';
     return '动作阶段 ${_frame + 1}';
@@ -1293,10 +1332,12 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
               excludeFromSemantics: true,
             ),
           ),
-          const Positioned(
+          Positioned(
             left: 12,
             top: 12,
-            child: _PreviewBadge(label: '双阶段演示'),
+            child: _PreviewBadge(
+              label: widget.entry.images.length > 1 ? '双阶段演示' : '动作图示',
+            ),
           ),
           if (widget.entry.images.length > 1)
             Positioned(

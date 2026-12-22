@@ -630,8 +630,10 @@ class ApiClient implements TrainingRemoteSync {
     String slug, {
     double? loadKg,
     int? sets,
+    int? restSeconds,
     bool clearLoadKg = false,
     bool clearSets = false,
+    bool clearRestSeconds = false,
     int? updatedAtMs,
   }) async {
     final token = await _token();
@@ -645,8 +647,10 @@ class ApiClient implements TrainingRemoteSync {
           body: jsonEncode({
             'load_kg': ?loadKg,
             'sets': ?sets,
+            'rest_seconds': ?restSeconds,
             if (clearLoadKg) 'clear_load_kg': true,
             if (clearSets) 'clear_sets': true,
+            if (clearRestSeconds) 'clear_rest_seconds': true,
             'updated_at_ms': ?updatedAtMs,
           }),
         )
@@ -749,6 +753,9 @@ class ApiClient implements TrainingRemoteSync {
       }
       if (preset?.sets != null) {
         item['preferred_sets'] = preset!.sets;
+      }
+      if (preset?.restSeconds != null) {
+        item['preferred_rest_seconds'] = preset!.restSeconds;
       }
       item.putIfAbsent('last_reps', () => defaultStrengthReps);
       result.add(item);

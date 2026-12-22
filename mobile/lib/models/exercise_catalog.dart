@@ -361,11 +361,87 @@ const exerciseMuscleOrder = <String>[
   '全身',
 ];
 
+const _canonicalDetailAliasSlugs = <String, String>{
+  'leg_press': 'ex_sled_45_leg_press',
+  'lat_pulldown': 'ex_cable_lat_pulldown_full_range_of_motion',
+  'machine_leg_curl': 'ex_lever_seated_leg_curl',
+  'incline_treadmill_walk': 'ex_walking_on_incline_treadmill',
+  'elliptical': 'ex_walk_elliptical_cross_trainer',
+};
+
 ExerciseCatalogEntry? catalogEntryForSlug(String slug) {
   for (final entry in exerciseCatalog) {
     if (entry.slug == slug) return entry;
   }
   return null;
+}
+
+ExerciseCatalogEntry resolveExerciseDetailEntry(WorkoutExercise exercise) {
+  final direct = catalogEntryForSlug(exercise.slug);
+  if (direct != null) return direct;
+
+  final aliasSlug = _canonicalDetailAliasSlugs[exercise.slug];
+  final alias = aliasSlug == null ? null : catalogEntryForSlug(aliasSlug);
+  final trimmedName = exercise.name.trim();
+  final trimmedCue = exercise.cue.trim();
+
+  if (alias != null) {
+    return ExerciseCatalogEntry(
+      slug: exercise.slug,
+      sourceId: alias.sourceId,
+      name: trimmedName.isNotEmpty ? trimmedName : alias.name,
+      muscle: alias.muscle,
+      equipment: alias.equipment,
+      category: exercise.isCardio
+          ? ExerciseCategory.cardio
+          : (alias.category == ExerciseCategory.strongman
+                ? ExerciseCategory.strength
+                : alias.category),
+      level: alias.level,
+      targetMuscle: alias.targetMuscle,
+      secondaryMuscles: alias.secondaryMuscles,
+      images: alias.images,
+      instructions: alias.instructions,
+      cue: trimmedCue.isNotEmpty ? trimmedCue : alias.cue,
+      defaultLoadKg: exercise.loadKg > 0
+          ? exercise.loadKg
+          : alias.defaultLoadKg,
+      repsMin: exercise.repsMin,
+      repsMax: exercise.repsMax,
+      restSeconds: exercise.restSeconds > 0
+          ? exercise.restSeconds
+          : alias.restSeconds,
+    );
+  }
+
+  return ExerciseCatalogEntry(
+    slug: exercise.slug,
+    sourceId: exercise.slug,
+    name: trimmedName.isNotEmpty
+        ? trimmedName
+        : exerciseNameForSlug(exercise.slug),
+    muscle: muscleForExercise(exercise.slug),
+    equipment: exercise.isCardio
+        ? ExerciseEquipment.cardio
+        : ExerciseEquipment.other,
+    category: exercise.isCardio
+        ? ExerciseCategory.cardio
+        : ExerciseCategory.strength,
+    level: '常规',
+    images: [exerciseImageAsset(exercise.slug)],
+    instructions: [
+      if (trimmedCue.isNotEmpty) trimmedCue,
+      '保持动作全程受控，发力呼气、还原吸气。',
+      '若关节出现明显疼痛或不适，请立即降低重量或停止。',
+    ],
+    cue: trimmedCue.isNotEmpty
+        ? trimmedCue
+        : '保持动作可控；若出现疼痛或明显不适，请立即停止。',
+    defaultLoadKg: exercise.loadKg,
+    repsMin: exercise.repsMin,
+    repsMax: exercise.repsMax,
+    restSeconds: exercise.restSeconds,
+  );
 }
 
 String exerciseImageAsset(String slug) =>

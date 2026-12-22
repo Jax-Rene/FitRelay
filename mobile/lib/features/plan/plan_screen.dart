@@ -567,6 +567,7 @@ class _PlanScreenState extends State<PlanScreen> {
           slug: replacement.slug,
           loadKg: replacement.loadKg,
           sets: replacement.sets,
+          restSeconds: replacement.restSeconds,
         ),
       );
     }
@@ -680,23 +681,55 @@ class _ExerciseCard extends StatelessWidget {
   final VoidCallback onDislike;
   final VoidCallback onRemove;
 
+  void _openDetail(BuildContext context) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ExerciseDetailScreen(
+          entry: resolveExerciseDetailEntry(exercise),
+          store: store,
+          closeLabel: '返回计划',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 12),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(6),
-          child: Container(
-            width: 64,
-            height: 64,
-            color: Colors.white,
-            child: Image.asset(
-              exerciseImageAsset(exercise.slug),
-              width: 64,
-              height: 64,
-              fit: BoxFit.cover,
+        Semantics(
+          button: true,
+          label: '查看${exercise.name}动作详情',
+          child: Tooltip(
+            message: '查看${exercise.name}动作详情',
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: SizedBox(
+                width: 64,
+                height: 64,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ColoredBox(
+                      color: Colors.white,
+                      child: Image.asset(
+                        exerciseImageAsset(exercise.slug),
+                        width: 64,
+                        height: 64,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(onTap: () => _openDetail(context)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -769,13 +802,43 @@ class _ExerciseCard extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.asset(
-                        exerciseImageAsset(exercise.slug),
-                        width: 52,
-                        height: 52,
-                        fit: BoxFit.cover,
+                    Semantics(
+                      button: true,
+                      label: '查看${exercise.name}动作详情',
+                      child: Tooltip(
+                        message: '查看${exercise.name}动作详情',
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: SizedBox(
+                            width: 52,
+                            height: 52,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ColoredBox(
+                                  color: Colors.white,
+                                  child: Image.asset(
+                                    exerciseImageAsset(exercise.slug),
+                                    width: 52,
+                                    height: 52,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                                Positioned.fill(
+                                  child: Material(
+                                    type: MaterialType.transparency,
+                                    child: InkWell(
+                                      onTap: () {
+                                        Navigator.pop(sheetContext);
+                                        _openDetail(context);
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -816,7 +879,7 @@ class _ExerciseCard extends StatelessWidget {
                   leading: Icon(Icons.tune, color: context.colors.accent),
                   title: const Text('调整重量或组数'),
                   subtitle: Text(
-                    exercise.isCardio ? '只修改这个动作' : '调整后会记住该动作的重量和组数',
+                    exercise.isCardio ? '只修改这个动作' : '调整后会记住该动作的重量、组数和组间休息',
                   ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _openAdjustment(context, sheetContext),
@@ -871,12 +934,15 @@ class _ExerciseCard extends StatelessWidget {
     var sets = exercise.sets;
     var load = exercise.loadKg;
     var step = load < 20 ? 2.5 : 5.0;
+    var restSeconds = exercise.restSeconds.clamp(15, 300);
+    const restOptions = <int>[30, 45, 60, 75, 90, 120, 150, 180];
     final updated = await showModalBottomSheet<WorkoutExercise>(
       context: pageContext,
+      isScrollControlled: true,
       backgroundColor: pageContext.colors.panel,
       builder: (context) => StatefulBuilder(
         builder: (context, setSheetState) => SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -892,7 +958,7 @@ class _ExerciseCard extends StatelessWidget {
                 if (!exercise.isCardio) ...[
                   const SizedBox(height: 6),
                   Text(
-                    '保存后会记住此动作的重量与组数，下次自动带出',
+                    '保存后会记住此动作的重量、组数和组间休息，下次自动带出',
                     style: TextStyle(
                       color: context.colors.muted,
                       fontSize: 12,
@@ -927,6 +993,31 @@ class _ExerciseCard extends StatelessWidget {
                     );
                   }).toList(),
                 ),
+                if (!exercise.isCardio) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    '组间休息 · $restSeconds 秒',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: context.colors.text,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: restOptions.map((candidate) {
+                      return ChoiceChip(
+                        label: Text('$candidate秒'),
+                        selected: restSeconds == candidate,
+                        onSelected: (_) =>
+                            setSheetState(() => restSeconds = candidate),
+                      );
+                    }).toList(),
+                  ),
+                ],
                 const SizedBox(height: 18),
                 FilledButton(
                   onPressed: () => Navigator.pop(
@@ -935,6 +1026,7 @@ class _ExerciseCard extends StatelessWidget {
                       sets: sets,
                       loadKg: load,
                       loadBasis: load > 0 ? 'user_input' : 'explore',
+                      restSeconds: exercise.isCardio ? 0 : restSeconds,
                     ),
                   ),
                   child: const Text('保存调整'),
