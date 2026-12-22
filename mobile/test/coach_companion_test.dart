@@ -150,7 +150,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('搭子点评'), findsOneWidget);
+    expect(find.text('Kimo 点评'), findsOneWidget);
     expect(find.text('今日状态贴纸'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(ChoiceChip, '爽到了'));

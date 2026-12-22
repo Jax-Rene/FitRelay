@@ -382,6 +382,27 @@ func (t *geminiTranscriber) callTranscribe(ctx context.Context, apiVersion, mode
 }
 
 func geminiSchemaForOperation(operation string) map[string]any {
+	if operation == "coach_chat" {
+		return map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"reply": map[string]any{"type": "string"},
+				"mood":  map[string]any{"type": "string", "enum": []string{"wave", "night", "cheer", "rest", "ready", "proud"}},
+				"new_memories": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"memory_type": map[string]any{"type": "string", "enum": []string{"preference", "constraint", "habit", "context", "communication"}},
+							"content":     map[string]any{"type": "string"},
+						},
+						"required": []string{"memory_type", "content"},
+					},
+				},
+			},
+			"required": []string{"reply", "mood", "new_memories"},
+		}
+	}
 	if operation == "coach_greeting" {
 		return map[string]any{
 			"type": "object",

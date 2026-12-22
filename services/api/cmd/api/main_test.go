@@ -1478,3 +1478,191 @@ func TestCoachGreetingAndSummaryCommentary(t *testing.T) {
 		t.Fatalf("expected warm coach_comment acknowledging self_note, got %s", sumResp.Body.String())
 	}
 }
+
+func TestCoachChatPersistenceAndMemoryExtraction(t *testing.T) {
+	s, handler := testServer(t)
+	tokenA := installWithCode(t, handler, "EARLY-ACCESS-001")
+	tokenA2 := installWithCode(t, handler, "EARLY-ACCESS-001")
+	_, _ = s.db.Exec(`INSERT INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms) VALUES(?,?,?,100,0,1,1)`, "inv_other_kimo", tokenHash("OTHER-KIMO-CODE"), "other")
+	tokenB := installWithCode(t, handler, "OTHER-KIMO-CODE")
+
+	// Turn 1: user shares a shoulder constraint and disliked exercise.
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/coach/chat", bytes.NewBufferString(`{
+		"request_id":"chat_1",
+		"client_message_id":"msg_u_1",
+		"message":"右肩热身需要久一点，我不喜欢杠铃硬拉"
+	}`))
+	req1.Header.Set("Authorization", "Bearer "+tokenA)
+	resp1 := httptest.NewRecorder()
+	handler.ServeHTTP(resp1, req1)
+	if resp1.Code != http.StatusOK {
+		t.Fatalf("chat1 status=%d body=%s", resp1.Code, resp1.Body.String())
+	}
+	var turn1 struct {
+		UserMessage      coachChatMessagePayload `json:"user_message"`
+		AssistantMessage coachChatMessagePayload `json:"assistant_message"`
+		NewMemories      []coachMemoryPayload    `json:"new_memories"`
+		Memories         []coachMemoryPayload    `json:"memories"`
+		Source           string                  `json:"source"`
+	}
+	if err := json.Unmarshal(resp1.Body.Bytes(), &turn1); err != nil {
+		t.Fatal(err)
+	}
+	if turn1.UserMessage.ID != "msg_u_1" || turn1.AssistantMessage.Content == "" {
+		t.Fatalf("unexpected turn1 payload: %+v", turn1)
+	}
+	if len(turn1.NewMemories) < 2 {
+		t.Fatalf("expected >=2 extracted memories, got %+v", turn1.NewMemories)
+	}
+
+	// Second device sharing invite code sees chat history & memories.
+	getReq := httptest.NewRequest(http.MethodGet, "/v1/coach/chat?limit=20", nil)
+	getReq.Header.Set("Authorization", "Bearer "+tokenA2)
+	getResp := httptest.NewRecorder()
+	handler.ServeHTTP(getResp, getReq)
+	if getResp.Code != http.StatusOK {
+		t.Fatalf("get chat status=%d body=%s", getResp.Code, getResp.Body.String())
+	}
+	var hist struct {
+		Messages []coachChatMessagePayload `json:"messages"`
+		Memories []coachMemoryPayload      `json:"memories"`
+	}
+	if err := json.Unmarshal(getResp.Body.Bytes(), &hist); err != nil {
+		t.Fatal(err)
+	}
+	if len(hist.Messages) != 2 || len(hist.Memories) < 2 {
+		t.Fatalf("expected 2 messages and >=2 memories on A2, got msgs=%d mems=%d", len(hist.Messages), len(hist.Memories))
+	}
+
+	// Turn 2: asking what Kimo remembers recalls persisted memories without duplicating.
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/coach/chat", bytes.NewBufferString(`{
+		"request_id":"chat_2",
+		"message":"你记得我的哪些事？"
+	}`))
+	req2.Header.Set("Authorization", "Bearer "+tokenA2)
+	resp2 := httptest.NewRecorder()
+	handler.ServeHTTP(resp2, req2)
+	if resp2.Code != http.StatusOK {
+		t.Fatalf("chat2 status=%d body=%s", resp2.Code, resp2.Body.String())
+	}
+	var turn2 struct {
+		AssistantMessage coachChatMessagePayload `json:"assistant_message"`
+		NewMemories      []coachMemoryPayload    `json:"new_memories"`
+	}
+	if err := json.Unmarshal(resp2.Body.Bytes(), &turn2); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(turn2.AssistantMessage.Content, "右肩") || !strings.Contains(turn2.AssistantMessage.Content, "硬拉") {
+		t.Fatalf("expected recall reply, got %q", turn2.AssistantMessage.Content)
+	}
+	if len(turn2.NewMemories) != 0 {
+		t.Fatalf("expected no duplicate memories, got %+v", turn2.NewMemories)
+	}
+
+	// Other invite code is isolated.
+	getB := httptest.NewRequest(http.MethodGet, "/v1/coach/chat", nil)
+	getB.Header.Set("Authorization", "Bearer "+tokenB)
+	respB := httptest.NewRecorder()
+	handler.ServeHTTP(respB, getB)
+	if respB.Code != http.StatusOK || bytes.Contains(respB.Body.Bytes(), []byte("右肩")) {
+		t.Fatalf("expected owner isolation for tokenB, got %s", respB.Body.String())
+	}
+
+	// Clear chat keeps long-term memories intact.
+	delChat := httptest.NewRequest(http.MethodDelete, "/v1/coach/chat", nil)
+	delChat.Header.Set("Authorization", "Bearer "+tokenA)
+	delResp := httptest.NewRecorder()
+	handler.ServeHTTP(delResp, delChat)
+	if delResp.Code != http.StatusOK {
+		t.Fatalf("clear chat status=%d body=%s", delResp.Code, delResp.Body.String())
+	}
+	getAfter := httptest.NewRequest(http.MethodGet, "/v1/coach/chat", nil)
+	getAfter.Header.Set("Authorization", "Bearer "+tokenA)
+	afterResp := httptest.NewRecorder()
+	handler.ServeHTTP(afterResp, getAfter)
+	var after struct {
+		Messages []coachChatMessagePayload `json:"messages"`
+		Memories []coachMemoryPayload      `json:"memories"`
+	}
+	if err := json.Unmarshal(afterResp.Body.Bytes(), &after); err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Messages) != 0 || len(after.Memories) < 2 {
+		t.Fatalf("expected messages cleared & memories retained, got msgs=%d mems=%d", len(after.Messages), len(after.Memories))
+	}
+
+	// Memory PUT & DELETE CRUD.
+	putMem := httptest.NewRequest(http.MethodPut, "/v1/coach/memories/mem_manual_1", bytes.NewBufferString(`{
+		"memory_type":"habit",
+		"content":"每周三和周六晚上练",
+		"source":"user",
+		"confidence":1,
+		"status":"confirmed"
+	}`))
+	putMem.Header.Set("Authorization", "Bearer "+tokenA)
+	putResp := httptest.NewRecorder()
+	handler.ServeHTTP(putResp, putMem)
+	if putResp.Code != http.StatusOK {
+		t.Fatalf("put memory status=%d body=%s", putResp.Code, putResp.Body.String())
+	}
+	delMem := httptest.NewRequest(http.MethodDelete, "/v1/coach/memories/mem_manual_1", nil)
+	delMem.Header.Set("Authorization", "Bearer "+tokenA)
+	delMemResp := httptest.NewRecorder()
+	handler.ServeHTTP(delMemResp, delMem)
+	if delMemResp.Code != http.StatusOK {
+		t.Fatalf("delete memory status=%d body=%s", delMemResp.Code, delMemResp.Body.String())
+	}
+	listMem := httptest.NewRequest(http.MethodGet, "/v1/coach/memories", nil)
+	listMem.Header.Set("Authorization", "Bearer "+tokenA)
+	listMemResp := httptest.NewRecorder()
+	handler.ServeHTTP(listMemResp, listMem)
+	if listMemResp.Code != http.StatusOK || bytes.Contains(listMemResp.Body.Bytes(), []byte("mem_manual_1")) {
+		t.Fatalf("expected mem_manual_1 deleted, got %s", listMemResp.Body.String())
+	}
+}
+
+func TestCoachChatWithAIAndDeduplication(t *testing.T) {
+	stub, client := deepSeekStub(t, `{
+		"reply": "收到啦！Kimo 已经记住你更喜欢晚间训练，也避免重复记旧的。",
+		"mood": "cheer",
+		"new_memories": [
+			{"memory_type": "habit", "content": "喜欢晚上八点后训练"},
+			{"memory_type": "constraint", "content": "右肩热身需要久一点"}
+		]
+	}`, nil)
+	defer stub.Close()
+
+	s, handler := testServer(t)
+	s.ai = client
+	token := installWithCode(t, handler, "EARLY-ACCESS-001")
+
+	// Seed an existing memory via client_memories.
+	req := httptest.NewRequest(http.MethodPost, "/v1/coach/chat", bytes.NewBufferString(`{
+		"request_id":"chat_ai_1",
+		"message":"我一般晚上八点后才去健身房",
+		"client_memories":[{"id":"mem_seed_1","memory_type":"constraint","content":"右肩热身需要久一点","source":"onboarding","confidence":0.95,"status":"confirmed"}]
+	}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("ai chat status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var out struct {
+		Source      string               `json:"source"`
+		NewMemories []coachMemoryPayload `json:"new_memories"`
+		Memories    []coachMemoryPayload `json:"memories"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Source != "ai" {
+		t.Fatalf("expected source=ai, got %s", out.Source)
+	}
+	if len(out.NewMemories) != 1 || out.NewMemories[0].Content != "喜欢晚上八点后训练" {
+		t.Fatalf("expected deduplicated new memory, got %+v", out.NewMemories)
+	}
+	if len(out.Memories) != 2 {
+		t.Fatalf("expected 2 total memories (1 seeded + 1 new), got %+v", out.Memories)
+	}
+}

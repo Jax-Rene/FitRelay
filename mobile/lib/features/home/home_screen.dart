@@ -18,6 +18,7 @@ import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/coach_companion.dart';
+import '../../widgets/kimo_floating_chat.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/plan_thinking_sheet.dart';
@@ -806,7 +807,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: _CoachCompanionBanner(
                 result: _coachGreeting ?? _localGreetingForNow(),
                 tapCount: _mascotTapCount,
-                onTap: () => setState(() => _mascotTapCount++),
+                onTap: () {
+                  setState(() => _mascotTapCount++);
+                  showKimoChatSheet(
+                    context,
+                    store: _store,
+                    apiClient: _apiClient,
+                  );
+                },
               ),
             ),
             const SizedBox(height: 14),
@@ -1225,56 +1233,68 @@ class _CoachCompanionBanner extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: HandDrawnSpeechCard(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.accentSoft,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        result.tag,
-                        style: TextStyle(
-                          color: c.accent,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
+          child: GestureDetector(
+            onTap: onTap,
+            child: HandDrawnSpeechCard(
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.accentSoft,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          result.tag,
+                          style: TextStyle(
+                            color: c.accent,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '随练搭子',
+                      const SizedBox(width: 6),
+                      Text(
+                        'Kimo',
+                        style: TextStyle(
+                          color: c.muted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '聊聊 ›',
+                        style: TextStyle(
+                          color: c.accent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  SmoothReveal(
+                    child: Text(
+                      result.greeting,
+                      key: ValueKey(result.greeting),
                       style: TextStyle(
-                        color: c.muted,
-                        fontSize: 11,
+                        color: c.text,
+                        fontSize: 13,
+                        height: 1.4,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                SmoothReveal(
-                  child: Text(
-                    result.greeting,
-                    key: ValueKey(result.greeting),
-                    style: TextStyle(
-                      color: c.text,
-                      fontSize: 13,
-                      height: 1.4,
-                      fontWeight: FontWeight.w600,
-                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

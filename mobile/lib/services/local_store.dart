@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/coach_chat.dart';
 import '../models/coach_memory.dart';
 import '../models/course_pack.dart';
 import '../models/exercise_catalog.dart';
@@ -34,6 +35,9 @@ class FitRelayStore {
   static const _syncBootstrappedKey = 'server_sync_v1_bootstrapped';
   static const _restTickSoundEnabledKey = 'rest_tick_sound_enabled_v1';
   static const _coachGreetingCacheKey = 'coach_greeting_cache_v1';
+  static const _chatMessagesKey = 'kimo_chat_messages_v1';
+  static const _dirtyMemoriesKey = 'dirty_coach_memories_v1';
+  static const _deletedMemoriesKey = 'deleted_coach_memories_v1';
 
   final WorkoutHistoryStore _historyStore = WorkoutHistoryStore();
   TrainingRemoteSync? _remoteSync;
@@ -142,6 +146,28 @@ class FitRelayStore {
       ...current.where((item) => item.id != memory.id),
     ].map((item) => jsonEncode(item.toJson())).toList();
     await prefs.setStringList(_memoriesKey, updated);
+
+    final deleted = await _readStringSet(prefs, _deletedMemoriesKey);
+    deleted.remove(memory.id);
+    await _writeStringSet(prefs, _deletedMemoriesKey, deleted);
+
+    final dirty = await _readStringSet(prefs, _dirtyMemoriesKey);
+    dirty.add(memory.id);
+    await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
+    revision.value++;
+
+    final remote = _remoteSync;
+    if (remote is CoachRemoteSync) {
+      final coachRemote = remote as CoachRemoteSync;
+      try {
+        await coachRemote.upsertCoachMemory(memory);
+        final nextDirty = await _readStringSet(prefs, _dirtyMemoriesKey);
+        nextDirty.remove(memory.id);
+        await _writeStringSet(prefs, _dirtyMemoriesKey, nextDirty);
+      } catch (_) {
+        // Keep marked dirty for retry on next sync.
+      }
+    }
   }
 
   Future<void> deleteMemory(String id) async {
@@ -152,6 +178,168 @@ class FitRelayStore {
         .map((item) => jsonEncode(item.toJson()))
         .toList();
     await prefs.setStringList(_memoriesKey, updated);
+
+    final dirty = await _readStringSet(prefs, _dirtyMemoriesKey);
+    dirty.remove(id);
+    await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
+
+    final deleted = await _readStringSet(prefs, _deletedMemoriesKey);
+    deleted.add(id);
+    await _writeStringSet(prefs, _deletedMemoriesKey, deleted);
+    revision.value++;
+
+    final remote = _remoteSync;
+    if (remote is CoachRemoteSync) {
+      final coachRemote = remote as CoachRemoteSync;
+      try {
+        await coachRemote.deleteCoachMemory(id);
+        final nextDeleted = await _readStringSet(prefs, _deletedMemoriesKey);
+        nextDeleted.remove(id);
+        await _writeStringSet(prefs, _deletedMemoriesKey, nextDeleted);
+      } catch (_) {
+        // Keep marked deleted for retry on next sync.
+      }
+    }
+  }
+
+  Future<List<CoachChatMessage>> loadChatMessages() async {
+    final prefs = await SharedPreferences.getInstance();
+    final result = <CoachChatMessage>[];
+    for (final raw in prefs.getStringList(_chatMessagesKey) ?? const []) {
+      try {
+        result.add(
+          CoachChatMessage.fromJson(jsonDecode(raw) as Map<String, dynamic>),
+        );
+      } on FormatException {
+        continue;
+      } on TypeError {
+        continue;
+      }
+    }
+    result.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    return result;
+  }
+
+  Future<void> saveChatMessages(List<CoachChatMessage> messages) async {
+    final prefs = await SharedPreferences.getInstance();
+    final sorted = [...messages]
+      ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    final capped = sorted.length > 120
+        ? sorted.sublist(sorted.length - 120)
+        : sorted;
+    await prefs.setStringList(
+      _chatMessagesKey,
+      capped.map((m) => jsonEncode(m.toJson())).toList(),
+    );
+    revision.value++;
+  }
+
+  Future<void> appendChatMessages(List<CoachChatMessage> incoming) async {
+    if (incoming.isEmpty) return;
+    final current = await loadChatMessages();
+    final byId = <String, CoachChatMessage>{
+      for (final m in current) m.id: m,
+    };
+    for (final m in incoming) {
+      byId[m.id] = m;
+    }
+    await saveChatMessages(byId.values.toList());
+  }
+
+  Future<void> clearChatMessages({bool syncRemote = true}) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_chatMessagesKey);
+    revision.value++;
+    if (syncRemote) {
+      final remote = _remoteSync;
+      if (remote is CoachRemoteSync) {
+        try {
+          await (remote as CoachRemoteSync).clearCoachChat();
+        } catch (_) {}
+      }
+    }
+  }
+
+  static String _normMemContent(String raw) => raw
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s，。！？、；：,.!?;:]+'), '')
+      .trim();
+
+  Future<void> mergeMemoriesFromServer(List<CoachMemory> remoteMemories) async {
+    final prefs = await SharedPreferences.getInstance();
+    final dirty = await _readStringSet(prefs, _dirtyMemoriesKey);
+    final deleted = await _readStringSet(prefs, _deletedMemoriesKey);
+    final local = await loadMemories();
+
+    final byId = <String, CoachMemory>{};
+    final seenContents = <String>{};
+
+    for (final m in remoteMemories) {
+      if (deleted.contains(m.id)) continue;
+      final key = _normMemContent(m.content);
+      if (key.isEmpty || seenContents.contains(key)) continue;
+      byId[m.id] = m;
+      seenContents.add(key);
+    }
+    for (final m in local) {
+      if (deleted.contains(m.id)) continue;
+      if (!dirty.contains(m.id) && byId.containsKey(m.id)) continue;
+      final key = _normMemContent(m.content);
+      if (dirty.contains(m.id) || (key.isNotEmpty && !seenContents.contains(key))) {
+        byId[m.id] = m;
+        if (key.isNotEmpty) seenContents.add(key);
+      }
+    }
+    final merged = byId.values.toList()
+      ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+    await prefs.setStringList(
+      _memoriesKey,
+      merged.map((m) => jsonEncode(m.toJson())).toList(),
+    );
+    revision.value++;
+  }
+
+  Future<bool> syncCoachDataWithRemote() async {
+    final remote = _remoteSync;
+    if (remote is! CoachRemoteSync) return false;
+    final coachRemote = remote as CoachRemoteSync;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final dirty = await _readStringSet(prefs, _dirtyMemoriesKey);
+      final deleted = await _readStringSet(prefs, _deletedMemoriesKey);
+      final localMemories = await loadMemories();
+
+      for (final id in deleted.toList()) {
+        try {
+          await coachRemote.deleteCoachMemory(id);
+          deleted.remove(id);
+        } catch (_) {}
+      }
+      await _writeStringSet(prefs, _deletedMemoriesKey, deleted);
+
+      final localById = {for (final m in localMemories) m.id: m};
+      for (final id in dirty.toList()) {
+        final mem = localById[id];
+        if (mem == null) {
+          dirty.remove(id);
+          continue;
+        }
+        try {
+          await coachRemote.upsertCoachMemory(mem);
+          dirty.remove(id);
+        } catch (_) {}
+      }
+      await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
+
+      final remoteData = await coachRemote.fetchCoachChat(limit: 60);
+      await mergeMemoriesFromServer(remoteData.memories);
+      if (remoteData.messages.isNotEmpty) {
+        await appendChatMessages(remoteData.messages);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> seedInitialMemoriesFromProfile(UserProfile profile) async {
@@ -810,6 +998,7 @@ class FitRelayStore {
       await prefs.setBool(_syncBootstrappedKey, true);
       lastSyncSucceeded.value = true;
       revision.value++;
+      unawaited(syncCoachDataWithRemote());
       return true;
     } catch (_) {
       lastSyncSucceeded.value = false;
@@ -828,6 +1017,9 @@ class FitRelayStore {
     await prefs.remove(_deletedCoursePacksKey);
     await prefs.remove(_dirtyPresetsKey);
     await prefs.remove(_deletedPresetsKey);
+    await prefs.remove(_chatMessagesKey);
+    await prefs.remove(_dirtyMemoriesKey);
+    await prefs.remove(_deletedMemoriesKey);
     await prefs.remove(_syncBootstrappedKey);
     lastSyncSucceeded.value = false;
     revision.value++;
@@ -1219,6 +1411,9 @@ class FitRelayStore {
     final token = prefs.getString('access_token');
     final origin = prefs.getString('access_token_origin');
     await prefs.remove(_memoriesKey);
+    await prefs.remove(_chatMessagesKey);
+    await prefs.remove(_dirtyMemoriesKey);
+    await prefs.remove(_deletedMemoriesKey);
     await prefs.remove(_lastIntentKey);
     await prefs.remove(_activeSessionKey);
     await prefs.remove(_capabilitiesKey);
@@ -1231,6 +1426,9 @@ class FitRelayStore {
     await prefs.remove(_deletedCoursePacksKey);
     await prefs.remove(_dirtyPresetsKey);
     await prefs.remove(_deletedPresetsKey);
+    await prefs.remove(_chatMessagesKey);
+    await prefs.remove(_dirtyMemoriesKey);
+    await prefs.remove(_deletedMemoriesKey);
     await prefs.remove(_syncBootstrappedKey);
     await prefs.remove('last_completed_sets');
     await prefs.remove('last_duration_seconds');

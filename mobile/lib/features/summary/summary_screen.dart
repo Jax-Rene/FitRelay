@@ -600,7 +600,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                                   Row(
                                     children: [
                                       Text(
-                                        '搭子点评',
+                                        'Kimo 点评',
                                         style: TextStyle(
                                           color: context.colors.accent,
                                           fontSize: 11.5,
@@ -610,7 +610,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                                       if (_commentLoading) ...[
                                         const SizedBox(width: 6),
                                         Text(
-                                          '搭子正在写点评…',
+                                          'Kimo 正在写点评…',
                                           style: TextStyle(
                                             color: context.colors.muted,
                                             fontSize: 10.5,
@@ -1037,7 +1037,7 @@ class _SelfNoteSheetState extends State<_SelfNoteSheet> {
             ),
             const SizedBox(height: 6),
             Text(
-              '下次开练前，随练搭子会顺口提醒你',
+              '下次开练前，Kimo 会顺口提醒你',
               style: TextStyle(color: context.colors.muted, fontSize: 12.5),
             ),
             const SizedBox(height: 14),
