@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../models/course_pack.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/training_intent.dart';
 import '../../models/workout_plan.dart';
@@ -22,6 +23,7 @@ import '../../widgets/plan_thinking_sheet.dart';
 import '../../widgets/update_dialog.dart';
 import '../../widgets/voice_record_sheet.dart';
 import '../account/account_screen.dart';
+import '../course_packs/course_packs_screen.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../history/history_screen.dart';
 import '../plan/plan_screen.dart';
@@ -70,6 +72,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _selectedEnergy = 3;
   final Set<String> _avoidedFocus = {};
   List<WorkoutRecord> _records = const [];
+  List<WorkoutCoursePack> _coursePacks = const [];
+  late final List<WorkoutCoursePack> _starterPacks = buildStarterCoursePacks();
   ActiveWorkoutSession? _activeSession;
   TrainingIntent? _lastIntent;
   EnvironmentSnapshot? _environment;
@@ -180,6 +184,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _loadEnvironment(),
       _loadHealthData(),
     ]);
+    if (_store.hasRemoteSync) {
+      unawaited(_store.syncWithRemote());
+    }
   }
 
   Future<void> _loadHealthData({bool forceRead = false}) async {
@@ -231,12 +238,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _store.loadRecords(),
       _store.loadActiveSession(),
       _store.loadLastIntent(),
+      _store.loadCoursePacks(),
     ]);
     if (!mounted) return;
     setState(() {
       _records = results[0] as List<WorkoutRecord>;
       _activeSession = results[1] as ActiveWorkoutSession?;
       _lastIntent = results[2] as TrainingIntent?;
+      _coursePacks = results[3] as List<WorkoutCoursePack>;
       if (_controller.text.isEmpty && _lastIntent != null) {
         _controller.text = _lastIntent!.rawText;
         _selectedMinutes = _lastIntent!.availableMinutes;
@@ -372,7 +381,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           );
           if (!mounted) return;
           await Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => PlanScreen(plan: plan)),
+            MaterialPageRoute<void>(
+              builder: (_) => PlanScreen(plan: plan, store: _store),
+            ),
           );
           await _loadRecords();
       }
@@ -434,6 +445,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => SummaryScreen.fromRecord(record, store: _store),
+      ),
+    );
+    await _loadRecords();
+  }
+
+  Future<void> _launchCoursePack(
+    WorkoutCoursePack pack, {
+    required bool startImmediately,
+  }) async {
+    HapticFeedback.selectionClick();
+    final presets = await _store.loadExercisePresets();
+    final capabilities = await _store.loadCapabilities();
+    if (!mounted) return;
+    final plan = pack.toWorkoutPlan(
+      presets: presets,
+      capabilities: capabilities,
+    );
+    if (!pack.isBuiltIn) {
+      unawaited(_store.recordCoursePackUsed(pack.id));
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => startImmediately
+            ? WorkoutScreen(plan: plan, store: _store)
+            : PlanScreen(plan: plan, store: _store),
       ),
     );
     await _loadRecords();
@@ -541,6 +577,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     onLogout: widget.onLogout ?? () async {},
                                     healthService: _healthService,
                                     updateService: _updateService,
+                                    store: _store,
                                   ),
                                 ),
                               );
@@ -795,7 +832,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             subtitle: '${exerciseCatalog.length} 个标准动作',
                             onTap: () => Navigator.of(context).push<void>(
                               MaterialPageRoute(
-                                builder: (_) => const ExerciseLibraryScreen(),
+                                builder: (_) =>
+                                    ExerciseLibraryScreen(store: _store),
                               ),
                             ),
                           ),
@@ -825,6 +863,73 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(height: 26),
             StaggeredEntrance(
               index: 5,
+              child: Builder(
+                builder: (context) {
+                  final usingCustom = _coursePacks.isNotEmpty;
+                  final displayPacks = usingCustom
+                      ? _coursePacks.take(3).toList()
+                      : _starterPacks.take(3).toList();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      EditorialSectionHeader(
+                        title: '课程包',
+                        trailing: TextButton(
+                          onPressed: () async {
+                            await Navigator.of(context).push<void>(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    CoursePacksScreen(store: _store),
+                              ),
+                            );
+                            await _loadRecords();
+                          },
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            minimumSize: const Size(0, 36),
+                          ),
+                          child: const Text(
+                            '管理全部  →',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Divider(height: 1, color: context.colors.line),
+                      for (var i = 0; i < displayPacks.length; i++) ...[
+                        if (i > 0)
+                          Divider(height: 1, color: context.colors.line),
+                        _HomeCoursePackRow(
+                          pack: displayPacks[i],
+                          onTap: () => _launchCoursePack(
+                            displayPacks[i],
+                            startImmediately: false,
+                          ),
+                          onStart: () => _launchCoursePack(
+                            displayPacks[i],
+                            startImmediately: true,
+                          ),
+                        ),
+                      ],
+                      Divider(height: 1, color: context.colors.line),
+                      if (!usingCustom) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          '练完可在复盘页保存为个人课程包，也可点「管理全部」新建',
+                          style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 26),
+            StaggeredEntrance(
+              index: 6,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -861,6 +966,111 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeCoursePackRow extends StatelessWidget {
+  const _HomeCoursePackRow({
+    required this.pack,
+    required this.onTap,
+    required this.onStart,
+  });
+
+  final WorkoutCoursePack pack;
+  final VoidCallback onTap;
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final volumeLabel = pack.strengthSets > 0
+        ? '${pack.strengthSets} 组'
+        : '${pack.cardioMinutes} 分钟有氧';
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 11),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          pack.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w800,
+                            color: context.colors.text,
+                          ),
+                        ),
+                      ),
+                      if (pack.isBuiltIn) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: context.colors.accentSoft,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '推荐',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: context.colors.accent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${pack.exercises.length} 个动作 · $volumeLabel · 约 ${pack.estimatedMinutes} 分钟',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.colors.muted,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            TactilePress(
+              haptic: true,
+              child: OutlinedButton(
+                onPressed: onStart,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: context.colors.accent,
+                  side: BorderSide(
+                    color: context.colors.accent.withValues(alpha: 0.45),
+                  ),
+                  minimumSize: const Size(0, 34),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                child: const Text('开练'),
               ),
             ),
           ],

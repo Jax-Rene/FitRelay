@@ -87,16 +87,22 @@ class ExerciseCatalogEntry {
 
   bool get hasLoopAnimation => animationAsset != null;
 
-  WorkoutExercise replace(WorkoutExercise current) => WorkoutExercise(
-    slug: slug,
-    name: name,
-    sets: current.sets,
-    repsMin: repsMin,
-    repsMax: repsMax,
-    restSeconds: restSeconds,
-    loadKg: defaultLoadKg,
-    cue: cue,
-  );
+  WorkoutExercise replace(WorkoutExercise current) {
+    final cardio = category == ExerciseCategory.cardio || muscle == '有氧';
+    return WorkoutExercise(
+      itemId: current.itemId,
+      slug: slug,
+      name: name,
+      blockType: cardio ? 'cardio' : 'strength',
+      sets: cardio ? 1 : (current.isCardio ? defaultStrengthSets : current.sets),
+      repsMin: cardio ? 15 : defaultStrengthReps,
+      repsMax: cardio ? 15 : defaultStrengthReps,
+      targetDurationSeconds: cardio ? 900 : null,
+      restSeconds: cardio ? 0 : restSeconds,
+      loadKg: cardio ? 0 : defaultLoadKg,
+      cue: cue,
+    );
+  }
 }
 
 const _assetRoot = 'assets/exercise_library';

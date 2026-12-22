@@ -1,5 +1,5 @@
--- 随练 AI Go API SQLite schema v1
--- 仅保存安装授权、用量和 AI 调用元数据；不保存完整训练历史。
+-- 随练 AI Go API SQLite schema v2
+-- 保存安装授权、用量、AI 调用元数据，以及按 invite_code_id 归属的课程包与动作重量/组数预设。
 
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -84,4 +84,28 @@ CREATE TABLE IF NOT EXISTS rate_limit_counters (
     request_count INTEGER NOT NULL DEFAULT 0 CHECK (request_count >= 0),
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY(installation_id, bucket_start_ms, bucket_seconds)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS course_packs (
+    owner_key TEXT NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    exercises_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    last_used_at_ms INTEGER,
+    usage_count INTEGER NOT NULL DEFAULT 0 CHECK (usage_count >= 0),
+    PRIMARY KEY(owner_key, id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS course_packs_owner_used_idx
+ON course_packs(owner_key, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS exercise_presets (
+    owner_key TEXT NOT NULL,
+    exercise_slug TEXT NOT NULL,
+    load_kg REAL,
+    sets INTEGER,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY(owner_key, exercise_slug)
 ) STRICT;

@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preferences.dart';
+import '../../models/exercise_preset.dart';
+import '../../models/workout_plan.dart';
+import '../../models/workout_record.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
@@ -41,6 +44,8 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   ExerciseEquipment? _equipment;
   String _query = '';
   ExercisePreferences _prefs = const ExercisePreferences();
+  Map<String, ExerciseTrainingPreset> _presets = const {};
+  Map<String, ExerciseCapability> _capabilities = const {};
 
   @override
   void initState() {
@@ -70,9 +75,17 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   }
 
   Future<void> _loadPrefs() async {
-    final prefs = await _store.loadExercisePreferences();
+    final results = await Future.wait([
+      _store.loadExercisePreferences(),
+      _store.loadExercisePresets(),
+      _store.loadCapabilities(),
+    ]);
     if (!mounted) return;
-    setState(() => _prefs = prefs);
+    setState(() {
+      _prefs = results[0] as ExercisePreferences;
+      _presets = results[1] as Map<String, ExerciseTrainingPreset>;
+      _capabilities = results[2] as Map<String, ExerciseCapability>;
+    });
   }
 
   List<ExerciseCatalogEntry> get _results {
@@ -431,6 +444,8 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                         isFrequent: _prefs.isFrequent(results[index].slug),
                         usageCount: _prefs.usageCount(results[index].slug),
                         isDisliked: _prefs.isDisliked(results[index].slug),
+                        preset: _presets[results[index].slug],
+                        capability: _capabilities[results[index].slug],
                         onTap: () => _showDetails(results[index]),
                         onSelect: widget.selectionMode
                             ? () => Navigator.pop(context, results[index])
@@ -482,6 +497,8 @@ class ExerciseDetailScreen extends StatefulWidget {
 class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   ExercisePreferences _prefs = const ExercisePreferences();
+  ExerciseTrainingPreset? _preset;
+  ExerciseCapability? _capability;
 
   @override
   void initState() {
@@ -497,9 +514,134 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
   }
 
   Future<void> _loadPrefs() async {
-    final prefs = await _store.loadExercisePreferences();
+    final results = await Future.wait([
+      _store.loadExercisePreferences(),
+      _store.loadExercisePresets(),
+      _store.loadCapabilities(),
+    ]);
     if (!mounted) return;
-    setState(() => _prefs = prefs);
+    final presets = results[1] as Map<String, ExerciseTrainingPreset>;
+    final caps = results[2] as Map<String, ExerciseCapability>;
+    setState(() {
+      _prefs = results[0] as ExercisePreferences;
+      _preset = presets[widget.entry.slug];
+      _capability = caps[widget.entry.slug];
+    });
+  }
+
+  Future<void> _editPreset() async {
+    final entry = widget.entry;
+    final existingPreset = _preset;
+    final existingCap = _capability;
+    var sets = (existingPreset?.sets ?? defaultStrengthSets).clamp(1, 8);
+    var load = existingPreset?.loadKg ??
+        ((existingCap != null && existingCap.lastLoadKg > 0)
+            ? existingCap.lastLoadKg
+            : entry.defaultLoadKg);
+    var step = load < 20 ? 2.5 : 5.0;
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: context.colors.panel,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '常用重量与组数',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: context.colors.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${entry.name} · 默认 $defaultStrengthSets 组 × $defaultStrengthReps 次',
+                  style: TextStyle(color: context.colors.muted, fontSize: 12),
+                ),
+                const SizedBox(height: 18),
+                _PresetAdjustRow(
+                  label: '训练组数',
+                  value: '$sets 组',
+                  onMinus: () =>
+                      setSheetState(() => sets = (sets - 1).clamp(1, 8)),
+                  onPlus: () =>
+                      setSheetState(() => sets = (sets + 1).clamp(1, 8)),
+                ),
+                const SizedBox(height: 10),
+                _PresetAdjustRow(
+                  label: '常用重量',
+                  value: '${_fmtPresetWeight(load)} kg',
+                  onMinus: () => setSheetState(
+                    () => load = (load - step).clamp(0.0, 500.0).toDouble(),
+                  ),
+                  onPlus: () => setSheetState(
+                    () => load = (load + step).clamp(0.0, 500.0).toDouble(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  children: [1.0, 2.5, 5.0].map((candidate) {
+                    return ChoiceChip(
+                      label: Text('步进 ${_fmtPresetWeight(candidate)} kg'),
+                      selected: step == candidate,
+                      onSelected: (_) => setSheetState(() => step = candidate),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    if (existingPreset != null) ...[
+                      Expanded(
+                        flex: 2,
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.pop(sheetContext, 'reset'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(48),
+                          ),
+                          child: const Text('恢复默认'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(
+                      flex: 3,
+                      child: FilledButton(
+                        onPressed: () => Navigator.pop(sheetContext, 'save'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: context.colors.accent,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        child: const Text('保存设定'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'reset') {
+      await _store.clearExercisePreset(entry.slug);
+    } else if (action == 'save') {
+      await _store.saveExercisePreset(
+        slug: entry.slug,
+        loadKg: load,
+        sets: sets,
+      );
+    }
+    await _loadPrefs();
   }
 
   Future<void> _toggleFrequent() async {
@@ -589,6 +731,58 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
                 ),
               ],
             ),
+            if (!isCardioExercise(entry.slug)) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                decoration: BoxDecoration(
+                  border: Border.symmetric(
+                    horizontal: BorderSide(color: context.colors.line),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '常用重量与组数',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: context.colors.text,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _presetSummaryLabel(),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: _effectivePresetWeight() > 0 ||
+                                      _preset?.sets != null
+                                  ? context.colors.accent
+                                  : context.colors.muted,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    OutlinedButton(
+                      onPressed: _editPreset,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('设置', style: TextStyle(fontSize: 12.5)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 22),
             const EditorialSectionHeader(
               title: '发力肌群',
@@ -675,6 +869,70 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
       ),
     );
   }
+
+  double _effectivePresetWeight() {
+    if (_preset?.loadKg != null) return _preset!.loadKg!;
+    if (_capability != null && _capability!.lastLoadKg > 0) {
+      return _capability!.lastLoadKg;
+    }
+    return 0.0;
+  }
+
+  String _presetSummaryLabel() {
+    final sets = _preset?.sets ?? defaultStrengthSets;
+    final weight = _effectivePresetWeight();
+    final weightText = weight > 0 ? '${_fmtPresetWeight(weight)} kg' : '未设重量';
+    return '$weightText · $sets 组 × $defaultStrengthReps 次';
+  }
+}
+
+String _fmtPresetWeight(double value) =>
+    value % 1 == 0 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
+
+class _PresetAdjustRow extends StatelessWidget {
+  const _PresetAdjustRow({
+    required this.label,
+    required this.value,
+    required this.onMinus,
+    required this.onPlus,
+  });
+
+  final String label;
+  final String value;
+  final VoidCallback onMinus;
+  final VoidCallback onPlus;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+    decoration: BoxDecoration(
+      color: context.colors.panelSoft,
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        IconButton(onPressed: onMinus, icon: const Icon(Icons.remove)),
+        SizedBox(
+          width: 78,
+          child: Text(
+            value,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontFeatures: AppTextStyles.tabular,
+            ),
+          ),
+        ),
+        IconButton(onPressed: onPlus, icon: const Icon(Icons.add)),
+      ],
+    ),
+  );
 }
 
 class _PreferenceToggleButton extends StatelessWidget {
@@ -1286,6 +1544,8 @@ class _ExerciseCard extends StatelessWidget {
     required this.isFrequent,
     required this.usageCount,
     required this.isDisliked,
+    this.preset,
+    this.capability,
     required this.onTap,
     required this.onSelect,
   });
@@ -1295,6 +1555,8 @@ class _ExerciseCard extends StatelessWidget {
   final bool isFrequent;
   final int usageCount;
   final bool isDisliked;
+  final ExerciseTrainingPreset? preset;
+  final ExerciseCapability? capability;
   final VoidCallback onTap;
   final VoidCallback? onSelect;
 
@@ -1411,7 +1673,7 @@ class _ExerciseCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${entry.repsMin}–${entry.repsMax} 次 · 休 ${entry.restSeconds} 秒',
+                  _metaLabel(),
                   style: TextStyle(
                     color: context.colors.accent,
                     fontSize: 12,
@@ -1439,6 +1701,24 @@ class _ExerciseCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String _metaLabel() {
+    final isCardio =
+        entry.category == ExerciseCategory.cardio || entry.muscle == '有氧';
+    if (isCardio) {
+      return '有氧训练 · 按时长记录';
+    }
+    final sets = preset?.sets ?? defaultStrengthSets;
+    final weight = (preset?.loadKg != null && preset!.loadKg! > 0)
+        ? preset!.loadKg!
+        : (capability != null && capability!.lastLoadKg > 0
+              ? capability!.lastLoadKg
+              : 0.0);
+    if (weight > 0) {
+      return '${_fmtPresetWeight(weight)} kg · $sets 组 × $defaultStrengthReps 次';
+    }
+    return '$sets 组 × $defaultStrengthReps 次 · 休 ${entry.restSeconds} 秒';
   }
 }
 

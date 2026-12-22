@@ -28,6 +28,17 @@ type server struct {
 	transcriber audioTranscriber
 }
 
+type exerciseCapabilityInput struct {
+	ExerciseSlug  string  `json:"exercise_slug"`
+	LastLoadKG    float64 `json:"last_load_kg"`
+	LastReps      int     `json:"last_reps"`
+	LastSets      int     `json:"last_sets,omitempty"`
+	PreferredSets int     `json:"preferred_sets,omitempty"`
+	TypicalEffort string  `json:"typical_effort"`
+	Confidence    float64 `json:"confidence"`
+	Source        string  `json:"source,omitempty"`
+}
+
 type planRequest struct {
 	RequestID string         `json:"request_id"`
 	Locale    string         `json:"locale"`
@@ -42,19 +53,14 @@ type planRequest struct {
 		WantedFocus          []string         `json:"wanted_focus"`
 		AvoidedFocus         []string         `json:"avoided_focus"`
 	} `json:"checkin"`
-	MuscleStates         []map[string]any `json:"muscle_states"`
-	ExerciseCapabilities []struct {
-		ExerciseSlug  string  `json:"exercise_slug"`
-		LastLoadKG    float64 `json:"last_load_kg"`
-		LastReps      int     `json:"last_reps"`
-		TypicalEffort string  `json:"typical_effort"`
-		Confidence    float64 `json:"confidence"`
-	} `json:"exercise_capabilities"`
-	HealthContext            map[string]any `json:"health_context,omitempty"`
-	FrequentExerciseSlugs    []string       `json:"frequent_exercise_slugs,omitempty"`
-	DislikedExerciseSlugs    []string       `json:"disliked_exercise_slugs,omitempty"`
-	PreferredSetsPerExercise int            `json:"preferred_sets_per_exercise,omitempty"`
-	AvailableExerciseSlugs   []string       `json:"available_exercise_slugs"`
+	MuscleStates             []map[string]any          `json:"muscle_states"`
+	ExerciseCapabilities     []exerciseCapabilityInput `json:"exercise_capabilities"`
+	HealthContext            map[string]any            `json:"health_context,omitempty"`
+	FrequentExerciseSlugs    []string                  `json:"frequent_exercise_slugs,omitempty"`
+	DislikedExerciseSlugs    []string                  `json:"disliked_exercise_slugs,omitempty"`
+	PreferredSetsPerExercise int                       `json:"preferred_sets_per_exercise,omitempty"`
+	PreferredRepsPerSet      int                       `json:"preferred_reps_per_set,omitempty"`
+	AvailableExerciseSlugs   []string                  `json:"available_exercise_slugs"`
 }
 
 type adjustRequest struct {
@@ -68,9 +74,12 @@ type adjustRequest struct {
 		AvoidArea        string `json:"avoid_area"`
 		RawText          string `json:"raw_text"`
 	} `json:"adjustment"`
-	FrequentExerciseSlugs  []string `json:"frequent_exercise_slugs,omitempty"`
-	DislikedExerciseSlugs  []string `json:"disliked_exercise_slugs,omitempty"`
-	AvailableExerciseSlugs []string `json:"available_exercise_slugs"`
+	ExerciseCapabilities     []exerciseCapabilityInput `json:"exercise_capabilities,omitempty"`
+	FrequentExerciseSlugs    []string                  `json:"frequent_exercise_slugs,omitempty"`
+	DislikedExerciseSlugs    []string                  `json:"disliked_exercise_slugs,omitempty"`
+	PreferredSetsPerExercise int                       `json:"preferred_sets_per_exercise,omitempty"`
+	PreferredRepsPerSet      int                       `json:"preferred_reps_per_set,omitempty"`
+	AvailableExerciseSlugs   []string                  `json:"available_exercise_slugs"`
 }
 
 type summaryRequest struct {
@@ -160,6 +169,13 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/coach/summaries", s.withAuth(s.summary))
 	mux.HandleFunc("POST /v1/coach/transcribe", s.withAuth(s.transcribe))
 	mux.HandleFunc("GET /v1/coach/transcribe/live", s.liveTranscribe)
+	mux.HandleFunc("GET /v1/course-packs", s.withAuth(s.listCoursePacks))
+	mux.HandleFunc("PUT /v1/course-packs/{id}", s.withAuth(s.upsertCoursePack))
+	mux.HandleFunc("PATCH /v1/course-packs/{id}", s.withAuth(s.patchCoursePack))
+	mux.HandleFunc("DELETE /v1/course-packs/{id}", s.withAuth(s.deleteCoursePack))
+	mux.HandleFunc("GET /v1/exercise-presets", s.withAuth(s.listExercisePresets))
+	mux.HandleFunc("PUT /v1/exercise-presets/{slug}", s.withAuth(s.upsertExercisePreset))
+	mux.HandleFunc("DELETE /v1/exercise-presets/{slug}", s.withAuth(s.deleteExercisePreset))
 	return cors(mux)
 }
 
@@ -270,7 +286,7 @@ func (s *server) demoStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>随练 API 状态</title><style>
-	:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f6f6f3;color:#141413;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.wrap{max-width:860px;margin:0 auto;padding:56px 24px}.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:18px;letter-spacing:-.02em}.logo{display:grid;width:38px;height:38px;place-items:center;border-radius:10px;background:#fff;border:1px solid #e5e5df}.ok{margin:56px 0 20px;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:#e9f5ef;color:#2a7b57;font-size:12px;font-weight:600;letter-spacing:.04em}.hero{font-size:44px;line-height:1.12;letter-spacing:-.035em;margin:0;max-width:640px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:36px}.card{padding:20px;border:1px solid #e5e5df;border-radius:14px;background:#fff}.card b{display:block;font-size:24px;color:#141413;font-variant-numeric:tabular-nums}.card span{display:block;margin-top:6px;color:#6e6e68;font-size:12px}.routes{margin-top:20px;padding:24px;border-radius:14px;background:#fff;border:1px solid #e5e5df}.routes h2{margin:0 0 12px;font-size:14px;color:#6e6e68;font-weight:600}.route{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid #efefea;color:#141413}.route code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#d94f2a}.route span{color:#6e6e68;font-size:13px}.footer{margin-top:20px;color:#6e6e68;font-size:12px;line-height:1.6}@media(max-width:650px){.hero{font-size:32px}.grid{grid-template-columns:1fr}.wrap{padding-top:32px}}</style></head><body><main class="wrap"><div class="brand"><span class="logo"><svg viewBox="0 0 100 100" width="24" height="24" aria-hidden="true"><polygon points="46.25,20 58.25,20 39.25,80 27.25,80" fill="#141413"/><polygon points="60.75,35 72.75,35 58.5,80 46.5,80" fill="#D94F2A"/></svg></span>随练 · API</div><div class="ok">● SERVICE HEALTHY</div><h1 class="hero">服务运行正常，<br>已准备好连接客户端。</h1><section class="grid"><div class="card"><b>OK</b><span>健康检查</span></div><div class="card"><b>%d</b><span>安装记录</span></div><div class="card"><b>SQLite</b><span>元数据存储</span></div></section><section class="routes"><h2>可用接口</h2><div class="route"><code>POST /v1/installations</code><span>API Key 验证</span></div><div class="route"><code>POST /v1/coach/plans</code><span>生成计划</span></div><div class="route"><code>POST /v1/coach/adjustments</code><span>调整计划</span></div><div class="route"><code>POST /v1/coach/summaries</code><span>事实总结</span></div><div class="route"><code>POST /v1/coach/transcribe</code><span>语音转写</span></div><div class="route"><code>GET /v1/app/version</code><span>检查更新</span></div><div class="route"><code>GET /v1/app/download</code><span>下载安装包</span></div></section><p class="footer">计划引擎：%s<br>语音转写：%s</p></main></body></html>`, installations, aiStatus, voiceStatus)
+	:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f6f6f3;color:#141413;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.wrap{max-width:860px;margin:0 auto;padding:56px 24px}.brand{display:flex;align-items:center;gap:12px;font-weight:700;font-size:18px;letter-spacing:-.02em}.logo{display:grid;width:38px;height:38px;place-items:center;border-radius:10px;background:#fff;border:1px solid #e5e5df}.ok{margin:56px 0 20px;display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:#e9f5ef;color:#2a7b57;font-size:12px;font-weight:600;letter-spacing:.04em}.hero{font-size:44px;line-height:1.12;letter-spacing:-.035em;margin:0;max-width:640px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:36px}.card{padding:20px;border:1px solid #e5e5df;border-radius:14px;background:#fff}.card b{display:block;font-size:24px;color:#141413;font-variant-numeric:tabular-nums}.card span{display:block;margin-top:6px;color:#6e6e68;font-size:12px}.routes{margin-top:20px;padding:24px;border-radius:14px;background:#fff;border:1px solid #e5e5df}.routes h2{margin:0 0 12px;font-size:14px;color:#6e6e68;font-weight:600}.route{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid #efefea;color:#141413}.route code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:#d94f2a}.route span{color:#6e6e68;font-size:13px}.footer{margin-top:20px;color:#6e6e68;font-size:12px;line-height:1.6}@media(max-width:650px){.hero{font-size:32px}.grid{grid-template-columns:1fr}.wrap{padding-top:32px}}</style></head><body><main class="wrap"><div class="brand"><span class="logo"><svg viewBox="0 0 100 100" width="24" height="24" aria-hidden="true"><polygon points="46.25,20 58.25,20 39.25,80 27.25,80" fill="#141413"/><polygon points="60.75,35 72.75,35 58.5,80 46.5,80" fill="#D94F2A"/></svg></span>随练 · API</div><div class="ok">● SERVICE HEALTHY</div><h1 class="hero">服务运行正常，<br>已准备好连接客户端。</h1><section class="grid"><div class="card"><b>OK</b><span>健康检查</span></div><div class="card"><b>%d</b><span>安装记录</span></div><div class="card"><b>SQLite</b><span>元数据存储</span></div></section><section class="routes"><h2>可用接口</h2><div class="route"><code>POST /v1/installations</code><span>API Key 验证</span></div><div class="route"><code>POST /v1/coach/plans</code><span>生成计划</span></div><div class="route"><code>POST /v1/coach/adjustments</code><span>调整计划</span></div><div class="route"><code>POST /v1/coach/summaries</code><span>事实总结</span></div><div class="route"><code>POST /v1/coach/transcribe</code><span>语音转写</span></div><div class="route"><code>GET/PUT/PATCH/DELETE /v1/course-packs</code><span>课程包云端存储</span></div><div class="route"><code>GET/PUT/DELETE /v1/exercise-presets</code><span>动作重量与组数记忆</span></div><div class="route"><code>GET /v1/app/version</code><span>检查更新</span></div><div class="route"><code>GET /v1/app/download</code><span>下载安装包</span></div></section><p class="footer">计划引擎：%s<br>语音转写：%s</p></main></body></html>`, installations, aiStatus, voiceStatus)
 }
 
 func (s *server) install(w http.ResponseWriter, r *http.Request) {
@@ -361,15 +377,7 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 				allowed[slug] = true
 			}
 		}
-		knownCaps := make(map[string]knownCapability, len(request.ExerciseCapabilities))
-		for _, capability := range request.ExerciseCapabilities {
-			if capability.LastLoadKG > 0 {
-				knownCaps[capability.ExerciseSlug] = knownCapability{
-					LastLoadKG:    capability.LastLoadKG,
-					TypicalEffort: capability.TypicalEffort,
-				}
-			}
-		}
+		knownCaps := buildKnownCapabilities(request.ExerciseCapabilities)
 		repaired := false
 		if err == nil {
 			repaired, err = validateAIPlan(&aiPlan, request.Checkin.AvailableMinutes, allowed, knownCaps)
@@ -426,7 +434,8 @@ func (s *server) adjust(w http.ResponseWriter, r *http.Request) {
 		}
 		repaired := false
 		if err == nil && len(allowed) > 0 {
-			repaired, err = validateAIPlan(&aiPlan, minutes, allowed, nil)
+			knownCaps := buildKnownCapabilities(request.ExerciseCapabilities)
+			repaired, err = validateAIPlan(&aiPlan, minutes, allowed, knownCaps)
 		}
 		if err == nil {
 			source := "ai"
@@ -691,8 +700,28 @@ func completedSlugsFromPlan(plan map[string]any, completedItemIDs []string) map[
 	return result
 }
 
+func buildKnownCapabilities(items []exerciseCapabilityInput) map[string]knownCapability {
+	if len(items) == 0 {
+		return nil
+	}
+	knownCaps := make(map[string]knownCapability, len(items))
+	for _, capability := range items {
+		if capability.LastLoadKG > 0 {
+			knownCaps[capability.ExerciseSlug] = knownCapability{
+				LastLoadKG:    capability.LastLoadKG,
+				TypicalEffort: capability.TypicalEffort,
+				IsUserPreset:  capability.Source == "user_preset",
+			}
+		}
+	}
+	return knownCaps
+}
+
 func deterministicPlanForRequest(request planRequest) map[string]any {
-	if len(request.DislikedExerciseSlugs) == 0 && request.PreferredSetsPerExercise <= 0 {
+	if len(request.DislikedExerciseSlugs) == 0 &&
+		request.PreferredSetsPerExercise <= 0 &&
+		request.PreferredRepsPerSet <= 0 &&
+		len(request.ExerciseCapabilities) == 0 {
 		return deterministicPlan(request.Checkin.AvailableMinutes)
 	}
 	minutes := request.Checkin.AvailableMinutes
@@ -704,12 +733,52 @@ func deterministicPlanForRequest(request planRequest) map[string]any {
 	if preferredSets > 5 {
 		preferredSets = 5
 	}
+	preferredReps := request.PreferredRepsPerSet
+	if preferredReps <= 0 {
+		preferredReps = 12
+	}
+	if preferredReps > 30 {
+		preferredReps = 30
+	}
+	capsBySlug := make(map[string]exerciseCapabilityInput, len(request.ExerciseCapabilities))
+	for _, capItem := range request.ExerciseCapabilities {
+		if slug := strings.TrimSpace(capItem.ExerciseSlug); slug != "" {
+			capsBySlug[slug] = capItem
+		}
+	}
+	applyCap := func(item map[string]any) {
+		slug, _ := item["exercise_slug"].(string)
+		capItem, ok := capsBySlug[slug]
+		if !ok {
+			return
+		}
+		if capItem.PreferredSets > 0 {
+			sets := capItem.PreferredSets
+			if sets > 8 {
+				sets = 8
+			}
+			item["sets"] = sets
+		}
+		if capItem.LastLoadKG > 0 {
+			item["suggested_load_kg"] = capItem.LastLoadKG
+			if capItem.Source == "user_preset" {
+				item["load_basis"] = "user_input"
+			} else {
+				item["load_basis"] = "previous_session"
+			}
+		}
+	}
 	base := []map[string]any{
-		{"item_id": "item_1", "order_index": 0, "block_type": "strength", "exercise_slug": "leg_press", "sets": preferredSets, "reps_min": 10, "reps_max": 12, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 65, "load_basis": "conservative_adjustment", "cue": "腰臀贴紧靠背，膝盖与脚尖方向一致。", "alternative_slugs": []string{"machine_leg_extension"}},
-		{"item_id": "item_2", "order_index": 1, "block_type": "strength", "exercise_slug": "machine_chest_press", "sets": preferredSets, "reps_min": 8, "reps_max": 12, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 30, "load_basis": "explore", "cue": "肩胛稳定，不耸肩。", "alternative_slugs": []string{"dumbbell_bench_press"}},
-		{"item_id": "item_3", "order_index": 2, "block_type": "strength", "exercise_slug": "lat_pulldown", "sets": preferredSets, "reps_min": 10, "reps_max": 12, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 40, "load_basis": "previous_session", "cue": "拉向锁骨附近，避免大幅后仰。", "alternative_slugs": []string{"assisted_pull_up"}},
-		{"item_id": "item_4", "order_index": 3, "block_type": "strength", "exercise_slug": "machine_leg_curl", "sets": preferredSets, "reps_min": 10, "reps_max": 15, "target_rir": 3, "rest_seconds": 75, "suggested_load_kg": 25, "load_basis": "explore", "cue": "控制回程，不要快速弹回。", "alternative_slugs": []string{"seated_leg_curl"}},
+		{"item_id": "item_1", "order_index": 0, "block_type": "strength", "exercise_slug": "leg_press", "sets": preferredSets, "reps_min": preferredReps, "reps_max": preferredReps, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 65, "load_basis": "conservative_adjustment", "cue": "腰臀贴紧靠背，膝盖与脚尖方向一致。", "alternative_slugs": []string{"machine_leg_extension"}},
+		{"item_id": "item_2", "order_index": 1, "block_type": "strength", "exercise_slug": "machine_chest_press", "sets": preferredSets, "reps_min": preferredReps, "reps_max": preferredReps, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 30, "load_basis": "explore", "cue": "肩胛稳定，不耸肩。", "alternative_slugs": []string{"dumbbell_bench_press"}},
+		{"item_id": "item_3", "order_index": 2, "block_type": "strength", "exercise_slug": "lat_pulldown", "sets": preferredSets, "reps_min": preferredReps, "reps_max": preferredReps, "target_rir": 3, "rest_seconds": 90, "suggested_load_kg": 40, "load_basis": "previous_session", "cue": "拉向锁骨附近，避免大幅后仰。", "alternative_slugs": []string{"assisted_pull_up"}},
+		{"item_id": "item_4", "order_index": 3, "block_type": "strength", "exercise_slug": "machine_leg_curl", "sets": preferredSets, "reps_min": preferredReps, "reps_max": preferredReps, "target_rir": 3, "rest_seconds": 75, "suggested_load_kg": 25, "load_basis": "explore", "cue": "控制回程，不要快速弹回。", "alternative_slugs": []string{"seated_leg_curl"}},
 		{"item_id": "item_5", "order_index": 4, "block_type": "cardio", "exercise_slug": "incline_treadmill_walk", "sets": 1, "target_duration_seconds": 600, "target_rir": 3, "rest_seconds": 0, "load_basis": "explore", "cue": "保持能够说完整句子的强度。", "alternative_slugs": []string{"elliptical"}},
+	}
+	for _, item := range base {
+		if item["block_type"] == "strength" {
+			applyCap(item)
+		}
 	}
 	filtered := make([]map[string]any, 0, len(base))
 	for _, item := range base {
@@ -760,12 +829,14 @@ func deterministicPlanForRequest(request planRequest) map[string]any {
 			if dislikedSet[slug] {
 				continue
 			}
-			selected = append(selected, map[string]any{
+			fallbackItem := map[string]any{
 				"item_id": "item_1", "order_index": 0, "block_type": "strength",
-				"exercise_slug": slug, "sets": preferredSets, "reps_min": 10, "reps_max": 12,
+				"exercise_slug": slug, "sets": preferredSets, "reps_min": preferredReps, "reps_max": preferredReps,
 				"target_rir": 3, "rest_seconds": 90, "load_basis": "explore",
 				"cue": "动作稳定、全程可控。", "alternative_slugs": []string{},
-			})
+			}
+			applyCap(fallbackItem)
+			selected = append(selected, fallbackItem)
 			break
 		}
 	}
@@ -807,42 +878,63 @@ func deterministicPlan(minutes int) map[string]any {
 	return map[string]any{"plan_id": "plan_" + randomToken(10), "title": "恢复型全身力量 + 有氧", "session_type": "recovery_full_body", "goal_summary": "重新覆盖主要肌群，找回动作节奏，不做补偿性加量。", "coach_message": "今天把强度留在还有约 3 次余力，动作稳定优先。", "estimated_minutes": estimatedMinutes, "intensity_guidance": "每组保留约 3 次余力；动作稳定优先。", "exercises": all[:count]}
 }
 
-func (s *server) authenticateRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (s *server) authenticateRequestWithOwner(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if strings.TrimSpace(token) == "" {
 		token = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
 	if token == "" {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "缺少访问凭证。", "", false)
-		return "", false
+		return "", "", false
 	}
-	var id string
-	if err := s.db.QueryRow(`SELECT id FROM installations WHERE token_hash=? AND status='active'`, tokenHash(token)).Scan(&id); err != nil {
+	var id, inviteCodeID string
+	if err := s.db.QueryRow(`SELECT id, COALESCE(invite_code_id, '') FROM installations WHERE token_hash=? AND status='active'`, tokenHash(token)).Scan(&id, &inviteCodeID); err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "访问凭证无效。", "", false)
-		return "", false
+		return "", "", false
 	}
 	now := time.Now().UnixMilli()
 	if !s.allowRateLimit(id, now) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "请求过于频繁，请稍后再试。", "", true)
-		return "", false
+		return "", "", false
 	}
 	_, _ = s.db.Exec(`UPDATE installations SET last_seen_at_ms=? WHERE id=?`, now, id)
-	return id, true
+	ownerKey := inviteCodeID
+	if ownerKey == "" {
+		ownerKey = id
+	}
+	return id, ownerKey, true
+}
+
+func (s *server) authenticateRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, _, ok := s.authenticateRequestWithOwner(w, r)
+	return id, ok
 }
 
 func (s *server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := s.authenticateRequest(w, r)
+		id, ownerKey, ok := s.authenticateRequestWithOwner(w, r)
 		if !ok {
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), installationIDKey{}, id)))
+		ctx := context.WithValue(r.Context(), installationIDKey{}, id)
+		ctx = context.WithValue(ctx, ownerKeyCtxKey{}, ownerKey)
+		next(w, r.WithContext(ctx))
 	}
 }
 
+func ownerKeyFromContext(r *http.Request) string {
+	if owner, ok := r.Context().Value(ownerKeyCtxKey{}).(string); ok && owner != "" {
+		return owner
+	}
+	if id, ok := r.Context().Value(installationIDKey{}).(string); ok {
+		return id
+	}
+	return ""
+}
+
 func (s *server) allowRateLimit(installationID string, nowMs int64) bool {
-	perMin := envInt("RATE_LIMIT_PER_MIN", 30)
-	perDay := envInt("RATE_LIMIT_PER_DAY", 200)
+	perMin := envInt("RATE_LIMIT_PER_MIN", 60)
+	perDay := envInt("RATE_LIMIT_PER_DAY", 1000)
 	if !s.bumpRateBucket(installationID, nowMs, 60, perMin) {
 		return false
 	}
@@ -883,6 +975,7 @@ func envInt(key string, fallback int) int {
 }
 
 type installationIDKey struct{}
+type ownerKeyCtxKey struct{}
 
 func (s *server) recordAIRunWithProvider(r *http.Request, requestID, endpoint, provider, model, status string, latency time.Duration) {
 	installationID, _ := r.Context().Value(installationIDKey{}).(string)
@@ -970,7 +1063,10 @@ func migrate(db *sql.DB) error {
 	CREATE TABLE IF NOT EXISTS invite_codes(id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT '', max_activations INTEGER NOT NULL DEFAULT 1, activation_count INTEGER NOT NULL DEFAULT 0, expires_at_ms INTEGER, revoked_at_ms INTEGER, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
 	CREATE TABLE IF NOT EXISTS installations(id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, invite_code_id TEXT, status TEXT NOT NULL DEFAULT 'active', app_platform TEXT NOT NULL, app_version TEXT NOT NULL, created_at_ms INTEGER NOT NULL, last_seen_at_ms INTEGER NOT NULL);
 	CREATE TABLE IF NOT EXISTS rate_limit_counters(installation_id TEXT NOT NULL, bucket_start_ms INTEGER NOT NULL, bucket_seconds INTEGER NOT NULL, request_count INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(installation_id, bucket_start_ms, bucket_seconds));
-	CREATE TABLE IF NOT EXISTS ai_runs(id TEXT PRIMARY KEY, installation_id TEXT, request_id TEXT NOT NULL UNIQUE, endpoint TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', prompt_version TEXT NOT NULL DEFAULT 'v1', status TEXT NOT NULL, validation_status TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, retry_count INTEGER NOT NULL DEFAULT 0, error_code TEXT, request_fingerprint TEXT, created_at_ms INTEGER NOT NULL, completed_at_ms INTEGER);`)
+	CREATE TABLE IF NOT EXISTS ai_runs(id TEXT PRIMARY KEY, installation_id TEXT, request_id TEXT NOT NULL UNIQUE, endpoint TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', prompt_version TEXT NOT NULL DEFAULT 'v1', status TEXT NOT NULL, validation_status TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, retry_count INTEGER NOT NULL DEFAULT 0, error_code TEXT, request_fingerprint TEXT, created_at_ms INTEGER NOT NULL, completed_at_ms INTEGER);
+	CREATE TABLE IF NOT EXISTS course_packs(owner_key TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, exercises_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, last_used_at_ms INTEGER, usage_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner_key, id));
+	CREATE INDEX IF NOT EXISTS course_packs_owner_used_idx ON course_packs(owner_key, COALESCE(last_used_at_ms, updated_at_ms) DESC);
+	CREATE TABLE IF NOT EXISTS exercise_presets(owner_key TEXT NOT NULL, exercise_slug TEXT NOT NULL, load_kg REAL, sets INTEGER, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(owner_key, exercise_slug));`)
 	if err != nil {
 		return err
 	}
@@ -1098,6 +1194,7 @@ func writeError(w http.ResponseWriter, status int, code, message, requestID stri
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

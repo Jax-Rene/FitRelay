@@ -84,6 +84,9 @@ void main() {
   testWidgets('ExerciseDetailScreen renders muscle highlight card and legend', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(430, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light,

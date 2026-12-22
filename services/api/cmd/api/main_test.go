@@ -1078,3 +1078,275 @@ func TestAIPlanRuneValidationExtraFieldsAndGeminiEnvIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestPlanRespectsRememberedExercisePresetsAndDefault12Reps(t *testing.T) {
+	t.Run("deterministic fallback applies 12 reps, 4 sets, and user preset", func(t *testing.T) {
+		var req planRequest
+		req.RequestID = "req_preset_fallback"
+		req.Checkin.AvailableMinutes = 40
+		req.Checkin.EnergyLevel = 3
+		req.PreferredSetsPerExercise = 4
+		req.PreferredRepsPerSet = 12
+		req.ExerciseCapabilities = []exerciseCapabilityInput{
+			{
+				ExerciseSlug:  "machine_chest_press",
+				LastLoadKG:    45,
+				LastReps:      12,
+				PreferredSets: 5,
+				TypicalEffort: "heavy",
+				Source:        "user_preset",
+			},
+		}
+
+		plan := deterministicPlanForRequest(req)
+		exercises, ok := plan["exercises"].([]map[string]any)
+		if !ok || len(exercises) == 0 {
+			t.Fatalf("unexpected exercises: %#v", plan["exercises"])
+		}
+		var foundChest bool
+		for _, ex := range exercises {
+			if ex["block_type"] != "strength" {
+				continue
+			}
+			if ex["reps_min"] != 12 || ex["reps_max"] != 12 {
+				t.Fatalf("expected 12 reps for %v, got %v-%v", ex["exercise_slug"], ex["reps_min"], ex["reps_max"])
+			}
+			if ex["exercise_slug"] == "machine_chest_press" {
+				foundChest = true
+				if ex["sets"] != 5 || ex["suggested_load_kg"] != float64(45) || ex["load_basis"] != "user_input" {
+					t.Fatalf("expected preset 5 sets / 45kg / user_input for chest press, got %#v", ex)
+				}
+			} else if ex["sets"] != 4 {
+				t.Fatalf("expected default 4 sets for %v, got %v", ex["exercise_slug"], ex["sets"])
+			}
+		}
+		if !foundChest {
+			t.Fatal("expected machine_chest_press in deterministic plan")
+		}
+	})
+
+	t.Run("AI validation preserves exact user_preset load even with heavy effort", func(t *testing.T) {
+		aiContent := `{"plan_id":"ignored","title":"40 分钟胸部训练","session_type":"upper_body","goal_summary":"保持常用重量。","coach_message":"动作稳定。","estimated_minutes":40,"intensity_guidance":"保留余力。","exercises":[{"item_id":"item_1","order_index":0,"block_type":"strength","exercise_slug":"machine_chest_press","sets":5,"reps_min":12,"reps_max":12,"target_rir":2,"rest_seconds":90,"suggested_load_kg":45,"load_basis":"user_input","cue":"保持稳定。","alternative_slugs":[]}]}`
+		var capturedSystem string
+		upstream, ai := deepSeekStub(t, aiContent, func(request chatCompletionRequest, _ *http.Request) {
+			capturedSystem = request.Messages[0].Content
+		})
+		defer upstream.Close()
+
+		s, handler := testServer(t)
+		s.ai = ai
+		token := installForTest(t, handler)
+		body := `{"request_id":"req_ai_preset","checkin":{"available_minutes":40,"energy_level":3,"pain":[]},"preferred_sets_per_exercise":4,"preferred_reps_per_set":12,"exercise_capabilities":[{"exercise_slug":"machine_chest_press","last_load_kg":45,"last_reps":12,"preferred_sets":5,"typical_effort":"heavy","source":"user_preset"}],"available_exercise_slugs":["machine_chest_press"]}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		if !strings.Contains(capturedSystem, "单组 12 次") || !strings.Contains(capturedSystem, "preferred_sets") {
+			t.Fatal("system prompt missing 12-rep default or preferred_sets instructions")
+		}
+		var envelope struct {
+			Source string      `json:"source"`
+			Plan   workoutPlan `json:"plan"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Source != "ai" {
+			t.Fatalf("expected source=ai without clamping user_preset, got %s", envelope.Source)
+		}
+		ex := envelope.Plan.Exercises[0]
+		if ex.Sets != 5 || ex.RepsMin != 12 || ex.RepsMax != 12 || ex.SuggestedLoadKG == nil || *ex.SuggestedLoadKG != 45 || ex.LoadBasis != "user_input" {
+			t.Fatalf("unexpected exercise: %#v", ex)
+		}
+	})
+}
+
+func installWithCode(t *testing.T, handler http.Handler, code string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{
+		"invite_code": code,
+		"platform":    "android",
+		"app_version": "0.3.0",
+	})
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewReader(body)))
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("install code=%s status=%d body=%s", code, resp.Code, resp.Body.String())
+	}
+	var out map[string]string
+	if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out["access_token"]
+}
+
+func TestCoursePacksCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
+	s, handler := testServer(t)
+	now := time.Now().UnixMilli()
+	if _, err := s.db.Exec(
+		`INSERT INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms) VALUES(?,?,?,?,?,?,?)`,
+		"inv_other", tokenHash("OTHER-KEY-002"), "other", 10, 0, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	tokenA1 := installWithCode(t, handler, "EARLY-ACCESS-001")
+	tokenA2 := installWithCode(t, handler, "EARLY-ACCESS-001") // Same API key, new device/reinstall
+	tokenB := installWithCode(t, handler, "OTHER-KEY-002")     // Different API key
+
+	// Validation: empty name rejected
+	badReq := httptest.NewRequest(http.MethodPut, "/v1/course-packs/p_bad", bytes.NewBufferString(`{"name":"  ","exercises":[{"exercise_slug":"leg_press","sets":4}]}`))
+	badReq.Header.Set("Authorization", "Bearer "+tokenA1)
+	badResp := httptest.NewRecorder()
+	handler.ServeHTTP(badResp, badReq)
+	if badResp.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for empty name, got %d body=%s", badResp.Code, badResp.Body.String())
+	}
+
+	// Create on device A1
+	createBody := `{"name":"周三推胸","exercises":[{"item_id":"item_1","exercise_slug":"machine_chest_press","name":"器械推胸","sets":4,"reps_min":12,"reps_max":12,"suggested_load_kg":40}],"created_at_ms":1000,"updated_at_ms":1000}`
+	putReq := httptest.NewRequest(http.MethodPut, "/v1/course-packs/p_push", bytes.NewBufferString(createBody))
+	putReq.Header.Set("Authorization", "Bearer "+tokenA1)
+	putResp := httptest.NewRecorder()
+	handler.ServeHTTP(putResp, putReq)
+	if putResp.Code != http.StatusOK {
+		t.Fatalf("PUT status=%d body=%s", putResp.Code, putResp.Body.String())
+	}
+
+	// Visible on device A2 (same invite_code_id)
+	listA2Req := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	listA2Req.Header.Set("Authorization", "Bearer "+tokenA2)
+	listA2Resp := httptest.NewRecorder()
+	handler.ServeHTTP(listA2Resp, listA2Req)
+	if listA2Resp.Code != http.StatusOK || !bytes.Contains(listA2Resp.Body.Bytes(), []byte("周三推胸")) {
+		t.Fatalf("expected pack shared on device A2, status=%d body=%s", listA2Resp.Code, listA2Resp.Body.String())
+	}
+
+	// Isolated from user B
+	listBReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	listBReq.Header.Set("Authorization", "Bearer "+tokenB)
+	listBResp := httptest.NewRecorder()
+	handler.ServeHTTP(listBResp, listBReq)
+	if listBResp.Code != http.StatusOK || bytes.Contains(listBResp.Body.Bytes(), []byte("周三推胸")) {
+		t.Fatalf("expected user B isolated, status=%d body=%s", listBResp.Code, listBResp.Body.String())
+	}
+
+	// Rename + record_use via PATCH on A2
+	patchReq := httptest.NewRequest(http.MethodPatch, "/v1/course-packs/p_push", bytes.NewBufferString(`{"name":"胸肌强化","record_use":true}`))
+	patchReq.Header.Set("Authorization", "Bearer "+tokenA2)
+	patchResp := httptest.NewRecorder()
+	handler.ServeHTTP(patchResp, patchReq)
+	if patchResp.Code != http.StatusOK {
+		t.Fatalf("PATCH status=%d body=%s", patchResp.Code, patchResp.Body.String())
+	}
+	var patchOut struct {
+		CoursePack coursePackPayload `json:"course_pack"`
+	}
+	if err := json.Unmarshal(patchResp.Body.Bytes(), &patchOut); err != nil {
+		t.Fatal(err)
+	}
+	if patchOut.CoursePack.Name != "胸肌强化" || patchOut.CoursePack.UsageCount != 1 || patchOut.CoursePack.LastUsedAtMs == nil {
+		t.Fatalf("unexpected patched pack: %#v", patchOut.CoursePack)
+	}
+
+	// Delete on A1
+	delReq := httptest.NewRequest(http.MethodDelete, "/v1/course-packs/p_push", nil)
+	delReq.Header.Set("Authorization", "Bearer "+tokenA1)
+	delResp := httptest.NewRecorder()
+	handler.ServeHTTP(delResp, delReq)
+	if delResp.Code != http.StatusOK {
+		t.Fatalf("DELETE status=%d body=%s", delResp.Code, delResp.Body.String())
+	}
+
+	// Confirm empty on A2
+	listAfterReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	listAfterReq.Header.Set("Authorization", "Bearer "+tokenA2)
+	listAfterResp := httptest.NewRecorder()
+	handler.ServeHTTP(listAfterResp, listAfterReq)
+	var afterOut struct {
+		CoursePacks []coursePackPayload `json:"course_packs"`
+	}
+	if err := json.Unmarshal(listAfterResp.Body.Bytes(), &afterOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(afterOut.CoursePacks) != 0 {
+		t.Fatalf("expected 0 course packs after delete, got %d", len(afterOut.CoursePacks))
+	}
+}
+
+func TestExercisePresetsCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
+	s, handler := testServer(t)
+	now := time.Now().UnixMilli()
+	if _, err := s.db.Exec(
+		`INSERT INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms) VALUES(?,?,?,?,?,?,?)`,
+		"inv_other_p", tokenHash("OTHER-KEY-PRESET"), "other", 10, 0, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	tokenA1 := installWithCode(t, handler, "EARLY-ACCESS-001")
+	tokenA2 := installWithCode(t, handler, "EARLY-ACCESS-001")
+	tokenB := installWithCode(t, handler, "OTHER-KEY-PRESET")
+
+	// Partial merge: save load first, then sets
+	put1 := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"load_kg":40}`))
+	put1.Header.Set("Authorization", "Bearer "+tokenA1)
+	r1 := httptest.NewRecorder()
+	handler.ServeHTTP(r1, put1)
+	if r1.Code != http.StatusOK {
+		t.Fatalf("PUT load status=%d body=%s", r1.Code, r1.Body.String())
+	}
+
+	put2 := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"sets":5}`))
+	put2.Header.Set("Authorization", "Bearer "+tokenA1)
+	r2 := httptest.NewRecorder()
+	handler.ServeHTTP(r2, put2)
+	if r2.Code != http.StatusOK {
+		t.Fatalf("PUT sets status=%d body=%s", r2.Code, r2.Body.String())
+	}
+
+	// Read on A2 (merged load=40, sets=5)
+	getA2 := httptest.NewRequest(http.MethodGet, "/v1/exercise-presets", nil)
+	getA2.Header.Set("Authorization", "Bearer "+tokenA2)
+	respA2 := httptest.NewRecorder()
+	handler.ServeHTTP(respA2, getA2)
+	var outA2 struct {
+		Presets map[string]exercisePresetPayload `json:"exercise_presets"`
+	}
+	if err := json.Unmarshal(respA2.Body.Bytes(), &outA2); err != nil {
+		t.Fatal(err)
+	}
+	p := outA2.Presets["machine_chest_press"]
+	if p.LoadKG == nil || *p.LoadKG != 40 || p.Sets == nil || *p.Sets != 5 {
+		t.Fatalf("unexpected merged preset on A2: %#v", p)
+	}
+
+	// Isolated from user B
+	getB := httptest.NewRequest(http.MethodGet, "/v1/exercise-presets", nil)
+	getB.Header.Set("Authorization", "Bearer "+tokenB)
+	respB := httptest.NewRecorder()
+	handler.ServeHTTP(respB, getB)
+	if bytes.Contains(respB.Body.Bytes(), []byte("machine_chest_press")) {
+		t.Fatalf("expected user B isolated, got %s", respB.Body.String())
+	}
+
+	// Delete on A1
+	delReq := httptest.NewRequest(http.MethodDelete, "/v1/exercise-presets/machine_chest_press", nil)
+	delReq.Header.Set("Authorization", "Bearer "+tokenA1)
+	delResp := httptest.NewRecorder()
+	handler.ServeHTTP(delResp, delReq)
+	if delResp.Code != http.StatusOK {
+		t.Fatalf("DELETE preset status=%d body=%s", delResp.Code, delResp.Body.String())
+	}
+
+	getA2After := httptest.NewRequest(http.MethodGet, "/v1/exercise-presets", nil)
+	getA2After.Header.Set("Authorization", "Bearer "+tokenA2)
+	respA2After := httptest.NewRecorder()
+	handler.ServeHTTP(respA2After, getA2After)
+	if bytes.Contains(respA2After.Body.Bytes(), []byte("machine_chest_press")) {
+		t.Fatalf("expected preset deleted on A2, got %s", respA2After.Body.String())
+	}
+}

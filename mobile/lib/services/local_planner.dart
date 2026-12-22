@@ -1,5 +1,6 @@
 import '../models/coach_memory.dart';
 import '../models/exercise_catalog.dart';
+import '../models/exercise_preset.dart';
 import '../models/user_profile.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
@@ -13,6 +14,7 @@ class WorkoutPlanningContext {
     required this.memories,
     required this.capabilities,
     required this.muscleStates,
+    this.exercisePresets = const {},
     this.frequentSlugs = const {},
     this.dislikedSlugs = const {},
     this.fallbackNotice,
@@ -24,6 +26,7 @@ class WorkoutPlanningContext {
   final List<CoachMemory> memories;
   final Map<String, ExerciseCapability> capabilities;
   final List<MuscleState> muscleStates;
+  final Map<String, ExerciseTrainingPreset> exercisePresets;
   final Set<String> frequentSlugs;
   final Set<String> dislikedSlugs;
   final String? fallbackNotice;
@@ -54,6 +57,7 @@ abstract interface class WorkoutPlanner {
     Set<int> completedExerciseIndices = const {},
     Set<String> constraints = const {},
     Map<String, ExerciseCapability> capabilities = const {},
+    Map<String, ExerciseTrainingPreset> exercisePresets = const {},
     Set<String> frequentSlugs = const {},
     Set<String> dislikedSlugs = const {},
   });
@@ -146,9 +150,15 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       );
       if (pick == null) continue;
       usedSlugs.add(pick.slug);
-      const baseSets = 4;
+      final preset = context.exercisePresets[pick.slug];
+      final baseSets = (preset?.sets ?? defaultStrengthSets).clamp(1, 8);
       final cap = context.capabilities[pick.slug];
-      final loadInfo = _recommendLoad(cap);
+      final loadInfo = preset?.loadKg != null
+          ? (
+              preset!.loadKg! > 0 ? preset.loadKg! : 0.0,
+              preset.loadKg! > 0 ? 'user_input' : 'explore',
+            )
+          : _recommendLoad(cap);
       chosen.add(
         WorkoutExercise(
           itemId: 'item_${chosen.length + 1}',
@@ -156,8 +166,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           name: pick.name,
           blockType: 'strength',
           sets: baseSets,
-          repsMin: pick.repsMin,
-          repsMax: pick.repsMax,
+          repsMin: defaultStrengthReps,
+          repsMax: defaultStrengthReps,
           restSeconds: minutes <= 30 ? 60 : pick.restSeconds,
           loadKg: loadInfo.$1,
           loadBasis: loadInfo.$2,
@@ -179,18 +189,26 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         );
         if (fallback != null) {
           usedSlugs.add(fallback.slug);
+          final preset = context.exercisePresets[fallback.slug];
+          final cap = context.capabilities[fallback.slug];
+          final loadInfo = preset?.loadKg != null
+              ? (
+                  preset!.loadKg! > 0 ? preset.loadKg! : 0.0,
+                  preset.loadKg! > 0 ? 'user_input' : 'explore',
+                )
+              : _recommendLoad(cap);
           chosen.add(
             WorkoutExercise(
               itemId: 'item_1',
               slug: fallback.slug,
               name: fallback.name,
               blockType: 'strength',
-              sets: 4,
-              repsMin: fallback.repsMin,
-              repsMax: fallback.repsMax,
+              sets: (preset?.sets ?? defaultStrengthSets).clamp(1, 8),
+              repsMin: defaultStrengthReps,
+              repsMax: defaultStrengthReps,
               restSeconds: 75,
-              loadKg: 0,
-              loadBasis: 'explore',
+              loadKg: loadInfo.$1,
+              loadBasis: loadInfo.$2,
               targetRir: 3,
               cue: fallback.cue,
             ),
@@ -247,13 +265,24 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     }
 
     // Trim sets if estimated minutes exceeds available time.
+    // Trim exercises without user-remembered sets first.
     var estimated = estimatePlanMinutes(chosen);
     while (estimated > minutes && chosen.any((e) => !e.isCardio && e.sets > 2)) {
+      final hasNonPresetTrimmable = chosen.any(
+        (e) =>
+            !e.isCardio &&
+            e.sets > 2 &&
+            context.exercisePresets[e.slug]?.sets == null,
+      );
       for (var i = chosen.length - 1; i >= 0 && estimated > minutes; i--) {
-        if (!chosen[i].isCardio && chosen[i].sets > 2) {
-          chosen[i] = chosen[i].copyWith(sets: chosen[i].sets - 1);
-          estimated = estimatePlanMinutes(chosen);
+        final ex = chosen[i];
+        if (ex.isCardio || ex.sets <= 2) continue;
+        if (hasNonPresetTrimmable &&
+            context.exercisePresets[ex.slug]?.sets != null) {
+          continue;
         }
+        chosen[i] = ex.copyWith(sets: ex.sets - 1);
+        estimated = estimatePlanMinutes(chosen);
       }
     }
 
@@ -294,6 +323,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     Set<int> completedExerciseIndices = const {},
     Set<String> constraints = const {},
     Map<String, ExerciseCapability> capabilities = const {},
+    Map<String, ExerciseTrainingPreset> exercisePresets = const {},
     Set<String> frequentSlugs = const {},
     Set<String> dislikedSlugs = const {},
   }) async {
@@ -408,11 +438,31 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             );
             if (replacement != null) {
               usedSlugs.add(replacement.slug);
+              final preset = exercisePresets[replacement.slug];
               final cap = capabilities[replacement.slug];
-              final loadInfo = _recommendLoad(cap);
+              final loadInfo = preset?.loadKg != null
+                  ? (
+                      preset!.loadKg! > 0 ? preset.loadKg! : 0.0,
+                      preset.loadKg! > 0 ? 'user_input' : 'explore',
+                    )
+                  : _recommendLoad(cap);
+              final nextSets = replacement.isCardio
+                  ? 1
+                  : (preset?.sets ??
+                        (ex.isCardio ? defaultStrengthSets : ex.sets));
               exercises[i] = ex.copyWith(
                 slug: replacement.slug,
                 name: replacement.name,
+                blockType: replacement.blockType,
+                sets: nextSets.clamp(1, 8),
+                repsMin: replacement.isCardio
+                    ? replacement.repsMin
+                    : defaultStrengthReps,
+                repsMax: replacement.isCardio
+                    ? replacement.repsMax
+                    : defaultStrengthReps,
+                targetDurationSeconds: replacement.targetDurationSeconds,
+                restSeconds: replacement.restSeconds,
                 cue: replacement.cue,
                 loadKg: loadInfo.$1,
                 loadBasis: loadInfo.$2,
@@ -447,11 +497,33 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             frequentSlugs: frequentSlugs,
           );
           if (replacement != null) {
+            final preset = exercisePresets[replacement.slug];
             final cap = capabilities[replacement.slug];
-            final loadInfo = _recommendLoad(cap);
+            final loadInfo = preset?.loadKg != null
+                ? (
+                    preset!.loadKg! > 0 ? preset.loadKg! : 0.0,
+                    preset.loadKg! > 0 ? 'user_input' : 'explore',
+                  )
+                : _recommendLoad(cap);
+            final nextSets = replacement.isCardio
+                ? 1
+                : (preset?.sets ??
+                      (currentEx.isCardio
+                          ? defaultStrengthSets
+                          : currentEx.sets));
             exercises[idx] = currentEx.copyWith(
               slug: replacement.slug,
               name: replacement.name,
+              blockType: replacement.blockType,
+              sets: nextSets.clamp(1, 8),
+              repsMin: replacement.isCardio
+                  ? replacement.repsMin
+                  : defaultStrengthReps,
+              repsMax: replacement.isCardio
+                  ? replacement.repsMax
+                  : defaultStrengthReps,
+              targetDurationSeconds: replacement.targetDurationSeconds,
+              restSeconds: replacement.restSeconds,
               cue: replacement.cue,
               loadKg: loadInfo.$1,
               loadBasis: loadInfo.$2,
@@ -513,6 +585,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     Set<String> frequentSlugs = const {},
     Set<String> constraints = const {},
     Map<String, ExerciseCapability> capabilities = const {},
+    Map<String, ExerciseTrainingPreset> exercisePresets = const {},
   }) {
     final blockedTags = normalizeAreaToRiskTags(constraints);
     final mergedExclude = {...excludeSlugs, current.slug};
@@ -525,14 +598,27 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       frequentSlugs: frequentSlugs,
     );
     if (replacement == null) return null;
+    final preset = exercisePresets[replacement.slug];
     final cap = capabilities[replacement.slug];
-    final loadInfo = _recommendLoad(cap);
+    final loadInfo = preset?.loadKg != null
+        ? (
+            preset!.loadKg! > 0 ? preset.loadKg! : 0.0,
+            preset.loadKg! > 0 ? 'user_input' : 'explore',
+          )
+        : _recommendLoad(cap);
+    final nextSets = replacement.isCardio
+        ? 1
+        : (preset?.sets ??
+              (current.isCardio ? defaultStrengthSets : current.sets));
     return current.copyWith(
       slug: replacement.slug,
       name: replacement.name,
+      blockType: replacement.blockType,
+      sets: nextSets.clamp(1, 8),
       cue: replacement.cue,
-      repsMin: replacement.repsMin,
-      repsMax: replacement.repsMax,
+      repsMin: replacement.isCardio ? replacement.repsMin : defaultStrengthReps,
+      repsMax: replacement.isCardio ? replacement.repsMax : defaultStrengthReps,
+      targetDurationSeconds: replacement.targetDurationSeconds,
       restSeconds: replacement.restSeconds,
       loadKg: loadInfo.$1,
       loadBasis: loadInfo.$2,
@@ -606,9 +692,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         return WorkoutExercise(
           slug: chosen.slug,
           name: chosen.name,
-          sets: 4,
-          repsMin: chosen.repsMin,
-          repsMax: chosen.repsMax,
+          sets: defaultStrengthSets,
+          repsMin: defaultStrengthReps,
+          repsMax: defaultStrengthReps,
           restSeconds: chosen.restSeconds,
           loadKg: 0,
           cue: chosen.cue,
@@ -630,9 +716,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       return WorkoutExercise(
         slug: slug,
         name: exerciseNameForSlug(slug),
-        sets: 4,
-        repsMin: entry?.repsMin ?? 10,
-        repsMax: entry?.repsMax ?? 12,
+        sets: defaultStrengthSets,
+        repsMin: defaultStrengthReps,
+        repsMax: defaultStrengthReps,
         restSeconds: entry?.restSeconds ?? 90,
         loadKg: 0,
         cue: entry?.cue ?? '动作稳定、全程可控。',
@@ -672,9 +758,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     return WorkoutExercise(
       slug: chosen.slug,
       name: chosen.name,
-      sets: 4,
-      repsMin: chosen.repsMin,
-      repsMax: chosen.repsMax,
+      sets: defaultStrengthSets,
+      repsMin: defaultStrengthReps,
+      repsMax: defaultStrengthReps,
       restSeconds: chosen.restSeconds,
       loadKg: 0,
       cue: chosen.cue,

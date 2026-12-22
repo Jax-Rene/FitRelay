@@ -78,12 +78,14 @@ class ExerciseCapability {
     required this.consecutiveEasyCount,
     required this.confidence,
     required this.lastPerformedAtMs,
+    this.lastSets = 0,
     this.typicalEffort,
   });
 
   final String exerciseSlug;
   final double lastLoadKg;
   final int lastReps;
+  final int lastSets;
   final SetEffort? typicalEffort;
   final int consecutiveEasyCount;
   final double confidence;
@@ -92,6 +94,7 @@ class ExerciseCapability {
   ExerciseCapability copyWith({
     double? lastLoadKg,
     int? lastReps,
+    int? lastSets,
     SetEffort? typicalEffort,
     int? consecutiveEasyCount,
     double? confidence,
@@ -100,6 +103,7 @@ class ExerciseCapability {
     exerciseSlug: exerciseSlug,
     lastLoadKg: lastLoadKg ?? this.lastLoadKg,
     lastReps: lastReps ?? this.lastReps,
+    lastSets: lastSets ?? this.lastSets,
     typicalEffort: typicalEffort ?? this.typicalEffort,
     consecutiveEasyCount: consecutiveEasyCount ?? this.consecutiveEasyCount,
     confidence: confidence ?? this.confidence,
@@ -110,6 +114,7 @@ class ExerciseCapability {
     'exercise_slug': exerciseSlug,
     'last_load_kg': lastLoadKg,
     'last_reps': lastReps,
+    if (lastSets > 0) 'last_sets': lastSets,
     if (typicalEffort != null) 'typical_effort': typicalEffort!.code,
     'consecutive_easy_count': consecutiveEasyCount,
     'confidence': confidence,
@@ -125,6 +130,7 @@ class ExerciseCapability {
       'exercise_slug': exerciseSlug,
       if (lastLoadKg > 0) 'last_load_kg': lastLoadKg,
       if (lastReps > 0) 'last_reps': lastReps,
+      if (lastSets > 0) 'last_sets': lastSets,
       if (typicalEffort != null) 'typical_effort': typicalEffort!.code,
       'days_since_last_performed': days,
       'confidence': confidence,
@@ -136,6 +142,7 @@ class ExerciseCapability {
         exerciseSlug: (json['exercise_slug'] as String?) ?? '',
         lastLoadKg: (json['last_load_kg'] as num?)?.toDouble() ?? 0,
         lastReps: (json['last_reps'] as num?)?.toInt() ?? 0,
+        lastSets: (json['last_sets'] as num?)?.toInt() ?? 0,
         typicalEffort: SetEffort.fromCode(json['typical_effort'] as String?),
         consecutiveEasyCount:
             (json['consecutive_easy_count'] as num?)?.toInt() ?? 0,

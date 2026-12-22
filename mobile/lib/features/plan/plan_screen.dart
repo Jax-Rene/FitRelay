@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/coach_memory.dart';
 import '../../models/exercise_catalog.dart';
+import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
 import '../../services/api_client.dart';
 import '../../services/local_planner.dart';
@@ -11,6 +12,7 @@ import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
+import '../course_packs/course_packs_screen.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../workout/workout_screen.dart';
 
@@ -40,7 +42,7 @@ class _PlanScreenState extends State<PlanScreen> {
     String? rawText,
   }) async {
     setState(() => _adjusting = true);
-    final adjusted = await ApiClient().adjustPlan(
+    final adjusted = await ApiClient(store: _store).adjustPlan(
       _plan,
       type: type,
       remainingMinutes: remainingMinutes,
@@ -65,23 +67,21 @@ class _PlanScreenState extends State<PlanScreen> {
   Future<void> _addExerciseFromLibrary() async {
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
-        builder: (_) => const ExerciseLibraryScreen(selectionMode: true),
+        builder: (_) => ExerciseLibraryScreen(
+          selectionMode: true,
+          store: _store,
+        ),
       ),
     );
     if (selected == null || !mounted) return;
-    final added = WorkoutExercise(
+    final presets = await _store.loadExercisePresets();
+    final capabilities = await _store.loadCapabilities();
+    if (!mounted) return;
+    final added = buildExerciseFromCatalog(
+      selected,
+      preset: presets[selected.slug],
+      capability: capabilities[selected.slug],
       itemId: 'item_${DateTime.now().millisecondsSinceEpoch}',
-      slug: selected.slug,
-      name: selected.name,
-      blockType: isCardioExercise(selected.slug) ? 'cardio' : 'strength',
-      sets: isCardioExercise(selected.slug) ? 1 : 4,
-      repsMin: selected.repsMin,
-      repsMax: selected.repsMax,
-      targetDurationSeconds: isCardioExercise(selected.slug) ? 900 : null,
-      restSeconds: selected.restSeconds,
-      loadKg: selected.defaultLoadKg,
-      loadBasis: 'explore',
-      cue: selected.cue,
     );
     unawaited(_store.recordExerciseChoice(selected.slug));
     final exercises = [..._plan.exercises, added];
@@ -236,6 +236,36 @@ class _PlanScreenState extends State<PlanScreen> {
                   },
                 ),
                 ListTile(
+                  leading: Icon(
+                    Icons.bookmark_add_outlined,
+                    color: context.colors.accent,
+                  ),
+                  title: const Text('保存为课程包'),
+                  subtitle: const Text('自定义命名，下次直接启动这套动作'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    Navigator.pop(sheetContext);
+                    final saved = await showSaveCoursePackSheet(
+                      context,
+                      store: _store,
+                      exercises: _plan.exercises,
+                      suggestedName: _plan.title,
+                    );
+                    if (saved != null && mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            _store.lastMutationSynced
+                                ? '已保存课程包「${saved.name}」并同步云端'
+                                : '已保存课程包「${saved.name}」',
+                          ),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    }
+                  },
+                ),
+                ListTile(
                   leading: Icon(Icons.timer_outlined, color: context.colors.muted),
                   title: const Text('缩短到 30 分钟'),
                   trailing: const Icon(Icons.chevron_right),
@@ -298,6 +328,8 @@ class _PlanScreenState extends State<PlanScreen> {
                             Text(
                               _adjusting
                                   ? '正在重新编排'
+                                  : _plan.source == 'course_pack'
+                                  ? '课程包'
                                   : _plan.source == 'local_fallback'
                                   ? '离线安排'
                                   : '今日推荐',
@@ -427,8 +459,9 @@ class _PlanScreenState extends State<PlanScreen> {
                           ),
                           index: i,
                           exercise: _plan.exercises[i],
-                          onReplace: (replacement) =>
-                              _replaceExercise(i, replacement),
+                          store: _store,
+                          onReplaceWithCatalog: (selected) =>
+                              _replaceExerciseFromCatalog(i, selected),
                           onChange: (updated) =>
                               _replaceExercise(i, updated, announce: false),
                           onDislike: () => _dislikeExercise(i),
@@ -474,7 +507,8 @@ class _PlanScreenState extends State<PlanScreen> {
                             ? null
                             : () => Navigator.of(context).push(
                                 MaterialPageRoute<void>(
-                                  builder: (_) => WorkoutScreen(plan: _plan),
+                                  builder: (_) =>
+                                      WorkoutScreen(plan: _plan, store: _store),
                                 ),
                               ),
                         style: FilledButton.styleFrom(
@@ -494,6 +528,24 @@ class _PlanScreenState extends State<PlanScreen> {
     );
   }
 
+  Future<void> _replaceExerciseFromCatalog(
+    int index,
+    ExerciseCatalogEntry selected,
+  ) async {
+    final current = _plan.exercises[index];
+    final presets = await _store.loadExercisePresets();
+    final capabilities = await _store.loadCapabilities();
+    if (!mounted) return;
+    final replacement = buildExerciseFromCatalog(
+      selected,
+      preset: presets[selected.slug],
+      capability: capabilities[selected.slug],
+      fallbackSets: current.isCardio ? defaultStrengthSets : current.sets,
+      itemId: current.itemId,
+    );
+    _replaceExercise(index, replacement);
+  }
+
   void _replaceExercise(
     int index,
     WorkoutExercise replacement, {
@@ -509,6 +561,14 @@ class _PlanScreenState extends State<PlanScreen> {
     );
     if (announce) {
       unawaited(_store.recordExerciseChoice(replacement.slug));
+    } else if (!replacement.isCardio) {
+      unawaited(
+        _store.saveExercisePreset(
+          slug: replacement.slug,
+          loadKg: replacement.loadKg,
+          sets: replacement.sets,
+        ),
+      );
     }
     if (!announce) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -525,6 +585,7 @@ class _PlanScreenState extends State<PlanScreen> {
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
     final capabilities = await _store.loadCapabilities();
+    final presets = await _store.loadExercisePresets();
     final constraints = <String>{
       if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
         profile.limitation,
@@ -542,6 +603,7 @@ class _PlanScreenState extends State<PlanScreen> {
       frequentSlugs: prefs.frequentSlugs,
       constraints: constraints,
       capabilities: capabilities,
+      exercisePresets: presets,
     );
     if (!mounted) return;
     final exercises = [..._plan.exercises];
@@ -604,14 +666,16 @@ class _ExerciseCard extends StatelessWidget {
     super.key,
     required this.index,
     required this.exercise,
-    required this.onReplace,
+    required this.store,
+    required this.onReplaceWithCatalog,
     required this.onChange,
     required this.onDislike,
     required this.onRemove,
   });
   final int index;
   final WorkoutExercise exercise;
-  final ValueChanged<WorkoutExercise> onReplace;
+  final FitRelayStore store;
+  final ValueChanged<ExerciseCatalogEntry> onReplaceWithCatalog;
   final ValueChanged<WorkoutExercise> onChange;
   final VoidCallback onDislike;
   final VoidCallback onRemove;
@@ -656,7 +720,7 @@ class _ExerciseCard extends StatelessWidget {
               Text(
                 exercise.isCardio
                     ? '${exercise.cardioMinutes} 分钟 · 可以说完整句子的强度'
-                    : '${exercise.sets} 组 × ${exercise.repsMin}–${exercise.repsMax} 次 · 休 ${exercise.restSeconds} 秒',
+                    : '${exercise.sets} 组 × ${exercise.repsLabel} · 休 ${exercise.restSeconds} 秒',
                 style: TextStyle(
                   color: context.colors.muted,
                   fontSize: 12,
@@ -751,7 +815,9 @@ class _ExerciseCard extends StatelessWidget {
                 ListTile(
                   leading: Icon(Icons.tune, color: context.colors.accent),
                   title: const Text('调整重量或组数'),
-                  subtitle: const Text('只修改这个动作'),
+                  subtitle: Text(
+                    exercise.isCardio ? '只修改这个动作' : '调整后会记住该动作的重量和组数',
+                  ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => _openAdjustment(context, sheetContext),
                 ),
@@ -790,10 +856,11 @@ class _ExerciseCard extends StatelessWidget {
           initialMuscle: muscleForExercise(exercise.slug),
           currentSlug: exercise.slug,
           selectionMode: true,
+          store: store,
         ),
       ),
     );
-    if (selected != null) onReplace(selected.replace(exercise));
+    if (selected != null) onReplaceWithCatalog(selected);
   }
 
   Future<void> _openAdjustment(
@@ -822,6 +889,16 @@ class _ExerciseCard extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
+                if (!exercise.isCardio) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '保存后会记住此动作的重量与组数，下次自动带出',
+                    style: TextStyle(
+                      color: context.colors.muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 18),
                 _AdjustmentRow(
                   label: '训练组数',
@@ -854,7 +931,11 @@ class _ExerciseCard extends StatelessWidget {
                 FilledButton(
                   onPressed: () => Navigator.pop(
                     context,
-                    exercise.copyWith(sets: sets, loadKg: load),
+                    exercise.copyWith(
+                      sets: sets,
+                      loadKg: load,
+                      loadBasis: load > 0 ? 'user_input' : 'explore',
+                    ),
                   ),
                   child: const Text('保存调整'),
                 ),

@@ -1,5 +1,8 @@
 import 'exercise_catalog.dart';
 
+const int defaultStrengthSets = 4;
+const int defaultStrengthReps = 12;
+
 class WorkoutExercise {
   const WorkoutExercise({
     required this.slug,
@@ -42,6 +45,17 @@ class WorkoutExercise {
     }
     return repsMax.clamp(1, 180);
   }
+
+  String get repsLabel =>
+      repsMin == repsMax ? '$repsMin 次' : '$repsMin–$repsMax 次';
+
+  int get initialReps => isCardio
+      ? cardioMinutes
+      : (repsMin == repsMax
+            ? repsMin
+            : (repsMin <= defaultStrengthReps && repsMax >= defaultStrengthReps
+                  ? defaultStrengthReps
+                  : repsMin));
 
   WorkoutExercise copyWith({
     String? slug,
@@ -102,17 +116,19 @@ class WorkoutExercise {
     final repsMinDefault =
         blockType == 'cardio' && targetDuration != null && targetDuration >= 60
         ? (targetDuration / 60).round()
-        : 10;
+        : defaultStrengthReps;
     final repsMaxDefault =
         blockType == 'cardio' && targetDuration != null && targetDuration >= 60
         ? (targetDuration / 60).round()
-        : 12;
+        : defaultStrengthReps;
     return WorkoutExercise(
       slug: slug,
       name: (json['name'] as String?)?.trim().isNotEmpty == true
           ? (json['name'] as String).trim()
           : exerciseNameForSlug(slug),
-      sets: (json['sets'] as num?)?.toInt() ?? 1,
+      sets:
+          (json['sets'] as num?)?.toInt() ??
+          (blockType == 'cardio' ? 1 : defaultStrengthSets),
       repsMin: (json['reps_min'] as num?)?.toInt() ?? repsMinDefault,
       repsMax: (json['reps_max'] as num?)?.toInt() ?? repsMaxDefault,
       restSeconds: (json['rest_seconds'] as num?)?.toInt() ??

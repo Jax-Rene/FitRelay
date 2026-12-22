@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -5,6 +7,7 @@ import 'features/auth/login_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'services/api_client.dart';
+import 'services/local_store.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/update_dialog.dart';
@@ -29,7 +32,9 @@ class SuilianApp extends StatefulWidget {
 
 class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
   final _navigatorKey = GlobalKey<NavigatorState>();
-  late final ApiClient _apiClient = widget.apiClient ?? ApiClient();
+  late final FitRelayStore _store = FitRelayStore();
+  late final ApiClient _apiClient =
+      widget.apiClient ?? ApiClient(store: _store);
   late final UpdateService _updateService =
       widget.updateService ?? UpdateService(baseUrl: _apiClient.baseUrl);
   bool _loggedIn = false;
@@ -43,12 +48,14 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _store.attachRemoteSync(_apiClient);
     WidgetsBinding.instance.addObserver(this);
     _restore();
   }
 
   @override
   void dispose() {
+    _store.cancelPendingSyncTimers();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -79,6 +86,9 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
           preferences.getBool('onboarding_completed') ?? false;
       _ready = true;
     });
+    if (_loggedIn) {
+      unawaited(_store.syncWithRemote());
+    }
     if (widget.autoCheckUpdate) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -126,9 +136,11 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
     await _apiClient.loginWithApiKey(apiKey);
     if (!mounted) return;
     setState(() => _loggedIn = true);
+    unawaited(_store.syncWithRemote());
   }
 
   Future<void> _logout() async {
+    await _store.resetLocalSyncState();
     final preferences = await SharedPreferences.getInstance();
     await preferences.setBool('local_session_active', false);
     await preferences.remove('access_token');
@@ -165,6 +177,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
                 onLogout: _logout,
                 apiClient: _apiClient,
                 updateService: _updateService,
+                store: _store,
                 autoCheckUpdate: false,
               )
             : OnboardingScreen(

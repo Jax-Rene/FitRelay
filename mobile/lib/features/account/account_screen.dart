@@ -14,6 +14,7 @@ import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/update_dialog.dart';
+import '../course_packs/course_packs_screen.dart';
 import '../exercise_library/exercise_library_screen.dart';
 
 class AccountScreen extends StatefulWidget {
@@ -45,6 +46,7 @@ class _AccountScreenState extends State<AccountScreen>
   UserProfile? _profile;
   List<CoachMemory> _memories = const [];
   ExercisePreferences _exercisePrefs = const ExercisePreferences();
+  int _coursePackCount = 0;
   String _maskedApiKey = '未设置';
   String _versionLabel = '当前版本';
   bool _checkingUpdate = false;
@@ -101,6 +103,7 @@ class _AccountScreenState extends State<AccountScreen>
       _healthService.getStatus(),
       _healthService.cachedSummary(),
       _store.loadExercisePreferences(),
+      _store.loadCoursePacks(),
     ]);
     if (!mounted) return;
     final prefs = results[2] as SharedPreferences;
@@ -119,6 +122,7 @@ class _AccountScreenState extends State<AccountScreen>
       _healthStatus = results[4] as HealthConnectStatus;
       _healthSnapshot = results[5] as HealthSnapshot?;
       _exercisePrefs = results[6] as ExercisePreferences;
+      _coursePackCount = (results[7] as List).length;
     });
   }
 
@@ -809,6 +813,21 @@ class _AccountScreenState extends State<AccountScreen>
                 children: [
                   const EditorialSectionHeader(title: '动作偏好'),
                   const SizedBox(height: 8),
+                  Divider(height: 1, color: context.colors.line),
+                  _SettingsRow(
+                    title: '我的课程包',
+                    subtitle: '保存常用训练组合，下次一键开练',
+                    value: '$_coursePackCount 个',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: context.colors.muted,
+                    ),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CoursePacksScreen(store: _store),
+                      ),
+                    ),
+                  ),
                   Divider(height: 1, color: context.colors.line),
                   _SettingsRow(
                     title: '常做动作',

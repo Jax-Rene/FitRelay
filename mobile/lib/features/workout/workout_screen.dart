@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../models/coach_memory.dart';
 import '../../models/exercise_catalog.dart';
+import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
@@ -74,7 +75,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   int get _currentSetIndex => _setIndexByExercise[_exerciseIndex] ?? 1;
   double get _currentLoad =>
       _loadByExercise[_exerciseIndex] ?? _exercise.loadKg;
-  int get _currentReps => _repsByExercise[_exerciseIndex] ?? _exercise.repsMin;
+  int get _currentReps =>
+      _repsByExercise[_exerciseIndex] ?? _exercise.initialReps;
   int get _currentRest =>
       _restByExercise[_exerciseIndex] ?? _exercise.restSeconds;
 
@@ -121,7 +123,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         for (var i = 0; i < _exercises.length; i++) i: _exercises[i].loadKg,
       };
       _repsByExercise = {
-        for (var i = 0; i < _exercises.length; i++) i: _exercises[i].repsMin,
+        for (var i = 0; i < _exercises.length; i++)
+          i: _exercises[i].initialReps,
       };
       _restByExercise = {
         for (var i = 0; i < _exercises.length; i++)
@@ -210,6 +213,14 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       _completedSetLogs.add(log);
       _selectedEffort = null;
     });
+    if (!_exercise.isCardio && _currentLoad > 0) {
+      unawaited(
+        _store.saveExercisePreset(
+          slug: _exercise.slug,
+          loadKg: _currentLoad,
+        ),
+      );
+    }
 
     if (setIndex < _exercise.sets) {
       final endsAt = DateTime.now().millisecondsSinceEpoch + restSec * 1000;
@@ -265,14 +276,43 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               _completedSetLogs.any((log) => log.exerciseSlug == ex.slug),
         )
         .fold<int>(0, (sum, ex) => sum + ex.cardioMinutes);
+    final setsBySlug = _completedSetsByExercise;
+    final performedExercises = <WorkoutExercise>[];
+    for (var i = 0; i < _exercises.length; i++) {
+      final ex = _exercises[i];
+      final logs = _completedSetLogs
+          .where((log) => log.exerciseSlug == ex.slug)
+          .toList();
+      if (logs.isEmpty && (setsBySlug[ex.slug] ?? 0) <= 0) continue;
+      final weightedLogs = logs.where((l) => l.loadKg > 0);
+      final finalLoad = ex.isCardio
+          ? 0.0
+          : (weightedLogs.isNotEmpty
+                ? weightedLogs.last.loadKg
+                : (_loadByExercise[i] ?? ex.loadKg));
+      final finalSets = ex.isCardio
+          ? 1
+          : (logs.length > ex.sets ? logs.length : ex.sets).clamp(1, 8);
+      final finalRest = _restByExercise[i] ?? ex.restSeconds;
+      performedExercises.add(
+        ex.copyWith(
+          itemId: 'item_${performedExercises.length + 1}',
+          sets: finalSets,
+          loadKg: finalLoad,
+          loadBasis: finalLoad > 0 ? 'user_input' : ex.loadBasis,
+          restSeconds: finalRest,
+        ),
+      );
+    }
 
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) => SummaryScreen(
           completedSets: _completedSets,
           durationSeconds: durationSeconds,
-          completedSetsByExercise: Map.unmodifiable(_completedSetsByExercise),
+          completedSetsByExercise: Map.unmodifiable(setsBySlug),
           setLogs: List.unmodifiable(_completedSetLogs),
+          performedExercises: List.unmodifiable(performedExercises),
           planTitle: _planTitle,
           cardioMinutes: cardioMinutes,
           endedEarly: endedEarly,
@@ -543,7 +583,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         Text(
                           _exercise.isCardio
                               ? '${_exercise.cardioMinutes} 分钟'
-                              : '目标 ${_exercise.repsMin}–${_exercise.repsMax} 次',
+                              : '目标 ${_exercise.repsLabel}',
                           style: TextStyle(
                             color: context.colors.muted,
                             fontSize: 12,
@@ -596,20 +636,41 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                   ),
                                 ),
                                 onMinus: () {
+                                  final nextLoad = (currentLoad - _weightStep)
+                                      .clamp(0.0, 500.0)
+                                      .toDouble();
                                   setState(
                                     () => _loadByExercise[_exerciseIndex] =
-                                        (currentLoad - _weightStep).clamp(
-                                          0,
-                                          500,
-                                        ),
+                                        nextLoad,
                                   );
+                                  if (nextLoad != currentLoad &&
+                                      !_exercise.isCardio) {
+                                    unawaited(
+                                      _store.saveExercisePreset(
+                                        slug: _exercise.slug,
+                                        loadKg: nextLoad,
+                                      ),
+                                    );
+                                  }
                                   unawaited(_persistSession());
                                 },
                                 onPlus: () {
+                                  final nextLoad = (currentLoad + _weightStep)
+                                      .clamp(0.0, 500.0)
+                                      .toDouble();
                                   setState(
                                     () => _loadByExercise[_exerciseIndex] =
-                                        currentLoad + _weightStep,
+                                        nextLoad,
                                   );
+                                  if (nextLoad != currentLoad &&
+                                      !_exercise.isCardio) {
+                                    unawaited(
+                                      _store.saveExercisePreset(
+                                        slug: _exercise.slug,
+                                        loadKg: nextLoad,
+                                      ),
+                                    );
+                                  }
                                   unawaited(_persistSession());
                                 },
                               ),
@@ -836,6 +897,20 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               ListTile(
                 minTileHeight: 54,
                 leading: Icon(
+                  Icons.add_circle_outline_rounded,
+                  color: context.colors.sage,
+                ),
+                title: const Text('增加一组'),
+                subtitle: Text('当前目标 ${_exercise.sets} 组'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _increaseSet();
+                },
+              ),
+              ListTile(
+                minTileHeight: 54,
+                leading: Icon(
                   Icons.remove_circle_outline_rounded,
                   color: context.colors.accent,
                 ),
@@ -881,6 +956,28 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     );
   }
 
+  void _increaseSet() {
+    if (_exercise.sets >= 8) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('单动作最多设置 8 组')),
+      );
+      return;
+    }
+    final updatedSets = _exercise.sets + 1;
+    setState(() {
+      _exercises[_exerciseIndex] = _exercise.copyWith(sets: updatedSets);
+    });
+    if (!_exercise.isCardio) {
+      unawaited(
+        _store.saveExercisePreset(
+          slug: _exercise.slug,
+          sets: updatedSets,
+        ),
+      );
+    }
+    unawaited(_persistSession());
+  }
+
   void _reduceSet() {
     if (_exercise.sets <= 1) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -888,6 +985,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       );
       return;
     }
+    final targetSlug = _exercise.slug;
+    final targetIsCardio = _exercise.isCardio;
     final updatedSets = _exercise.sets - 1;
     setState(() {
       _exercises[_exerciseIndex] = _exercise.copyWith(sets: updatedSets);
@@ -900,6 +999,14 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         }
       }
     });
+    if (!targetIsCardio) {
+      unawaited(
+        _store.saveExercisePreset(
+          slug: targetSlug,
+          sets: updatedSets,
+        ),
+      );
+    }
     unawaited(_persistSession());
   }
 
@@ -925,17 +1032,26 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
           initialMuscle: muscleForExercise(current.slug),
           currentSlug: current.slug,
           selectionMode: true,
+          store: _store,
         ),
       ),
     );
     if (selected == null || !mounted) return;
+    final presets = await _store.loadExercisePresets();
+    if (!mounted) return;
     unawaited(_store.recordExerciseChoice(selected.slug));
-    final replacement = selected.replace(current);
+    final replacement = buildExerciseFromCatalog(
+      selected,
+      preset: presets[selected.slug],
+      capability: _capabilities[selected.slug],
+      fallbackSets: current.isCardio ? defaultStrengthSets : current.sets,
+      itemId: current.itemId,
+    );
     setState(() {
       _exercises[_exerciseIndex] = replacement;
       _setIndexByExercise[_exerciseIndex] = 1;
       _loadByExercise[_exerciseIndex] = replacement.loadKg;
-      _repsByExercise[_exerciseIndex] = replacement.repsMin;
+      _repsByExercise[_exerciseIndex] = replacement.initialReps;
       _restByExercise[_exerciseIndex] = replacement.restSeconds;
       _weightStep = replacement.loadKg < 20 ? 2.5 : 5.0;
     });
@@ -953,6 +1069,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     final prefs = await _store.setDislikedExercise(current.slug, true);
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
+    final presets = await _store.loadExercisePresets();
     final constraints = <String>{
       if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
         profile.limitation,
@@ -970,6 +1087,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       frequentSlugs: prefs.frequentSlugs,
       constraints: constraints,
       capabilities: _capabilities,
+      exercisePresets: presets,
     );
     if (!mounted) return;
     if (replacement != null) {
@@ -977,7 +1095,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         _exercises[_exerciseIndex] = replacement;
         _setIndexByExercise[_exerciseIndex] = 1;
         _loadByExercise[_exerciseIndex] = replacement.loadKg;
-        _repsByExercise[_exerciseIndex] = replacement.repsMin;
+        _repsByExercise[_exerciseIndex] = replacement.initialReps;
         _restByExercise[_exerciseIndex] = replacement.restSeconds;
         _weightStep = replacement.loadKg < 20 ? 2.5 : 5.0;
       });
@@ -1044,7 +1162,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         _setIndexByExercise.putIfAbsent(i, () => 1);
         if (!completedIndices.contains(i)) {
           _loadByExercise[i] = _exercises[i].loadKg;
-          _repsByExercise[i] = _exercises[i].repsMin;
+          _repsByExercise[i] = _exercises[i].initialReps;
           _restByExercise[i] = _exercises[i].restSeconds;
         }
       }
