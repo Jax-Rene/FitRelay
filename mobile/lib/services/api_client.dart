@@ -5,15 +5,18 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/coach_memory.dart';
+import '../models/course_pack.dart';
 import '../models/exercise_catalog.dart';
+import '../models/exercise_preset.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import 'checkin_parser.dart';
 import 'health_connect_service.dart';
 import 'local_planner.dart';
 import 'local_store.dart';
+import 'training_remote_sync.dart';
 
-class ApiClient {
+class ApiClient implements TrainingRemoteSync {
   static const productionBaseUrl =
       'https://fitrelay-api.43-155-164-131.sslip.io';
 
@@ -193,6 +196,7 @@ class ApiClient {
     final memories = await _store.confirmedMemories();
     final history = await _store.loadRecords();
     final capabilities = await _store.loadCapabilities();
+    final exercisePresets = await _store.loadExercisePresets();
     final muscleStates = await _store.loadMuscleStates();
     final exercisePrefs = await _store.loadExercisePreferences(records: history);
     final daysSinceLast = _daysSinceLastWorkout(history, now);
@@ -231,6 +235,7 @@ class ApiClient {
       memories: memories,
       capabilities: capabilities,
       muscleStates: muscleStates,
+      exercisePresets: exercisePresets,
       frequentSlugs: exercisePrefs.frequentSlugs,
       dislikedSlugs: exercisePrefs.dislikedSlugs,
       fallbackNotice: '当前网络不可用，已切换离线模式生成今日安排。',
@@ -255,10 +260,11 @@ class ApiClient {
               'muscle_states': muscleStates
                   .map((state) => state.toApiJson(now))
                   .toList(),
-              'exercise_capabilities': capabilities.values
-                  .take(60)
-                  .map((cap) => cap.toApiJson(now))
-                  .toList(),
+              'exercise_capabilities': _buildApiCapabilities(
+                capabilities,
+                exercisePresets,
+                now,
+              ),
               if (healthSnapshot != null && healthSnapshot.hasAnyData)
                 'health_context': healthSnapshot.toApiContext(),
               if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
@@ -269,7 +275,8 @@ class ApiClient {
                 'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
                     .take(100)
                     .toList(),
-              'preferred_sets_per_exercise': 4,
+              'preferred_sets_per_exercise': defaultStrengthSets,
+              'preferred_reps_per_set': defaultStrengthReps,
               'available_exercise_slugs': candidateSlugs,
             }),
           )
@@ -300,7 +307,13 @@ class ApiClient {
         );
         return fallback;
       }
-      return WorkoutPlanResult(plan);
+      return WorkoutPlanResult(
+        applyExercisePresetsToPlan(
+          plan,
+          presets: exercisePresets,
+          capabilities: capabilities,
+        ),
+      );
     } catch (error) {
       onFallback?.call(error);
       return _localPlanner.generate(planningContext);
@@ -380,6 +393,7 @@ class ApiClient {
     final profileModel = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
     final capabilities = await _store.loadCapabilities();
+    final exercisePresets = await _store.loadExercisePresets();
     final exercisePrefs = await _store.loadExercisePreferences();
     final constraints = <String>{
       if (profileModel.limitation != '暂无' &&
@@ -416,6 +430,13 @@ class ApiClient {
               'catalog_version': 2,
               'current_plan': current.toJson(),
               'completed_item_ids': completedItemIds,
+              'exercise_capabilities': _buildApiCapabilities(
+                capabilities,
+                exercisePresets,
+                DateTime.now(),
+              ),
+              'preferred_sets_per_exercise': defaultStrengthSets,
+              'preferred_reps_per_set': defaultStrengthReps,
               if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
                 'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
                     .take(30)
@@ -447,6 +468,14 @@ class ApiClient {
         );
         if ((plan.source == 'ai' || plan.source == 'repaired_ai') &&
             !introducedDisliked) {
+          if (type != 'shorten' && type != 'reduce_intensity') {
+            return applyExercisePresetsToPlan(
+              plan,
+              presets: exercisePresets,
+              capabilities: capabilities,
+              skipSlugs: current.exercises.map((e) => e.slug).toSet(),
+            );
+          }
           return plan;
         }
       }
@@ -466,6 +495,7 @@ class ApiClient {
       completedExerciseIndices: completedExerciseIndices,
       constraints: constraints,
       capabilities: capabilities,
+      exercisePresets: exercisePresets,
       frequentSlugs: exercisePrefs.frequentSlugs,
       dislikedSlugs: exercisePrefs.dislikedSlugs,
     );
@@ -478,6 +508,173 @@ class ApiClient {
         remainingMinutes: minutes,
         rawText: '临时只剩 $minutes 分钟。',
       );
+
+  @override
+  Future<List<WorkoutCoursePack>> fetchCoursePacks() async {
+    final token = await _token();
+    final response = await _client
+        .get(
+          Uri.parse('$baseUrl/v1/course-packs'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw ApiException('无法读取云端课程包', response.statusCode);
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final rawList = (decoded['course_packs'] as List<dynamic>?) ?? const [];
+    return rawList
+        .whereType<Map<String, dynamic>>()
+        .map(WorkoutCoursePack.fromJson)
+        .where((p) => p.exercises.isNotEmpty)
+        .toList();
+  }
+
+  @override
+  Future<WorkoutCoursePack> upsertCoursePack(WorkoutCoursePack pack) async {
+    final token = await _token();
+    final response = await _client
+        .put(
+          Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(pack.id)}'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode(pack.toJson()),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw ApiException('无法保存课程包到云端', response.statusCode);
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    return WorkoutCoursePack.fromJson(
+      decoded['course_pack'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<WorkoutCoursePack?> patchCoursePack(
+    String id, {
+    String? name,
+    bool recordUse = false,
+  }) async {
+    final token = await _token();
+    final response = await _client
+        .patch(
+          Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(id)}'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'name': ?name,
+            if (recordUse) 'record_use': true,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode == 404) return null;
+    if (response.statusCode != 200) {
+      throw ApiException('无法更新云端课程包', response.statusCode);
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    return WorkoutCoursePack.fromJson(
+      decoded['course_pack'] as Map<String, dynamic>,
+    );
+  }
+
+  @override
+  Future<void> deleteCoursePack(String id) async {
+    final token = await _token();
+    final response = await _client
+        .delete(
+          Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(id)}'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200 && response.statusCode != 404) {
+      throw ApiException('无法删除云端课程包', response.statusCode);
+    }
+  }
+
+  @override
+  Future<Map<String, ExerciseTrainingPreset>> fetchExercisePresets() async {
+    final token = await _token();
+    final response = await _client
+        .get(
+          Uri.parse('$baseUrl/v1/exercise-presets'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw ApiException('无法读取云端动作预设', response.statusCode);
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final rawMap =
+        (decoded['exercise_presets'] as Map<String, dynamic>?) ?? const {};
+    final result = <String, ExerciseTrainingPreset>{};
+    for (final entry in rawMap.entries) {
+      if (entry.value is Map<String, dynamic>) {
+        final preset = ExerciseTrainingPreset.fromJson(
+          entry.value as Map<String, dynamic>,
+        );
+        if (preset.hasAny) {
+          result[entry.key] = preset;
+        }
+      }
+    }
+    return result;
+  }
+
+  @override
+  Future<ExerciseTrainingPreset?> upsertExercisePreset(
+    String slug, {
+    double? loadKg,
+    int? sets,
+    bool clearLoadKg = false,
+    bool clearSets = false,
+    int? updatedAtMs,
+  }) async {
+    final token = await _token();
+    final response = await _client
+        .put(
+          Uri.parse('$baseUrl/v1/exercise-presets/${Uri.encodeComponent(slug)}'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'load_kg': ?loadKg,
+            'sets': ?sets,
+            if (clearLoadKg) 'clear_load_kg': true,
+            if (clearSets) 'clear_sets': true,
+            'updated_at_ms': ?updatedAtMs,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw ApiException('无法保存动作预设到云端', response.statusCode);
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final raw = decoded['exercise_preset'];
+    if (raw is Map<String, dynamic>) {
+      return ExerciseTrainingPreset.fromJson(raw);
+    }
+    return null;
+  }
+
+  @override
+  Future<void> deleteExercisePreset(String slug) async {
+    final token = await _token();
+    final response = await _client
+        .delete(
+          Uri.parse('$baseUrl/v1/exercise-presets/${Uri.encodeComponent(slug)}'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200 && response.statusCode != 404) {
+      throw ApiException('无法删除云端动作预设', response.statusCode);
+    }
+  }
 
   static Map<String, dynamic> _profileContext(
     dynamic profileModel,
@@ -523,6 +720,40 @@ class ApiClient {
       'preferences': profilePreferences.take(30).toList(),
       'constraints': constraints.take(30).toList(),
     };
+  }
+
+  static List<Map<String, dynamic>> _buildApiCapabilities(
+    Map<String, ExerciseCapability> capabilities,
+    Map<String, ExerciseTrainingPreset> presets,
+    DateTime now,
+  ) {
+    final orderedSlugs = <String>[
+      ...presets.keys,
+      ...capabilities.keys.where((slug) => !presets.containsKey(slug)),
+    ].take(60);
+
+    final result = <Map<String, dynamic>>[];
+    for (final slug in orderedSlugs) {
+      final cap = capabilities[slug];
+      final preset = presets[slug];
+      final item = cap != null
+          ? cap.toApiJson(now)
+          : <String, dynamic>{
+              'exercise_slug': slug,
+              'days_since_last_performed': 0,
+              'confidence': 1.0,
+            };
+      if (preset?.loadKg != null && preset!.loadKg! > 0) {
+        item['last_load_kg'] = preset.loadKg;
+        item['source'] = 'user_preset';
+      }
+      if (preset?.sets != null) {
+        item['preferred_sets'] = preset!.sets;
+      }
+      item.putIfAbsent('last_reps', () => defaultStrengthReps);
+      result.add(item);
+    }
+    return result;
   }
 
   static int _daysSinceLastWorkout(List<WorkoutRecord> history, DateTime now) {

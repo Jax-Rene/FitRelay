@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/exercise_library/exercise_library_screen.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
@@ -8,6 +9,8 @@ import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   test('imports the complete exercise catalog with unique local media', () {
     expect(exerciseCatalog, hasLength(1324));
     expect(

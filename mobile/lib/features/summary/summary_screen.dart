@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../models/coach_memory.dart';
+import '../../models/course_pack.dart';
 import '../../models/exercise_catalog.dart';
+import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
@@ -11,6 +13,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/muscle_body_map.dart';
+import '../course_packs/course_packs_screen.dart';
 
 class SummaryScreen extends StatefulWidget {
   const SummaryScreen({
@@ -22,6 +25,7 @@ class SummaryScreen extends StatefulWidget {
     this.saveRecord = true,
     this.reviewOnly = false,
     this.setLogs = const [],
+    this.performedExercises = const [],
     this.planTitle,
     this.cardioMinutes = 0,
     this.endedEarly = false,
@@ -38,6 +42,7 @@ class SummaryScreen extends StatefulWidget {
   final bool saveRecord;
   final bool reviewOnly;
   final List<CompletedSetLog> setLogs;
+  final List<WorkoutExercise> performedExercises;
   final String? planTitle;
   final int cardioMinutes;
   final bool endedEarly;
@@ -75,6 +80,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
   late String _headline;
   late String _factualMessage;
   String? _recordId;
+  bool _savedAsPack = false;
   List<CoachMemory> _memoryCandidates = const [];
 
   @override
@@ -248,6 +254,46 @@ class _SummaryScreenState extends State<SummaryScreen> {
       context,
     ).showSnackBar(const SnackBar(content: Text('已删除训练记录')));
     Navigator.of(context).pop(true);
+  }
+
+  Future<void> _saveAsCoursePack() async {
+    final presets = await _store.loadExercisePresets();
+    final capabilities = await _store.loadCapabilities();
+    if (!mounted) return;
+    final exercises = deriveExercisesForCoursePack(
+      performedExercises: widget.performedExercises,
+      setLogs: widget.setLogs,
+      completedSetsByExercise: widget.completedSetsByExercise,
+      presets: presets,
+      capabilities: capabilities,
+    );
+    if (exercises.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('当前训练缺少动作明细，无法保存为课程包'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    final saved = await showSaveCoursePackSheet(
+      context,
+      store: _store,
+      exercises: exercises,
+      suggestedName: widget.planTitle,
+    );
+    if (saved == null || !mounted) return;
+    setState(() => _savedAsPack = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _store.lastMutationSynced
+              ? '已保存课程包「${saved.name}」并同步云端'
+              : '已保存课程包「${saved.name}」，下次可在首页快速开练',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   @override
@@ -495,21 +541,62 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   ),
                 ],
               ),
-              child: TactilePress(
-                haptic: true,
-                child: FilledButton(
-                  onPressed: widget.reviewOnly
-                      ? () => Navigator.pop(context)
-                      : () => Navigator.of(
-                          context,
-                        ).popUntil((route) => route.isFirst),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: context.colors.accent,
-                    foregroundColor: Colors.white,
-                  ),
-                  child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
-                ),
-              ),
+              child: (hasCompletedWork &&
+                      (widget.performedExercises.isNotEmpty ||
+                          widget.setLogs.isNotEmpty ||
+                          widget.completedSetsByExercise.isNotEmpty))
+                  ? Row(
+                      children: [
+                        Expanded(
+                          flex: 2,
+                          child: OutlinedButton(
+                            onPressed: _saveAsCoursePack,
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(52),
+                            ),
+                            child: Text(
+                              _savedAsPack ? '已存课程包 ✓' : '存为课程包',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 3,
+                          child: TactilePress(
+                            haptic: true,
+                            child: FilledButton(
+                              onPressed: widget.reviewOnly
+                                  ? () => Navigator.pop(context)
+                                  : () => Navigator.of(
+                                      context,
+                                    ).popUntil((route) => route.isFirst),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: context.colors.accent,
+                                foregroundColor: Colors.white,
+                              ),
+                              child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : TactilePress(
+                      haptic: true,
+                      child: FilledButton(
+                        onPressed: widget.reviewOnly
+                            ? () => Navigator.pop(context)
+                            : () => Navigator.of(
+                                context,
+                              ).popUntil((route) => route.isFirst),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: context.colors.accent,
+                          foregroundColor: Colors.white,
+                        ),
+                        child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
+                      ),
+                    ),
             ),
           ],
         ),

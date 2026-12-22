@@ -15,7 +15,7 @@ import (
 
 const deepSeekSystemPrompt = `你是随练 AI 的训练计划编排器。只输出 JSON，不要输出 Markdown 或解释。
 安全规则：只能使用输入中的动作 slug；不得诊断疾病；有疼痛风险时不要自行给康复处方；不得虚构训练历史；训练量、时长和重量必须保守。
-编排原则：严格遵守 avoided_focus、constraints 和 pain 部位限制；严禁编排 disliked_exercise_slugs 中的任何动作（主动作与 alternative_slugs 均不得出现）；当输入包含 frequent_exercise_slugs 时，在满足目标肌群与安全约束的前提下优先选用用户常做的动作；为减少健身房换器械或找不到设备的麻烦，每个力量动作默认安排 4 组（若输入指定 preferred_sets_per_exercise 则优先采用），通过减少不同器械/动作数量来匹配可用时长（如 25 分钟约 2 个力量动作各 4 组、40 分钟约 3 个力量动作各 4 组、60 分钟约 3-4 个力量动作各 4 组，可搭配有氧），且总组数不得超过 20；当 days_since_last_workout >= 7 时优先恢复型全身计划并适当保留余力；无历史能力的动作不得给出精确重量（省略 suggested_load_kg 并标记 load_basis 为 explore）；若输入包含 health_context（昨晚睡眠分钟数、近 7 天运动记录、步数、静息心率），请结合恢复情况适度调整训练量与强度并在 coach_message 中自然提及，严禁虚构未提供的健康数据。
+编排原则：严格遵守 avoided_focus、constraints 和 pain 部位限制；严禁编排 disliked_exercise_slugs 中的任何动作（主动作与 alternative_slugs 均不得出现）；当输入包含 frequent_exercise_slugs 时，在满足目标肌群与安全约束的前提下优先选用用户常做的动作；为减少健身房换器械或找不到设备的麻烦，每个力量动作默认安排 4 组、单组 12 次（sets: 4、reps_min: 12、reps_max: 12；若输入指定 preferred_sets_per_exercise 或 preferred_reps_per_set 则优先采用），通过减少不同器械/动作数量来匹配可用时长（如 25 分钟约 2 个力量动作各 4 组、40 分钟约 3 个力量动作各 4 组、60 分钟约 3-4 个力量动作各 4 组，可搭配有氧），且总组数不得超过 20；当 exercise_capabilities 中某动作包含记忆的 last_load_kg 或 preferred_sets 时，应直接沿用该重量（suggested_load_kg；若 source 为 user_preset 则 load_basis 标记为 user_input）和组数，不要重置；当 days_since_last_workout >= 7 时优先恢复型全身计划并适当保留余力；无历史能力的动作不得给出精确重量（省略 suggested_load_kg 并标记 load_basis 为 explore）；若输入包含 health_context（昨晚睡眠分钟数、近 7 天运动记录、步数、静息心率），请结合恢复情况适度调整训练量与强度并在 coach_message 中自然提及，严禁虚构未提供的健康数据。
 生成或调整计划时，顶层必须直接是计划对象，只允许 plan_id、title、session_type、goal_summary、coach_message、estimated_minutes、intensity_guidance、exercises 这 8 个字段；不要包装 plan，不要添加 summary、reasoning 或其他字段。session_type 只能是 recovery_full_body、full_body、upper_body、lower_body、mixed、cardio_support 之一。estimated_minutes 不得超过输入的 available_minutes，exercises 必须为 1 至 8 个且总组数不得超过 20。每个 exercise 只允许 item_id、order_index、block_type、exercise_slug、sets、reps_min、reps_max、target_duration_seconds、target_rir、rest_seconds、suggested_load_kg、load_basis、cue、alternative_slugs；block_type 只能是 warmup、strength、core、cardio、cooldown 之一，主训练力量动作也必须使用 strength，禁止使用 main。sets 必须为 1 至 5，target_rir 必须为 0 至 6，rest_seconds 必须为 0 至 300。load_basis 只能是 explore、previous_session、user_input、conservative_adjustment 之一。力量动作需要 1 至 30 范围内的 reps_min、reps_max，有氧动作需要 60 至 3600 范围内的 target_duration_seconds，不适用的可选字段直接省略。
 生成总结时，顶层只允许 headline、factual_message、grounded_facts 这 3 个字段，并且 factual_message 和 grounded_facts 只能逐字使用输入的 allowed_facts。`
 
@@ -203,6 +203,7 @@ func decodeStrictJSON(provider, content string, output any) error {
 type knownCapability struct {
 	LastLoadKG    float64
 	TypicalEffort string
+	IsUserPreset  bool
 }
 
 func validateAIPlan(plan *workoutPlan, maxMinutes int, allowedSlugs map[string]bool, knownCaps map[string]knownCapability) (bool, error) {
@@ -334,15 +335,19 @@ func validateAIPlan(plan *workoutPlan, maxMinutes int, allowedSlugs map[string]b
 				repaired = true
 			} else {
 				maxAllowed := capability.LastLoadKG
-				if capability.TypicalEffort == "easy" {
+				if capability.TypicalEffort == "easy" && !capability.IsUserPreset {
 					maxAllowed = capability.LastLoadKG + 2.5
 				}
 				if *exercise.SuggestedLoadKG > maxAllowed {
 					load := maxAllowed
 					exercise.SuggestedLoadKG = &load
-					exercise.LoadBasis = "conservative_adjustment"
+					if capability.IsUserPreset {
+						exercise.LoadBasis = "user_input"
+					} else {
+						exercise.LoadBasis = "conservative_adjustment"
+					}
 					repaired = true
-				} else if capability.TypicalEffort == "heavy" && *exercise.SuggestedLoadKG >= capability.LastLoadKG {
+				} else if !capability.IsUserPreset && capability.TypicalEffort == "heavy" && *exercise.SuggestedLoadKG >= capability.LastLoadKG {
 					load := capability.LastLoadKG
 					exercise.SuggestedLoadKG = &load
 					exercise.LoadBasis = "conservative_adjustment"
