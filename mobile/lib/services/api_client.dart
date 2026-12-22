@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/coach_chat.dart';
 import '../models/coach_memory.dart';
 import '../models/course_pack.dart';
 import '../models/exercise_catalog.dart';
@@ -17,7 +18,7 @@ import 'local_planner.dart';
 import 'local_store.dart';
 import 'training_remote_sync.dart';
 
-class ApiClient implements TrainingRemoteSync {
+class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   static const productionBaseUrl =
       'https://fitrelay-api.43-155-164-131.sslip.io';
 
@@ -758,6 +759,167 @@ class ApiClient implements TrainingRemoteSync {
     }
   }
 
+  @override
+  Future<({List<CoachChatMessage> messages, List<CoachMemory> memories})>
+  fetchCoachChat({int limit = 60}) async {
+    final token = await _token();
+    final response = await _client
+        .get(
+          Uri.parse('$baseUrl/v1/coach/chat?limit=$limit'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw ApiException('无法读取 Kimo 对话记录', response.statusCode);
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final rawMsgs = (decoded['messages'] as List<dynamic>?) ?? const [];
+    final rawMems = (decoded['memories'] as List<dynamic>?) ?? const [];
+    return (
+      messages: rawMsgs
+          .whereType<Map<String, dynamic>>()
+          .map(CoachChatMessage.fromJson)
+          .where((m) => m.content.trim().isNotEmpty)
+          .toList(),
+      memories: rawMems
+          .whereType<Map<String, dynamic>>()
+          .map(CoachMemory.fromJson)
+          .where((m) => m.content.trim().isNotEmpty)
+          .toList(),
+    );
+  }
+
+  @override
+  Future<KimoChatTurnResult> sendCoachChat({
+    required String message,
+    required String clientMessageId,
+    Map<String, dynamic>? context,
+    List<CoachMemory> clientMemories = const [],
+  }) async {
+    try {
+      final token = await _token();
+      final response = await _client
+          .post(
+            Uri.parse('$baseUrl/v1/coach/chat'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'request_id': 'chat_${DateTime.now().microsecondsSinceEpoch}',
+              'client_message_id': clientMessageId,
+              'message': message,
+              'context': ?context,
+              if (clientMemories.isNotEmpty)
+                'client_memories':
+                    clientMemories.map((m) => m.toJson()).toList(),
+            }),
+          )
+          .timeout(const Duration(seconds: 18));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final userMap = decoded['user_message'] as Map<String, dynamic>?;
+        final assistantMap =
+            decoded['assistant_message'] as Map<String, dynamic>?;
+        if (userMap != null && assistantMap != null) {
+          final rawNew = (decoded['new_memories'] as List<dynamic>?) ?? const [];
+          final rawAll = (decoded['memories'] as List<dynamic>?) ?? const [];
+          return KimoChatTurnResult(
+            userMessage: CoachChatMessage.fromJson(userMap),
+            assistantMessage: CoachChatMessage.fromJson(assistantMap),
+            newMemories: rawNew
+                .whereType<Map<String, dynamic>>()
+                .map(CoachMemory.fromJson)
+                .toList(),
+            memories: rawAll
+                .whereType<Map<String, dynamic>>()
+                .map(CoachMemory.fromJson)
+                .toList(),
+            source: (decoded['source'] as String?) ?? 'ai',
+          );
+        }
+      }
+    } catch (error) {
+      onFallback?.call(error);
+    }
+    return buildLocalKimoChatReply(
+      message: message,
+      clientMessageId: clientMessageId,
+      existingMemories: clientMemories,
+    );
+  }
+
+  @override
+  Future<void> clearCoachChat() async {
+    final token = await _token();
+    final response = await _client
+        .delete(
+          Uri.parse('$baseUrl/v1/coach/chat'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200 && response.statusCode != 404) {
+      throw ApiException('无法清空云端对话记录', response.statusCode);
+    }
+  }
+
+  @override
+  Future<List<CoachMemory>> fetchCoachMemories() async {
+    final token = await _token();
+    final response = await _client
+        .get(
+          Uri.parse('$baseUrl/v1/coach/memories'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw ApiException('无法读取云端记忆', response.statusCode);
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final raw = (decoded['memories'] as List<dynamic>?) ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(CoachMemory.fromJson)
+        .where((m) => m.content.trim().isNotEmpty)
+        .toList();
+  }
+
+  @override
+  Future<CoachMemory> upsertCoachMemory(CoachMemory memory) async {
+    final token = await _token();
+    final response = await _client
+        .put(
+          Uri.parse(
+            '$baseUrl/v1/coach/memories/${Uri.encodeComponent(memory.id)}',
+          ),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode(memory.toJson()),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw ApiException('无法保存记忆到云端', response.statusCode);
+    }
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    return CoachMemory.fromJson(decoded['memory'] as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> deleteCoachMemory(String id) async {
+    final token = await _token();
+    final response = await _client
+        .delete(
+          Uri.parse('$baseUrl/v1/coach/memories/${Uri.encodeComponent(id)}'),
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200 && response.statusCode != 404) {
+      throw ApiException('无法删除云端记忆', response.statusCode);
+    }
+  }
+
   static Map<String, dynamic> _profileContext(
     dynamic profileModel,
     List<CoachMemory> memories,
@@ -1084,4 +1246,167 @@ String buildLocalCoachComment({
     return '$base 小纸条我帮你收好啦，下次开练前会提醒你。';
   }
   return base;
+}
+
+String _normalizeMemoryKey(String value) => value
+    .toLowerCase()
+    .replaceAll(RegExp(r'[\s，。！？、；：,.!?;:]+'), '')
+    .trim();
+
+KimoChatTurnResult buildLocalKimoChatReply({
+  required String message,
+  required String clientMessageId,
+  List<CoachMemory> existingMemories = const [],
+}) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final trimmed = message.trim();
+  final userMsg = CoachChatMessage(
+    id: clientMessageId,
+    role: 'user',
+    content: trimmed,
+    createdAtMs: now,
+  );
+
+  // Recall branch
+  if (trimmed.contains('记得') || trimmed.contains('记忆') || trimmed.contains('忘了')) {
+    final reply = existingMemories.isEmpty
+        ? '我目前还没有存下你的专属记忆呢～你可以直接告诉我喜欢的动作、不喜欢什么，或者哪儿需要多热身，Kimo 立刻帮你记好！'
+        : '当然记得！Kimo 小本本上记着 ${existingMemories.length} 件事：${existingMemories.take(5).map((m) => m.content).join('、')}。以后聊天和排课我都会放在心上。';
+    final assistantMsg = CoachChatMessage(
+      id: 'msg_a_${now + 1}',
+      role: 'assistant',
+      content: reply,
+      mood: existingMemories.isEmpty ? CoachMood.wave : CoachMood.proud,
+      createdAtMs: now + 1,
+    );
+    return KimoChatTurnResult(
+      userMessage: userMsg,
+      assistantMessage: assistantMsg,
+      newMemories: const [],
+      memories: existingMemories,
+      source: 'local_fallback',
+    );
+  }
+
+  // Deterministic memory extraction from Chinese clauses
+  final seenKeys = existingMemories
+      .map((m) => _normalizeMemoryKey(m.content))
+      .where((k) => k.isNotEmpty)
+      .toSet();
+  final extracted = <CoachMemory>[];
+  void addMemory(MemoryType type, String raw) {
+    if (extracted.length >= 3) return;
+    var cleaned = raw.trim().replaceFirst(RegExp(r'^[：:,，、\s]+'), '');
+    if (cleaned.length > 40) cleaned = cleaned.substring(0, 40).trim();
+    if (cleaned.length < 3) return;
+    final key = _normalizeMemoryKey(cleaned);
+    if (key.isEmpty || seenKeys.contains(key)) return;
+    if (key.length >= 4 &&
+        seenKeys.any((k) => k.length >= 4 && (k.contains(key) || key.contains(k)))) {
+      return;
+    }
+    seenKeys.add(key);
+    final idx = extracted.length;
+    extracted.add(
+      CoachMemory(
+        id: 'mem_kimo_${now}_$idx',
+        type: type,
+        content: cleaned,
+        source: 'chat',
+        confidence: 0.9,
+        status: 'confirmed',
+        createdAtMs: now,
+        updatedAtMs: now,
+      ),
+    );
+  }
+
+  final constraintRe = RegExp(
+    r'(膝盖|腰|右肩|左肩|肩膀|肩|手腕|脚踝|脖子|颈|背|胳膊|肘)[^，。！？,!?;；]*',
+  );
+  final dislikeRe = RegExp(r'(不喜欢|讨厌|不想做|不想练|别排|跳过)[^，。！？,!?;；]*');
+  final habitRe = RegExp(
+    r'(每周|一周|平时|习惯|通常|一般)[^，。！？,!?;；]*(练|健身|去|点|次|天)[^，。！？,!?;；]*',
+  );
+  final rememberRe = RegExp(
+    r'(帮我记住|帮我记一下|帮我记|记住|记一下|记下来|别忘了)[：:,，\s]*([^。！？!?]+)',
+  );
+
+  for (final rawClause in trimmed.split(RegExp(r'[，。！？；,!?;]+'))) {
+    final c = rawClause.trim();
+    if (c.isEmpty) continue;
+    final cm = constraintRe.firstMatch(c);
+    if (cm != null &&
+        (RegExp(r'[疼紧痛酸伤适热护久]').hasMatch(c) ||
+            c.contains('注意') ||
+            c.contains('热身'))) {
+      addMemory(MemoryType.constraint, cm.group(0)!);
+      continue;
+    }
+    final dm = dislikeRe.firstMatch(c);
+    if (dm != null) {
+      addMemory(MemoryType.preference, dm.group(0)!);
+      continue;
+    }
+    final hm = habitRe.firstMatch(c);
+    if (hm != null) {
+      addMemory(MemoryType.habit, hm.group(0)!);
+      continue;
+    }
+    final rm = rememberRe.firstMatch(c);
+    if (rm != null && rm.group(2) != null) {
+      addMemory(MemoryType.preference, rm.group(2)!);
+      continue;
+    }
+  }
+
+  String reply;
+  CoachMood mood;
+  if (extracted.isNotEmpty) {
+    final summary = extracted.map((m) => m.content).join('、');
+    if (trimmed.contains('疼') ||
+        trimmed.contains('痛') ||
+        trimmed.contains('不舒服') ||
+        trimmed.contains('紧')) {
+      mood = CoachMood.rest;
+      reply = '收到，身体第一！Kimo 帮你记下「$summary」。今天训练前多活动一下，要是明显发疼就果断换动作或先休息。';
+    } else {
+      mood = CoachMood.cheer;
+      reply = '好嘞，Kimo 已经拿小本本记下来啦：「$summary」。下次安排动作或者开练前我都会提醒你的！';
+    }
+  } else if (trimmed.contains('累') ||
+      trimmed.contains('困') ||
+      trimmed.contains('不想动')) {
+    mood = CoachMood.rest;
+    reply = '累的时候别硬扛啦～咱们可以减掉 1 组或者做个 20 分钟轻快版，活动开了就赚到；实在困就早点睡，恢复也是训练的一部分。';
+  } else if (trimmed.contains('热身')) {
+    mood = CoachMood.ready;
+    reply = '简单高效的 3 分钟热身：先做 1 分钟肩/髋绕环，再拿很轻的重量做 1 组 12 次慢速找感觉，身体暖起来再加重量最稳！';
+  } else if (trimmed.contains('晚安') || trimmed.contains('睡觉')) {
+    mood = CoachMood.night;
+    reply = '晚安呀～好好睡一觉让肌肉长一长，明天醒来精神满满再找 Kimo 玩。';
+  } else if (existingMemories.isNotEmpty) {
+    mood = CoachMood.wave;
+    reply =
+        '收到啦！Kimo 在听着呢（我还记得「${existingMemories.first.content}」）。想聊今天怎么练或调整动作，随时跟我说。';
+  } else {
+    mood = CoachMood.wave;
+    reply = '收到啦！Kimo 在听着呢。想聊今天的训练节奏、动作替换，或者告诉我你的偏好让我记住，随时开口就好。';
+  }
+
+  final assistantMsg = CoachChatMessage(
+    id: 'msg_a_${now + 1}',
+    role: 'assistant',
+    content: reply,
+    mood: mood,
+    extractedMemories: extracted,
+    createdAtMs: now + 1,
+  );
+  return KimoChatTurnResult(
+    userMessage: userMsg,
+    assistantMessage: assistantMsg,
+    newMemories: extracted,
+    memories: [...extracted, ...existingMemories],
+    source: 'local_fallback',
+  );
 }

@@ -1,3 +1,5 @@
+import '../models/coach_chat.dart';
+import '../models/coach_memory.dart';
 import '../models/course_pack.dart';
 import '../models/exercise_preset.dart';
 
@@ -28,4 +30,24 @@ abstract interface class TrainingRemoteSync {
   });
 
   Future<void> deleteExercisePreset(String slug);
+}
+
+abstract interface class CoachRemoteSync {
+  Future<({List<CoachChatMessage> messages, List<CoachMemory> memories})>
+  fetchCoachChat({int limit = 60});
+
+  Future<KimoChatTurnResult> sendCoachChat({
+    required String message,
+    required String clientMessageId,
+    Map<String, dynamic>? context,
+    List<CoachMemory> clientMemories = const [],
+  });
+
+  Future<void> clearCoachChat();
+
+  Future<List<CoachMemory>> fetchCoachMemories();
+
+  Future<CoachMemory> upsertCoachMemory(CoachMemory memory);
+
+  Future<void> deleteCoachMemory(String id);
 }

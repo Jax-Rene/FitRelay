@@ -10,6 +10,7 @@ import 'services/api_client.dart';
 import 'services/local_store.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/kimo_floating_chat.dart';
 import 'widgets/update_dialog.dart';
 
 class SuilianApp extends StatefulWidget {
@@ -168,6 +169,13 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
         theme: AppTheme.light,
         darkTheme: AppTheme.dark,
         themeMode: themeMode,
+        builder: (context, child) => KimoFloatingOverlay(
+          visible: _ready && _loggedIn && _onboardingCompleted,
+          navigatorKey: _navigatorKey,
+          store: _store,
+          apiClient: _apiClient,
+          child: child ?? const SizedBox.shrink(),
+        ),
         home: !_ready
             ? const Scaffold(body: Center(child: CircularProgressIndicator()))
             : !_loggedIn
