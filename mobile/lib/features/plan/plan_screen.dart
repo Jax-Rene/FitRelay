@@ -11,6 +11,7 @@ import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../course_packs/course_packs_screen.dart';
 import '../exercise_library/exercise_library_screen.dart';
@@ -29,6 +30,7 @@ class _PlanScreenState extends State<PlanScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late WorkoutPlan _plan;
   bool _adjusting = false;
+  bool _timelineMode = false;
 
   @override
   void initState() {
@@ -441,36 +443,167 @@ class _PlanScreenState extends State<PlanScreen> {
                     child: EditorialSectionHeader(
                       title: '动作安排',
                       meta: '${_plan.exercises.length} 个动作',
+                      trailing: ActionChip(
+                        avatar: Icon(
+                          _timelineMode
+                              ? Icons.view_list_rounded
+                              : Icons.timeline_rounded,
+                          size: 15,
+                          color: context.colors.accent,
+                        ),
+                        label: Text(
+                          _timelineMode ? '列表' : '节奏卡',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onPressed: () =>
+                            setState(() => _timelineMode = !_timelineMode),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Divider(height: 1, color: context.colors.line),
-                  for (var i = 0; i < _plan.exercises.length; i++) ...[
-                    if (i > 0) Divider(height: 1, color: context.colors.line),
-                    StaggeredEntrance(
-                      index: i + 3,
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 240),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        child: _ExerciseCard(
-                          key: ValueKey(
-                            '${_plan.exercises[i].slug}_${_plan.exercises[i].sets}_${_plan.exercises[i].loadKg}_${_plan.exercises[i].cardioMinutes}',
+                  if (_timelineMode)
+                    SizedBox(
+                      height: 360,
+                      child: SnapTimelineCards(
+                        itemCount: _plan.exercises.length,
+                        cardHeight: 150,
+                        nodePrimaryLabel: (i) => '${i + 1}'.padLeft(2, '0'),
+                        nodeSecondaryLabel: (i) =>
+                            _plan.exercises[i].isCardio ? '有氧' : '力量',
+                        cardBuilder: (context, i, isCentered) {
+                          final ex = _plan.exercises[i];
+                          final c = context.colors;
+                          return DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: c.panel,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: isCentered
+                                    ? c.accent.withValues(alpha: 0.65)
+                                    : c.line,
+                                width: isCentered ? 1.3 : 0.9,
+                              ),
+                            ),
+                            child: Material(
+                              color: Colors.transparent,
+                              borderRadius: BorderRadius.circular(12),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => Navigator.of(context).push<void>(
+                                  MaterialPageRoute(
+                                    builder: (_) => ExerciseDetailScreen(
+                                      entry: resolveExerciseDetailEntry(ex),
+                                      store: _store,
+                                      closeLabel: '返回计划',
+                                    ),
+                                  ),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(14),
+                                  child: Row(
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: ColoredBox(
+                                          color: Colors.white,
+                                          child: Image.asset(
+                                            exerciseImageAsset(ex.slug),
+                                            width: 60,
+                                            height: 60,
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Text(
+                                              ex.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: c.text,
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              ex.isCardio
+                                                  ? '${ex.cardioMinutes} 分钟 · 稳态有氧'
+                                                  : '${ex.sets} 组 × ${ex.repsLabel} · 休 ${ex.restSeconds} 秒',
+                                              style: TextStyle(
+                                                color: c.muted,
+                                                fontSize: 12,
+                                                fontFeatures:
+                                                    AppTextStyles.tabular,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              ex.isCardio
+                                                  ? '控制呼吸节奏'
+                                                  : ex.loadKg > 0
+                                                  ? '${_loadPrefix(ex.loadBasis)} ${_formatWeight(ex.loadKg)} kg'
+                                                  : '轻重量探索起点',
+                                              style: TextStyle(
+                                                color: ex.isCardio
+                                                    ? c.sage
+                                                    : c.accent,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
+                                                fontFeatures:
+                                                    AppTextStyles.tabular,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    )
+                  else ...[
+                    Divider(height: 1, color: context.colors.line),
+                    for (var i = 0; i < _plan.exercises.length; i++) ...[
+                      if (i > 0) Divider(height: 1, color: context.colors.line),
+                      StaggeredEntrance(
+                        index: i + 3,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 240),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          child: _ExerciseCard(
+                            key: ValueKey(
+                              '${_plan.exercises[i].slug}_${_plan.exercises[i].sets}_${_plan.exercises[i].loadKg}_${_plan.exercises[i].cardioMinutes}',
+                            ),
+                            index: i,
+                            exercise: _plan.exercises[i],
+                            store: _store,
+                            onReplaceWithCatalog: (selected) =>
+                                _replaceExerciseFromCatalog(i, selected),
+                            onChange: (updated) =>
+                                _replaceExercise(i, updated, announce: false),
+                            onDislike: () => _dislikeExercise(i),
+                            onRemove: () => _removeExercise(i),
                           ),
-                          index: i,
-                          exercise: _plan.exercises[i],
-                          store: _store,
-                          onReplaceWithCatalog: (selected) =>
-                              _replaceExerciseFromCatalog(i, selected),
-                          onChange: (updated) =>
-                              _replaceExercise(i, updated, announce: false),
-                          onDislike: () => _dislikeExercise(i),
-                          onRemove: () => _removeExercise(i),
                         ),
                       ),
-                    ),
+                    ],
+                    Divider(height: 1, color: context.colors.line),
                   ],
-                  Divider(height: 1, color: context.colors.line),
                 ],
               ),
             ),

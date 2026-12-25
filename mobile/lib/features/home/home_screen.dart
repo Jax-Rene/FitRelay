@@ -20,6 +20,7 @@ import '../../widgets/brand_mark.dart';
 import '../../widgets/coach_companion.dart';
 import '../../widgets/kimo_floating_chat.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/plan_thinking_sheet.dart';
 import '../../widgets/update_dialog.dart';
@@ -46,6 +47,8 @@ class HomeScreen extends StatefulWidget {
     this.autoCheckUpdate = true,
     this.autoUpdateCooldown = const Duration(seconds: 60),
     this.store,
+    this.embeddedInShell = false,
+    this.onSwitchTab,
   });
 
   final DateTime? date;
@@ -59,6 +62,8 @@ class HomeScreen extends StatefulWidget {
   final bool autoCheckUpdate;
   final Duration autoUpdateCooldown;
   final FitRelayStore? store;
+  final bool embeddedInShell;
+  final ValueChanged<int>? onSwitchTab;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -683,6 +688,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           shape: const CircleBorder(),
                           child: InkWell(
                             onTap: () async {
+                              if (widget.embeddedInShell &&
+                                  widget.onSwitchTab != null) {
+                                widget.onSwitchTab!(3);
+                                return;
+                              }
                               await Navigator.of(context).push<void>(
                                 MaterialPageRoute(
                                   builder: (_) => AccountScreen(
@@ -995,8 +1005,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 builder: (context) {
                   final usingCustom = _coursePacks.isNotEmpty;
                   final displayPacks = usingCustom
-                      ? _coursePacks.take(3).toList()
-                      : _starterPacks.take(3).toList();
+                      ? _coursePacks.take(4).toList()
+                      : _starterPacks.take(4).toList();
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -1004,6 +1014,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         title: '课程包',
                         trailing: TextButton(
                           onPressed: () async {
+                            if (widget.embeddedInShell &&
+                                widget.onSwitchTab != null) {
+                              widget.onSwitchTab!(1);
+                              return;
+                            }
                             await Navigator.of(context).push<void>(
                               MaterialPageRoute(
                                 builder: (_) =>
@@ -1022,26 +1037,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Divider(height: 1, color: context.colors.line),
-                      for (var i = 0; i < displayPacks.length; i++) ...[
-                        if (i > 0)
-                          Divider(height: 1, color: context.colors.line),
-                        _HomeCoursePackRow(
-                          pack: displayPacks[i],
-                          onTap: () => _launchCoursePack(
-                            displayPacks[i],
-                            startImmediately: false,
-                          ),
-                          onStart: () => _launchCoursePack(
-                            displayPacks[i],
-                            startImmediately: true,
-                          ),
-                        ),
-                      ],
-                      Divider(height: 1, color: context.colors.line),
+                      const SizedBox(height: 8),
+                      StackedCardDeck(
+                        itemCount: displayPacks.length,
+                        collapsedCardHeight: 74,
+                        expandedItemSpacing: 8,
+                        stackPeekOffset: 9,
+                        collapsedHint: '展开叠卡',
+                        expandedHint: '收起叠卡',
+                        itemBuilder: (context, index, expanded) =>
+                            _HomeCoursePackCard(
+                              pack: displayPacks[index],
+                              depth: index,
+                              expanded: expanded,
+                              onTap: expanded
+                                  ? () => _launchCoursePack(
+                                      displayPacks[index],
+                                      startImmediately: false,
+                                    )
+                                  : null,
+                              onStart: () => _launchCoursePack(
+                                displayPacks[index],
+                                startImmediately: true,
+                              ),
+                            ),
+                      ),
                       if (!usingCustom) ...[
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 4),
                         Text(
                           '练完可在复盘页保存为个人课程包，也可点「管理全部」新建',
                           style: TextStyle(
@@ -1066,14 +1088,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     trailing: TextButton(
                       onPressed: _records.isEmpty
                           ? null
-                          : () => Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                builder: (_) => HistoryScreen(
-                                  records: _records,
-                                  store: _store,
+                          : () {
+                              if (widget.embeddedInShell &&
+                                  widget.onSwitchTab != null) {
+                                widget.onSwitchTab!(2);
+                                return;
+                              }
+                              Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => HistoryScreen(
+                                    records: _records,
+                                    store: _store,
+                                  ),
                                 ),
-                              ),
-                            ),
+                              );
+                            },
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         minimumSize: const Size(0, 36),
@@ -1103,105 +1132,137 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 }
 
-class _HomeCoursePackRow extends StatelessWidget {
-  const _HomeCoursePackRow({
+class _HomeCoursePackCard extends StatelessWidget {
+  const _HomeCoursePackCard({
     required this.pack,
+    required this.depth,
+    required this.expanded,
     required this.onTap,
     required this.onStart,
   });
 
   final WorkoutCoursePack pack;
-  final VoidCallback onTap;
+  final int depth;
+  final bool expanded;
+  final VoidCallback? onTap;
   final VoidCallback onStart;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final volumeLabel = pack.strengthSets > 0
         ? '${pack.strengthSets} 组'
         : '${pack.cardioMinutes} 分钟有氧';
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 11),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+    final cardSurface = expanded || depth == 0 ? c.panel : c.panelSoft;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: cardSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: depth == 0 && !expanded ? c.lineStrong : c.cardBorder,
+          width: depth == 0 && !expanded ? 1.0 : 0.85,
+        ),
+        boxShadow: c.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: const Color(0x0D1F1C18),
+                  blurRadius: 10,
+                  offset: Offset(0, depth == 0 ? 3 : 2),
+                ),
+              ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Flexible(
-                        child: Text(
-                          pack.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w800,
-                            color: context.colors.text,
-                          ),
-                        ),
-                      ),
-                      if (pack.isBuiltIn) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: context.colors.accentSoft,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            '推荐',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: context.colors.accent,
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              pack.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w800,
+                                color: c.text,
+                              ),
                             ),
                           ),
+                          if (pack.isBuiltIn) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.accentSoft,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                '推荐',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.accent,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${pack.exercises.length} 个动作 · $volumeLabel · 约 ${pack.estimatedMinutes} 分钟',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: c.muted,
+                          fontFeatures: AppTextStyles.tabular,
                         ),
-                      ],
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${pack.exercises.length} 个动作 · $volumeLabel · 约 ${pack.estimatedMinutes} 分钟',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: context.colors.muted,
-                      fontFeatures: AppTextStyles.tabular,
+                ),
+                const SizedBox(width: 10),
+                TactilePress(
+                  haptic: true,
+                  child: OutlinedButton(
+                    onPressed: onStart,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: c.accent,
+                      side: BorderSide(
+                        color: c.accent.withValues(alpha: 0.45),
+                      ),
+                      minimumSize: const Size(0, 34),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            TactilePress(
-              haptic: true,
-              child: OutlinedButton(
-                onPressed: onStart,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: context.colors.accent,
-                  side: BorderSide(
-                    color: context.colors.accent.withValues(alpha: 0.45),
-                  ),
-                  minimumSize: const Size(0, 34),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
+                    child: const Text('开练'),
                   ),
                 ),
-                child: const Text('开练'),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1639,30 +1700,55 @@ class _PlannerConsoleCard extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        // Crisp Hairline 3-Column Duration Selector
-        Container(
-          decoration: BoxDecoration(
-            border: Border.all(color: context.colors.line),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: IntrinsicHeight(
-            child: Row(
-              children: [
-                for (var i = 0; i < 3; i++) ...[
-                  if (i > 0) Container(width: 1, color: context.colors.line),
-                  Expanded(
-                    child: _DurationSegment(
-                      minutes: const [25, 40, 60][i],
-                      selected: selectedMinutes == const [25, 40, 60][i],
-                      onTap: () => onMinutesChanged(const [25, 40, 60][i]),
-                    ),
-                  ),
-                ],
-              ],
+        const SizedBox(height: 10),
+        // Readout + inertia wheel picker for natural duration selection
+        Row(
+          children: [
+            Text(
+              '可用时长',
+              style: TextStyle(
+                color: context.colors.muted,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
+            const SizedBox(width: 6),
+            RollingDigitText(
+              '$selectedMinutes',
+              style: TextStyle(
+                color: context.colors.accent,
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                fontFeatures: AppTextStyles.tabular,
+              ),
+            ),
+            const SizedBox(width: 3),
+            Text(
+              '分钟',
+              style: TextStyle(
+                color: context.colors.accent,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              '左右轻划选时长',
+              style: TextStyle(
+                color: context.colors.muted,
+                fontSize: 11,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        InertiaWheelPicker(
+          values: const [15, 20, 25, 30, 35, 40, 45, 50, 60, 75, 90],
+          selectedValue: selectedMinutes,
+          unitLabel: '分钟',
+          height: 68,
+          itemExtent: 58,
+          onChanged: onMinutesChanged,
         ),
         const SizedBox(height: 14),
         Row(
@@ -1733,80 +1819,6 @@ class _PlannerConsoleCard extends StatelessWidget {
           ],
         ),
       ],
-    ),
-  );
-}
-
-class _DurationSegment extends StatelessWidget {
-  const _DurationSegment({
-    required this.minutes,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final int minutes;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => TactilePress(
-    haptic: true,
-    pressedScale: 0.96,
-    child: AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      decoration: BoxDecoration(
-        color: selected ? context.colors.panelSoft : Colors.transparent,
-        border: Border(
-          bottom: BorderSide(
-            color: selected ? context.colors.accent : Colors.transparent,
-            width: 2,
-          ),
-        ),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedScale(
-                  scale: selected ? 1.06 : 1.0,
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutBack,
-                  child: Text(
-                    '$minutes',
-                    style: TextStyle(
-                      color: selected
-                          ? context.colors.text
-                          : context.colors.muted,
-                      fontSize: 22,
-                      height: 1.05,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.5,
-                      fontFeatures: AppTextStyles.tabular,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '分钟',
-                  style: TextStyle(
-                    color: selected
-                        ? context.colors.accent
-                        : context.colors.muted,
-                    fontSize: 11,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
     ),
   );
 }

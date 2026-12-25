@@ -16,7 +16,7 @@ import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/coach_companion.dart';
-import '../../widgets/editorial_widgets.dart';
+import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/voice_record_sheet.dart';
 import '../exercise_library/exercise_library_screen.dart';
@@ -312,47 +312,94 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   }
 
   void _showRestDurationPicker() {
-    final currentRest = _currentRest;
-    const restOptions = <int>[30, 45, 60, 75, 90, 120, 150, 180];
+    var selectedRest = _currentRest;
+    const wheelOptions = <int>[15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 180, 210, 240];
+    const quickOptions = <int>[30, 45, 60, 90, 120, 150, 180];
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: context.colors.panel,
-      builder: (sheetContext) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '组间休息时长',
-                style: TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
-                  color: context.colors.text,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      '组间休息时长',
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                        color: context.colors.text,
+                      ),
+                    ),
+                    const Spacer(),
+                    RollingDigitText(
+                      '$selectedRest',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        color: context.colors.accent,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                    const SizedBox(width: 3),
+                    Text(
+                      '秒',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.accent,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '修改后会自动记住「${_exercise.name}」的休息时长',
-                style: TextStyle(color: context.colors.muted, fontSize: 12.5),
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: restOptions.map((candidate) {
-                  return ChoiceChip(
-                    label: Text('$candidate秒'),
-                    selected: currentRest == candidate,
-                    onSelected: (_) {
-                      Navigator.pop(sheetContext);
-                      _updateExerciseRestSeconds(candidate);
-                    },
-                  );
-                }).toList(),
-              ),
-            ],
+                const SizedBox(height: 4),
+                Text(
+                  '轻划滚轮带惯性选时长，会自动记住「${_exercise.name}」的偏好',
+                  style: TextStyle(color: context.colors.muted, fontSize: 12.5),
+                ),
+                const SizedBox(height: 16),
+                InertiaWheelPicker(
+                  values: wheelOptions,
+                  selectedValue: selectedRest,
+                  unitLabel: '秒',
+                  height: 76,
+                  itemExtent: 58,
+                  onChanged: (value) =>
+                      setSheetState(() => selectedRest = value),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: quickOptions.map((candidate) {
+                    return ChoiceChip(
+                      label: Text('$candidate秒'),
+                      selected: selectedRest == candidate,
+                      onSelected: (_) =>
+                          setSheetState(() => selectedRest = candidate),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 18),
+                FilledButton(
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    _updateExerciseRestSeconds(selectedRest);
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: context.colors.accent,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('确定'),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -503,12 +550,26 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     });
   }
 
+  Color _headerAmbientColor(AppPalette c, double progress) {
+    final p = progress.clamp(0.0, 1.0);
+    if (p <= 0.0) return c.background;
+    if (p < 0.5) {
+      return Color.lerp(c.background, c.accentSoft, 0.35 + p * 0.5)!;
+    }
+    if (p < 1.0) {
+      return Color.lerp(c.accentSoft, c.sageSoft, (p - 0.5) * 1.4)!;
+    }
+    return Color.lerp(c.background, c.sageSoft, 0.82)!;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final totalSets = _exercises.fold<int>(0, (sum, item) => sum + item.sets);
     final progress = totalSets <= 0
         ? 0.0
         : (_completedSets / totalSets).clamp(0.0, 1.0);
+    final ambientColor = _headerAmbientColor(c, progress);
     final capability = _capabilities[_exercise.slug];
     final currentSet = _currentSetIndex;
     final currentLoad = _currentLoad;
@@ -521,38 +582,46 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         if (!didPop) _requestFinish();
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: Text(
-            '训练中 · ${_formatElapsed(_elapsedSeconds)}',
-            style: const TextStyle(
-              fontFeatures: AppTextStyles.tabular,
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
+        appBar: PreferredSize(
+          preferredSize: const Size.fromHeight(kToolbarHeight),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 380),
+            curve: Curves.easeOutCubic,
+            color: ambientColor,
+            child: AppBar(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              title: Text(
+                '训练中 · ${_formatElapsed(_elapsedSeconds)}',
+                style: const TextStyle(
+                  fontFeatures: AppTextStyles.tabular,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: _requestFinish, child: const Text('结束')),
+              ],
             ),
           ),
-          actions: [
-            TextButton(onPressed: _requestFinish, child: const Text('结束')),
-          ],
         ),
         body: SafeArea(
           top: false,
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: CadenceProgressBar(
-                  value: progress > 0
-                      ? progress
-                      : (_exerciseIndex + (currentSet / _exercise.sets)) /
-                            _exercises.length,
-                  activeColor: context.colors.accent,
-                  trackColor: context.colors.backgroundRaised,
-                  height: 6,
-                ),
+              _WorkoutLinkedHeader(
+                key: const ValueKey('workout_linked_header'),
+                ambientColor: ambientColor,
+                progress: progress,
+                completedSets: _completedSets,
+                totalSets: totalSets,
+                exerciseIndex: _exerciseIndex,
+                exerciseCount: _exercises.length,
               ),
               Expanded(
                 child: ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+                  padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
                   children: [
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -580,7 +649,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 2),
                     // Flat Exercise Header
                     AnimatedSwitcher(
                       duration: const Duration(milliseconds: 260),
@@ -598,7 +667,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       ),
                       child: Padding(
                         key: ValueKey('${_exercise.slug}_$_exerciseIndex'),
-                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        padding: const EdgeInsets.symmetric(vertical: 2),
                         child: Row(
                           children: [
                             Hero(
@@ -730,33 +799,15 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 14),
-                    // Crisp Hairline Set Progress Segments
-                    Row(
-                      children: [
-                        for (var i = 0; i < _exercise.sets; i++) ...[
-                          Expanded(
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 280),
-                              curve: Curves.easeOutCubic,
-                              height: 3,
-                              margin: EdgeInsets.only(
-                                right: i == _exercise.sets - 1 ? 0 : 6,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(1.5),
-                                color: (i + 1) < currentSet
-                                    ? context.colors.sage
-                                    : (i + 1) == currentSet
-                                    ? context.colors.accent
-                                    : context.colors.backgroundRaised,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
+                    const SizedBox(height: 8),
+                    // Interactive linked set checklist pills (tap active set to check off)
+                    _InteractiveSetChecklist(
+                      totalSets: _exercise.sets,
+                      currentSet: currentSet,
+                      enabled: !_adjusting,
+                      onCheckCurrent: _completeSet,
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 6),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -787,7 +838,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 8),
                     // Flat 2-Column Hairline Metric Strip
                     Container(
                       decoration: BoxDecoration(
@@ -967,7 +1018,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     // Effort row
                     Row(
                       children: [
@@ -1005,20 +1056,15 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 18),
-                    TactilePress(
-                      haptic: true,
-                      enabled: !_adjusting,
-                      pressedScale: 0.97,
-                      child: FilledButton(
-                        onPressed: _adjusting ? null : _completeSet,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: context.colors.accent,
-                          foregroundColor: Colors.white,
-                          minimumSize: const Size.fromHeight(54),
-                        ),
-                        child: const Text('完成本组'),
-                      ),
+                    const SizedBox(height: 12),
+                    CompletionFeedbackButton(
+                      key: const ValueKey('complete_set_button'),
+                      label: '完成本组',
+                      onPressed: _adjusting ? null : _completeSet,
+                      resetAfterComplete: true,
+                      delayCallbackUntilComplete: false,
+                      height: 50,
+                      borderRadius: 8,
                     ),
                     const SizedBox(height: 10),
                     Row(
@@ -1566,6 +1612,249 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   }
 }
 
+class _WorkoutLinkedHeader extends StatelessWidget {
+  const _WorkoutLinkedHeader({
+    super.key,
+    required this.ambientColor,
+    required this.progress,
+    required this.completedSets,
+    required this.totalSets,
+    required this.exerciseIndex,
+    required this.exerciseCount,
+  });
+
+  final Color ambientColor;
+  final double progress;
+  final int completedSets;
+  final int totalSets;
+  final int exerciseIndex;
+  final int exerciseCount;
+
+  String get _statusCaption {
+    if (progress <= 0) return '勾选完成一组，联动全局进度';
+    if (progress < 0.5) return '状态渐入佳境，保持呼吸节奏';
+    if (progress < 1.0) return '过半冲刺中，离收官越来越近';
+    return '全部组数完成，太稳了！';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final pct = (progress * 100).round();
+    final ringColor = progress >= 1.0 ? c.sage : c.accent;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 380),
+      curve: Curves.easeOutCubic,
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+      decoration: BoxDecoration(
+        color: ambientColor,
+        border: Border(
+          bottom: BorderSide(
+            color: progress > 0
+                ? ringColor.withValues(alpha: 0.24)
+                : c.line,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          LinkedProgressRing(
+            progress: progress,
+            size: 40,
+            strokeWidth: 4.0,
+            activeColor: ringColor,
+            center: RollingDigitText(
+              '$pct%',
+              style: TextStyle(
+                color: c.text,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                fontFeatures: AppTextStyles.tabular,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    RollingDigitText(
+                      '$completedSets',
+                      style: TextStyle(
+                        color: ringColor,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                    Flexible(
+                      child: Text(
+                        ' / $totalSets 组已完成',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  _statusCaption,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.muted,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: c.panel.withValues(alpha: 0.8),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: c.line),
+            ),
+            child: Text(
+              '${exerciseIndex + 1}/$exerciseCount',
+              style: TextStyle(
+                color: c.text,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                fontFeatures: AppTextStyles.tabular,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InteractiveSetChecklist extends StatelessWidget {
+  const _InteractiveSetChecklist({
+    required this.totalSets,
+    required this.currentSet,
+    required this.enabled,
+    required this.onCheckCurrent,
+  });
+
+  final int totalSets;
+  final int currentSet;
+  final bool enabled;
+  final VoidCallback onCheckCurrent;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (var i = 0; i < totalSets; i++)
+          Builder(
+            builder: (context) {
+              final setNum = i + 1;
+              final done = setNum < currentSet;
+              final isCurrent = setNum == currentSet;
+              final pill = AnimatedContainer(
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: done
+                      ? c.sageSoft
+                      : isCurrent
+                      ? c.accentSoft
+                      : c.panelSoft,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: done
+                        ? c.sage
+                        : isCurrent
+                        ? c.accent
+                        : c.line,
+                    width: isCurrent ? 1.2 : 0.9,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 240),
+                      width: 16,
+                      height: 16,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: done ? c.sage : Colors.transparent,
+                        border: Border.all(
+                          color: done
+                              ? c.sage
+                              : isCurrent
+                              ? c.accent
+                              : c.lineStrong,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: done
+                          ? const Icon(
+                              Icons.check_rounded,
+                              size: 11,
+                              color: Colors.white,
+                            )
+                          : null,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '组$setNum',
+                      style: TextStyle(
+                        color: done
+                            ? c.sage
+                            : isCurrent
+                            ? c.accent
+                            : c.muted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+
+              if (!isCurrent) return pill;
+              return Semantics(
+                button: true,
+                label: '勾选完成第 $setNum 组',
+                child: GestureDetector(
+                  key: ValueKey('check_set_pill_$setNum'),
+                  onTap: enabled ? onCheckCurrent : null,
+                  child: pill,
+                ),
+              );
+            },
+          ),
+      ],
+    );
+  }
+}
+
 class _StepperMetricCard extends StatelessWidget {
   const _StepperMetricCard({
     required this.label,
@@ -1585,7 +1874,7 @@ class _StepperMetricCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 14, 12, 16),
+    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1607,7 +1896,7 @@ class _StepperMetricCard extends StatelessWidget {
             ?badge,
           ],
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 6),
         FittedBox(
           fit: BoxFit.scaleDown,
           child: Row(
@@ -1619,7 +1908,7 @@ class _StepperMetricCard extends StatelessWidget {
                 value,
                 maxLines: 1,
                 style: TextStyle(
-                  fontSize: 38,
+                  fontSize: 34,
                   height: 1.0,
                   fontWeight: FontWeight.w800,
                   color: context.colors.text,
@@ -1640,7 +1929,7 @@ class _StepperMetricCard extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 8),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
