@@ -309,13 +309,22 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         );
         return fallback;
       }
-      return WorkoutPlanResult(
-        applyExercisePresetsToPlan(
-          plan,
-          presets: exercisePresets,
-          capabilities: capabilities,
-        ),
+      final hydrated = applyExercisePresetsToPlan(
+        plan,
+        presets: exercisePresets,
+        capabilities: capabilities,
       );
+      // Defensive guard: never claim "距离上次训练已有 X 天" when user has zero history.
+      final sanitized = daysSinceLast == null &&
+              (hydrated.coachMessage.contains('距离上次训练') ||
+                  hydrated.coachMessage.contains('久休') ||
+                  hydrated.title.contains('久休'))
+          ? hydrated.copyWith(
+              title: hydrated.title.replaceAll('久休重启·', '').replaceAll('久休', ''),
+              coachMessage: '结合你今天的时间与状态，先以稳定可控的动作找到发力节奏，每组留有余力。',
+            )
+          : hydrated;
+      return WorkoutPlanResult(sanitized);
     } catch (error) {
       onFallback?.call(error);
       return _localPlanner.generate(planningContext);
@@ -1003,8 +1012,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     return result;
   }
 
-  static int _daysSinceLastWorkout(List<WorkoutRecord> history, DateTime now) {
-    if (history.isEmpty) return 30;
+  static int? _daysSinceLastWorkout(List<WorkoutRecord> history, DateTime now) {
+    if (history.isEmpty) return null;
     return now
         .difference(history.first.completedAt)
         .inDays

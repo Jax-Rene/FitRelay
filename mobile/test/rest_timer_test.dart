@@ -76,17 +76,17 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('完成本组'));
+    await tester.tap(find.byKey(const ValueKey('complete_set_button')));
     await tester.pump();
 
-    expect(find.text('15 秒'), findsWidgets);
+    expect(find.text('0:15'), findsOneWidget);
     expect(tickCalls, isEmpty);
 
     // Tick from 15 down to 1 (14 ticks).
     for (var i = 0; i < 14; i++) {
       await tester.pump(const Duration(seconds: 1));
     }
-    expect(find.text('1 秒'), findsOneWidget);
+    expect(find.text('0:01'), findsOneWidget);
     expect(tickCalls, hasLength(14));
     expect(completionCalls, 0);
 
@@ -103,8 +103,8 @@ void main() {
 
     // Tick to 0: completion sound plays once and ticks stop.
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('0 秒'), findsOneWidget);
-    expect(find.text('休息完成'), findsOneWidget);
+    expect(find.text('0:00'), findsOneWidget);
+    expect(find.text('休息完成 · 点击继续'), findsOneWidget);
     expect(completionCalls, 1);
 
     await tester.pump(const Duration(seconds: 3));
@@ -143,7 +143,7 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('完成本组'));
+    await tester.tap(find.byKey(const ValueKey('complete_set_button')));
     await tester.pump();
 
     await tester.pump(const Duration(seconds: 1));
@@ -174,18 +174,18 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('完成本组'));
-    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+    await tester.pump();
 
-    await tester.tap(find.text('+15s'));
-    await tester.pumpAndSettle();
-    expect(find.text('105 秒'), findsWidgets);
+    await tester.tap(find.text('＋15 秒'));
+    await tester.pump();
+    expect(find.text('1:45'), findsOneWidget);
     expect((await store.loadExercisePresets())['machine_chest_press']?.restSeconds, 105);
 
     await tester.tap(find.text('120s'));
-    await tester.pumpAndSettle();
-    expect(find.text('120 秒'), findsWidgets);
-    expect(find.textContaining('已记住本动作休息 120 秒'), findsOneWidget);
+    await tester.pump();
+    expect(find.text('2:00'), findsOneWidget);
+    expect(find.textContaining('已记住 120 秒'), findsOneWidget);
 
     final saved = await store.loadExercisePresets();
     expect(saved['machine_chest_press']?.restSeconds, 120);
@@ -242,7 +242,7 @@ void main() {
     await tester.tap(find.text('保存调整'));
     await tester.pumpAndSettle();
 
-    expect(find.text('4 组 × 12 次 · 休 120 秒'), findsOneWidget);
+    expect(find.text('4 组 × 12 次 · 30 kg · 休 120 秒'), findsOneWidget);
     expect(
       (await store.loadExercisePresets())['machine_chest_press']?.restSeconds,
       120,
@@ -301,12 +301,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('完成本组'));
-    await tester.tap(find.text('完成本组'));
+    await tester.ensureVisible(find.byKey(const ValueKey('complete_set_button')));
+    await tester.tap(find.byKey(const ValueKey('complete_set_button')));
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.text('90 秒'), findsWidgets);
-    expect(find.text('跳过休息'), findsOneWidget);
+    expect(find.text('1:30'), findsOneWidget);
+    expect(find.text('休息 · 点击任意处跳过'), findsOneWidget);
   });
 }

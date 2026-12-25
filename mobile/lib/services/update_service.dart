@@ -68,6 +68,27 @@ class AppUpdateRelease {
     if (apkSizeBytes <= 0) return '约 36 MB';
     return '${(apkSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
+
+  /// User-facing release notes that hide raw git commit prefixes like
+  /// `feat(mobile): ...` or `fix: ...`.
+  String get userFacingNotes {
+    final trimmed = releaseNotes.trim();
+    if (trimmed.isEmpty) return '体验细节优化与稳定性提升。';
+    final looksLikeGitCommit = RegExp(
+      r'^(feat|fix|chore|refactor|perf|ci|docs|style|test)(\([^)]+\))?:\s*',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
+    if (!looksLikeGitCommit) return trimmed;
+    final stripped = trimmed.replaceFirst(
+      RegExp(
+        r'^(feat|fix|chore|refactor|perf|ci|docs|style|test)(\([^)]+\))?:\s*',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    final hasChinese = RegExp(r'[\u4e00-\u9fff]').hasMatch(stripped);
+    return hasChinese ? stripped : '全新训练交互体验优化与稳定性提升。';
+  }
 }
 
 class UpdateCheckResult {

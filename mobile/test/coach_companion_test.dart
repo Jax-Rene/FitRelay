@@ -107,7 +107,7 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('完成本组'));
+    await tester.tap(find.byKey(const ValueKey('complete_set_button')));
     await tester.pump();
 
     expect(find.text('喝口水，抖抖手臂放松一下'), findsOneWidget);
@@ -121,7 +121,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('提示音已响，可以开始下一组'), findsOneWidget);
 
-    await tester.tap(find.text('继续训练'));
+    await tester.tap(find.text('休息完成 · 点击继续'));
     await tester.pumpAndSettle();
     expect(find.text('开局很稳，抖抖手臂准备第二组。'), findsOneWidget);
   });

@@ -804,7 +804,7 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                       Expanded(
                         child: Text(
                           _store.lastSyncSucceeded.value
-                              ? '已同步服务端，换机或重装登录同一 API Key 自动恢复'
+                              ? '已同步服务端，换机或重装登录同一访问密钥自动恢复'
                               : '当前离线缓存，联网后自动同步至服务端',
                           style: TextStyle(
                             fontSize: 11.5,

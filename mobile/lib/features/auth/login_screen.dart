@@ -31,7 +31,7 @@ class _LoginScreenState extends State<LoginScreen> {
     final key = _controller.text.trim();
     if (key.isEmpty) {
       setState(() {
-        _error = '请输入 API Key';
+        _error = '请输入访问密钥';
         _errorShakeCount++;
       });
       return;
@@ -141,6 +141,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             autocorrect: false,
                             enableSuggestions: false,
                             textInputAction: TextInputAction.done,
+                            scrollPadding: const EdgeInsets.only(bottom: 130),
                             onSubmitted: (_) => _submit(),
                             onChanged: (_) {
                               if (_error != null) setState(() => _error = null);
@@ -194,14 +195,24 @@ class _LoginScreenState extends State<LoginScreen> {
                             style: FilledButton.styleFrom(
                               backgroundColor: context.colors.accent,
                               foregroundColor: Colors.white,
+                              disabledBackgroundColor: context.colors.accent
+                                  .withValues(alpha: 0.78),
+                              disabledForegroundColor: Colors.white,
                             ),
                             child: _loading
-                                ? const SizedBox.square(
-                                    dimension: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
+                                ? const Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      SizedBox.square(
+                                        dimension: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.2,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      SizedBox(width: 10),
+                                      Text('正在验证…'),
+                                    ],
                                   )
                                 : const Text('进入'),
                           ),

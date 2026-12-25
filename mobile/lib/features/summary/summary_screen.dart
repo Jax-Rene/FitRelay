@@ -93,10 +93,14 @@ class _SummaryScreenState extends State<SummaryScreen> {
   String? _selectedMoodTag;
   String? _selfNote;
   bool _commentLoading = false;
+  bool _initialCommentPending = false;
   int _commentSeq = 0;
   String? _recordId;
   bool _savedAsPack = false;
   List<CoachMemory> _memoryCandidates = const [];
+  List<({String name, double loadKg, int reps, double diffKg})> _prHighlights =
+      const [];
+  List<String> _nextPlanHints = const [];
 
   @override
   void initState() {
@@ -117,8 +121,43 @@ class _SummaryScreenState extends State<SummaryScreen> {
             moodTag: _selectedMoodTag,
             selfNote: _selfNote,
           );
+    _initialCommentPending =
+        widget.saveRecord &&
+        widget.completedSets > 0 &&
+        _store.hasRemoteSync &&
+        (widget.savedCoachComment?.trim().isEmpty ?? true);
     if (widget.saveRecord) {
       unawaited(_persistAndSummarize());
+    } else {
+      unawaited(_buildNextPlanHints());
+    }
+  }
+
+  Future<void> _buildNextPlanHints() async {
+    final profile = await _store.loadProfile();
+    final hints = <String>[];
+    final seenSlugs = <String>{};
+    for (final log in widget.setLogs.reversed) {
+      if (log.loadKg <= 0 || !seenSlugs.add(log.exerciseSlug)) continue;
+      final name = exerciseDisplayName(
+        log.exerciseSlug,
+        fallbackName: log.exerciseName,
+      );
+      final w = log.loadKg % 1 == 0
+          ? log.loadKg.toStringAsFixed(0)
+          : log.loadKg.toStringAsFixed(1);
+      if (log.effort == SetEffort.heavy) {
+        hints.add('$name 本次偏重，下次先稳住 $w kg 或小幅下调');
+      } else {
+        hints.add('$name 下次起始重量：$w kg');
+      }
+      if (hints.length >= 2) break;
+    }
+    if (profile.limitation != '暂无' && profile.limitation.isNotEmpty) {
+      hints.add('${profile.limitation}保护继续生效');
+    }
+    if (mounted && hints.isNotEmpty) {
+      setState(() => _nextPlanHints = hints);
     }
   }
 
@@ -133,6 +172,35 @@ class _SummaryScreenState extends State<SummaryScreen> {
       widget.setLogs,
       prevCapabilities,
     );
+
+    // Detect real PRs beaten in this session compared to prior recorded best.
+    final prs = <({String name, double loadKg, int reps, double diffKg})>[];
+    final bestBySlug = <String, CompletedSetLog>{};
+    for (final log in widget.setLogs) {
+      if (log.loadKg <= 0) continue;
+      final existing = bestBySlug[log.exerciseSlug];
+      if (existing == null || log.loadKg > existing.loadKg) {
+        bestBySlug[log.exerciseSlug] = log;
+      }
+    }
+    for (final entry in bestBySlug.entries) {
+      final prev = prevCapabilities[entry.key];
+      if (prev != null && prev.lastLoadKg > 0 && entry.value.loadKg > prev.lastLoadKg) {
+        prs.add((
+          name: exerciseDisplayName(
+            entry.key,
+            fallbackName: entry.value.exerciseName,
+          ),
+          loadKg: entry.value.loadKg,
+          reps: entry.value.reps,
+          diffKg: entry.value.loadKg - prev.lastLoadKg,
+        ));
+      }
+    }
+    if (mounted && prs.isNotEmpty) {
+      setState(() => _prHighlights = prs);
+    }
+    unawaited(_buildNextPlanHints());
 
     final record = WorkoutRecord(
       id: recordId,
@@ -165,16 +233,23 @@ class _SummaryScreenState extends State<SummaryScreen> {
     final coverage = muscleSets.map(
       (muscle, sets) => MapEntry(muscle, (sets * 28).clamp(1, 100).toDouble()),
     );
-    final data = await ApiClient(store: _store).createSummary(
-      seconds: widget.durationSeconds,
-      completedSets: widget.completedSets,
-      muscleCoverage: coverage,
-      cardioMinutes: widget.cardioMinutes,
-      comparableHistory: comparableHistory,
-      moodTag: _selectedMoodTag,
-      selfNote: _selfNote,
-      planTitle: widget.planTitle,
-    );
+    Map<String, dynamic> data;
+    try {
+      data = await ApiClient(store: _store)
+          .createSummary(
+            seconds: widget.durationSeconds,
+            completedSets: widget.completedSets,
+            muscleCoverage: coverage,
+            cardioMinutes: widget.cardioMinutes,
+            comparableHistory: comparableHistory,
+            moodTag: _selectedMoodTag,
+            selfNote: _selfNote,
+            planTitle: widget.planTitle,
+          )
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {
+      data = const <String, dynamic>{};
+    }
     if (!mounted) return;
     final nextHeadline = (data['headline'] as String?) ?? _headline;
     final nextFact = (data['factual_message'] as String?) ?? _factualMessage;
@@ -210,6 +285,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
       _headline = nextHeadline;
       _factualMessage = nextFact;
       _coachComment = nextComment;
+      _initialCommentPending = false;
       _commentSeq++;
       if (remoteCandidates.isNotEmpty) {
         _memoryCandidates = [..._memoryCandidates, ...remoteCandidates];
@@ -521,30 +597,82 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     ),
                   ),
                   const SizedBox(height: 18),
-                  // Flat 4-Column Hairline Metric Strip
-                  StaggeredEntrance(
-                    index: 1,
-                    child: HairlineMetricStrip(
-                      items: [
-                        (
-                          value: widget.durationSeconds < 60
-                              ? '<1'
-                              : '${widget.durationSeconds ~/ 60}',
-                          label: '分钟',
+                  // Flat 4-Column Hairline Metric Strip (exact duration formatting!)
+                  HairlineMetricStrip(
+                    items: [
+                      (
+                        value: _formatSummaryDurationValue(
+                          widget.durationSeconds,
                         ),
-                        (value: '${widget.completedSets}', label: '有效组'),
-                        (
-                          value: '${widget.completedSetsByExercise.length}',
-                          label: '动作',
+                        label: _formatSummaryDurationUnit(
+                          widget.durationSeconds,
                         ),
-                        (value: '${muscleSets.length}', label: '肌群'),
-                      ],
-                      valueColors: [null, context.colors.accent, null, null],
-                      valueFontSize: 22,
-                      verticalPadding: 12,
-                      animateValues: true,
-                    ),
+                      ),
+                      (value: '${widget.completedSets}', label: '有效组'),
+                      (
+                        value: '${widget.completedSetsByExercise.length}',
+                        label: '动作',
+                      ),
+                      (value: '${muscleSets.length}', label: '肌群'),
+                    ],
+                    valueColors: [null, context.colors.accent, null, null],
+                    valueFontSize: 22,
+                    verticalPadding: 12,
+                    animateValues: false,
                   ),
+                  if (_prHighlights.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    for (final pr in _prHighlights.take(2))
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: context.colors.accentSoft,
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          border: Border.all(
+                            color: context.colors.accent.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.emoji_events_rounded,
+                              color: context.colors.accent,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '新纪录 · ${pr.name} ${pr.loadKg % 1 == 0 ? pr.loadKg.toStringAsFixed(0) : pr.loadKg.toStringAsFixed(1)} kg × ${pr.reps}',
+                                    style: TextStyle(
+                                      color: context.colors.text,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                  Text(
+                                    '比上次多 ${pr.diffKg % 1 == 0 ? pr.diffKg.toStringAsFixed(0) : pr.diffKg.toStringAsFixed(1)} kg',
+                                    style: TextStyle(
+                                      color: context.colors.accent,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
                   const SizedBox(height: 18),
                   // Editorial Review Note
                   StaggeredEntrance(
@@ -620,18 +748,47 @@ class _SummaryScreenState extends State<SummaryScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 4),
-                                  SmoothReveal(
-                                    child: Text(
-                                      _coachComment,
-                                      key: ValueKey(_coachComment),
-                                      style: TextStyle(
-                                        color: context.colors.text,
-                                        fontSize: 13.5,
-                                        height: 1.5,
-                                        fontWeight: FontWeight.w500,
+                                  if (_initialCommentPending)
+                                    Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Container(
+                                          height: 12,
+                                          width: double.infinity,
+                                          decoration: BoxDecoration(
+                                            color: context.colors.panelSoft,
+                                            borderRadius: BorderRadius.circular(
+                                              6,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Container(
+                                          height: 12,
+                                          width: 160,
+                                          decoration: BoxDecoration(
+                                            color: context.colors.panelSoft,
+                                            borderRadius: BorderRadius.circular(
+                                              6,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  else
+                                    SmoothReveal(
+                                      child: Text(
+                                        _coachComment,
+                                        key: ValueKey(_coachComment),
+                                        style: TextStyle(
+                                          color: context.colors.text,
+                                          fontSize: 13.5,
+                                          height: 1.5,
+                                          fontWeight: FontWeight.w500,
+                                        ),
                                       ),
                                     ),
-                                  ),
                                 ],
                               ),
                             ),
@@ -765,6 +922,44 @@ class _SummaryScreenState extends State<SummaryScreen> {
                           )
                         : const SizedBox.shrink(key: ValueKey('no_cands')),
                   ),
+                  if (_nextPlanHints.isNotEmpty && hasCompletedWork) ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: context.colors.panel,
+                        borderRadius: BorderRadius.circular(AppRadius.lg),
+                        border: Border.all(color: context.colors.line),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '下次我会这样调整',
+                            style: TextStyle(
+                              color: context.colors.text,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          for (final hint in _nextPlanHints)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 3),
+                              child: Text(
+                                '· $hint',
+                                style: TextStyle(
+                                  color: context.colors.textSecondary,
+                                  fontSize: 13,
+                                  height: 1.45,
+                                  fontFeatures: AppTextStyles.tabular,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 22),
                   if (muscleSets.isNotEmpty)
                     StaggeredEntrance(
@@ -912,6 +1107,20 @@ class _MemoryCandidateRow extends StatelessWidget {
       ],
     ),
   );
+}
+
+String _formatSummaryDurationValue(int seconds) {
+  if (seconds < 60) return '$seconds';
+  final m = seconds ~/ 60;
+  final s = seconds % 60;
+  if (m < 10) return '$m:${s.toString().padLeft(2, '0')}';
+  return '$m';
+}
+
+String _formatSummaryDurationUnit(int seconds) {
+  if (seconds < 60) return '秒';
+  if (seconds < 600) return '用时';
+  return '分钟';
 }
 
 Map<String, int> _muscleSets(Map<String, int> exerciseSets) {

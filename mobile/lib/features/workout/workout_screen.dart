@@ -9,19 +9,26 @@ import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
 import '../../services/device_service.dart';
 import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/coach_companion.dart';
-import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/voice_record_sheet.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../summary/summary_screen.dart';
 
+/// Direction B ("专注教练" Focus Coach) Workout Screen:
+/// - B3 Single-Set Focus: giant tabular weight & reps, 56dp long-press-repeat steppers,
+///   direct numeric input on tap, 84dp green ✓ complete button, swipe left/right across exercises.
+/// - B4 Full-Screen Rest Countdown (owned by screen state, NEVER lost on swipe-down!):
+///   224dp smooth ring, tap-anywhere to skip, ±15s + quick presets, next-set preview,
+///   swipe-down collapses into a live bottom rest pill instead of cancelling.
+/// - System Back / Top-left ⌄ minimizes into the persistent Mini-Bar above the bottom tabs
+///   while keeping elapsed timer, rest countdown, and Android ongoing notification alive.
 class WorkoutScreen extends StatefulWidget {
   const WorkoutScreen({
     super.key,
@@ -42,7 +49,12 @@ class WorkoutScreen extends StatefulWidget {
   State<WorkoutScreen> createState() => _WorkoutScreenState();
 }
 
-class _WorkoutScreenState extends State<WorkoutScreen> {
+class _WorkoutScreenState extends State<WorkoutScreen>
+    with WidgetsBindingObserver, TickerProviderStateMixin {
+  static const _soundChannel = MethodChannel(
+    'ai.suilian.suilian_ai/rest_timer',
+  );
+
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late final ApiClient _apiClient =
       widget.apiClient ?? ApiClient(store: _store);
@@ -63,19 +75,37 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   Map<String, ExerciseCapability> _capabilities = const {};
 
   SetEffort? _selectedEffort;
-  double _weightStep = 5.0;
-  int? _restEndsAtMs;
+  double _weightStep = 2.5;
   Timer? _elapsedTimer;
   int _elapsedSeconds = 0;
-  int _setBurstCount = 0;
   bool _finishing = false;
+  bool _minimizing = false;
   bool _adjusting = false;
   bool _allowPop = false;
-  String? _coachReaction;
-  CoachMood _coachReactionMood = CoachMood.cheer;
-  int _coachReactionSeq = 0;
+  String? _prBannerText;
+  Timer? _prBannerTimer;
+  String? _setReaction;
+
+  // Screen-owned rest timer state (survives collapse, background, and notification actions!)
+  bool _restActive = false;
+  bool _restFullScreen = false;
+  int _restRemainingSeconds = 0;
+  int _restTotalSeconds = 75;
+  int _restConfiguredSeconds = 75;
+  int? _restEndsAtMs;
+  bool _restFinished = false;
+  bool _restSoundPlayed = false;
+  bool _restCustomized = false;
+  bool _tickSoundEnabled = true;
+  Timer? _restTimer;
+  StreamSubscription<String>? _notifActionSub;
+
+  late final AnimationController _arcController;
 
   WorkoutExercise get _exercise => _exercises[_exerciseIndex];
+
+  String get _exerciseDisplayName =>
+      exerciseDisplayName(_exercise.slug, fallbackName: _exercise.name);
 
   int get _currentSetIndex => _setIndexByExercise[_exerciseIndex] ?? 1;
   double get _currentLoad =>
@@ -87,6 +117,15 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
 
   int get _completedSets => _completedSetLogs.length;
 
+  int get _totalPlannedSets =>
+      _exercises.fold<int>(0, (sum, item) => sum + item.sets);
+
+  bool get _isFinalSetOfWorkout {
+    final isLastExercise = _exerciseIndex >= _exercises.length - 1;
+    final isLastSet = _currentSetIndex >= _exercise.sets;
+    return isLastExercise && isLastSet;
+  }
+
   Map<String, int> get _completedSetsByExercise {
     final map = <String, int>{};
     for (final log in _completedSetLogs) {
@@ -95,10 +134,22 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     return map;
   }
 
+  double get _restProgress => _restTotalSeconds <= 0
+      ? 1.0
+      : (1.0 - _restRemainingSeconds / _restTotalSeconds).clamp(0.0, 1.0);
+
   @override
   void initState() {
     super.initState();
+    _arcController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 280),
+    );
+    WidgetsBinding.instance.addObserver(this);
     unawaited(DeviceService.setWakelock(true));
+    ActiveWorkoutCoordinator.instance.markWorkoutOpened();
+    unawaited(ActiveWorkoutCoordinator.instance.requestNotificationPermission());
+
     final resume = widget.resumeSession;
     if (resume != null && resume.plan.exercises.isNotEmpty) {
       _sessionId = resume.sessionId;
@@ -139,15 +190,33 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       _skippedIndices = {};
       _startedAt = DateTime.now();
     }
-    _weightStep = _currentLoad < 20 ? 2.5 : 5.0;
-    _elapsedSeconds = DateTime.now().difference(_startedAt).inSeconds;
+
+    _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
+    _elapsedSeconds = DateTime.now().difference(_startedAt).inSeconds.clamp(
+      0,
+      86400,
+    );
     _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() {
-        _elapsedSeconds = DateTime.now().difference(_startedAt).inSeconds;
+        _elapsedSeconds = DateTime.now().difference(_startedAt).inSeconds.clamp(
+          0,
+          86400,
+        );
       });
     });
-    unawaited(_loadCapabilities());
+
+    _notifActionSub = ActiveWorkoutCoordinator.instance.notificationActions
+        .listen((action) {
+          if (!mounted) return;
+          if (action == 'add_15s' && _restActive) {
+            _adjustRestBy(15);
+          } else if (action == 'skip_rest' && _restActive) {
+            _skipRest();
+          }
+        });
+
+    unawaited(_loadInitialMeta());
     unawaited(_persistSession());
 
     if (_restEndsAtMs != null) {
@@ -155,99 +224,317 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
           ((_restEndsAtMs! - DateTime.now().millisecondsSinceEpoch) / 1000)
               .ceil();
       if (remaining > 0) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            _showRest(seconds: remaining, endsAtMs: _restEndsAtMs);
-          }
-        });
+        final total =
+            ActiveWorkoutCoordinator.instance.restTotalSeconds ??
+            (_currentRest > remaining ? _currentRest : remaining);
+        _startRest(
+          seconds: remaining,
+          totalSeconds: total,
+          endsAtMs: _restEndsAtMs,
+          fullScreen: true,
+        );
       } else {
         _restEndsAtMs = null;
       }
     }
+    _syncNotification();
   }
 
-  Future<void> _loadCapabilities() async {
-    final caps = await _store.loadCapabilities();
+  Future<void> _loadInitialMeta() async {
+    final results = await Future.wait([
+      _store.loadCapabilities(),
+      _store.loadRestTickSoundEnabled(),
+    ]);
     if (!mounted) return;
-    setState(() => _capabilities = caps);
+    setState(() {
+      _capabilities = results[0] as Map<String, ExerciseCapability>;
+      _tickSoundEnabled = results[1] as bool;
+    });
   }
+
+  ActiveWorkoutSession _snapshotSession() => ActiveWorkoutSession(
+    sessionId: _sessionId,
+    plan: widget.plan.copyWith(title: _planTitle, exercises: _exercises),
+    startedAtMs: _startedAt.millisecondsSinceEpoch,
+    currentExerciseIndex: _exerciseIndex,
+    perExerciseSetIndex: Map<int, int>.from(_setIndexByExercise),
+    perExerciseLoadKg: Map<int, double>.from(_loadByExercise),
+    perExerciseReps: Map<int, int>.from(_repsByExercise),
+    perExerciseRestSeconds: Map<int, int>.from(_restByExercise),
+    completedSetLogs: List<CompletedSetLog>.from(_completedSetLogs),
+    skippedExerciseIndices: _skippedIndices.toList(),
+    restEndsAtMs: _restActive && !_restFinished ? _restEndsAtMs : null,
+    updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+  );
 
   Future<void> _persistSession() {
     if (_finishing) return Future.value();
-    return _store.saveActiveSession(
-      ActiveWorkoutSession(
-        sessionId: _sessionId,
-        plan: widget.plan.copyWith(title: _planTitle, exercises: _exercises),
+    return _store.saveActiveSession(_snapshotSession());
+  }
+
+  void _syncNotification() {
+    if (_finishing) return;
+    unawaited(
+      ActiveWorkoutCoordinator.instance.syncNotification(
+        exerciseName: _exerciseDisplayName,
+        currentSet: _currentSetIndex,
+        totalSets: _exercise.sets,
+        loadKg: _currentLoad,
+        reps: _currentReps,
         startedAtMs: _startedAt.millisecondsSinceEpoch,
-        currentExerciseIndex: _exerciseIndex,
-        perExerciseSetIndex: _setIndexByExercise,
-        perExerciseLoadKg: _loadByExercise,
-        perExerciseReps: _repsByExercise,
-        perExerciseRestSeconds: _restByExercise,
-        completedSetLogs: _completedSetLogs,
-        skippedExerciseIndices: _skippedIndices.toList(),
-        restEndsAtMs: _restEndsAtMs,
-        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        restEndsAtMs: _restActive && !_restFinished ? _restEndsAtMs : null,
       ),
     );
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    if (_restActive && _restEndsAtMs != null && !_restFinished) {
+      final remaining =
+          ((_restEndsAtMs! - DateTime.now().millisecondsSinceEpoch) / 1000)
+              .ceil()
+              .clamp(0, 600);
+      if (!mounted) return;
+      if (remaining <= 0) {
+        _completeRest();
+      } else {
+        setState(() => _restRemainingSeconds = remaining);
+        _animateRestArc();
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _notifActionSub?.cancel();
     _elapsedTimer?.cancel();
+    _restTimer?.cancel();
+    _prBannerTimer?.cancel();
+    _arcController.dispose();
     unawaited(DeviceService.setWakelock(false));
+    if (!_finishing && !_minimizing) {
+      ActiveWorkoutCoordinator.instance.clearWorkout();
+    }
     super.dispose();
   }
 
-  (String, CoachMood) _buildSetReaction({
-    required WorkoutExercise exercise,
-    required int setIndex,
-    required double loadKg,
-    required SetEffort? effort,
-    required ExerciseCapability? capability,
+  // --- Rest Timer Engine (owned by screen state, never lost on swipe-down!) ---
+
+  void _startRest({
+    required int seconds,
+    int? totalSeconds,
+    int? endsAtMs,
+    bool fullScreen = true,
   }) {
-    final isLastSet = setIndex >= exercise.sets;
-    final prBeat = capability != null &&
-        capability.lastLoadKg > 0 &&
-        loadKg > capability.lastLoadKg;
-    if (prBeat) {
-      final diff = loadKg - capability.lastLoadKg;
-      final diffText = diff % 1 == 0
-          ? diff.toStringAsFixed(0)
-          : diff.toStringAsFixed(1);
-      return ('比上次涨了 $diffText kg，状态真在线！', CoachMood.proud);
-    }
-    if (isLastSet) {
-      return ('最后一组顶住了！换口气准备下一个动作。', CoachMood.proud);
-    }
-    if (effort == SetEffort.heavy) {
-      return ('这组确实吃力，歇透一点，不行就减 2.5 kg。', CoachMood.rest);
-    }
-    if (effort == SetEffort.easy) {
-      return ('看起来挺轻松的，下组想试试加点重量吗？', CoachMood.ready);
-    }
-    if (setIndex == 1) {
-      return ('开局很稳，抖抖手臂准备第二组。', CoachMood.cheer);
-    }
-    return ('节奏刚好，继续保持这个控制感！', CoachMood.cheer);
+    final clamped = seconds.clamp(1, 600);
+    final total = (totalSeconds ?? clamped).clamp(clamped, 600);
+    final end =
+        endsAtMs ?? (DateTime.now().millisecondsSinceEpoch + clamped * 1000);
+    _restTimer?.cancel();
+    setState(() {
+      _restActive = true;
+      _restFullScreen = fullScreen;
+      _restRemainingSeconds = clamped;
+      _restTotalSeconds = total;
+      _restConfiguredSeconds = _currentRest.clamp(15, 300);
+      _restEndsAtMs = end;
+      _restFinished = false;
+      _restSoundPlayed = false;
+      _restCustomized = false;
+    });
+    _arcController.value = _restProgress;
+    _restTimer = Timer.periodic(const Duration(seconds: 1), (_) => _onRestTick());
+    unawaited(_persistSession());
+    _syncNotification();
   }
 
+  void _onRestTick() {
+    if (!mounted || !_restActive) return;
+    if (_restRemainingSeconds <= 1) {
+      _completeRest();
+      return;
+    }
+    setState(() => _restRemainingSeconds--);
+    _animateRestArc();
+    final isFinal = _restRemainingSeconds <= 3;
+    if (_tickSoundEnabled) {
+      unawaited(
+        _playTickSound(
+          isTock: _restRemainingSeconds.isEven,
+          isFinalCountdown: isFinal,
+        ),
+      );
+    }
+    if (isFinal) {
+      AppHaptics.selection();
+    }
+  }
+
+  void _animateRestArc() {
+    if (!mounted) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _arcController.value = _restProgress;
+    } else {
+      _arcController.animateTo(_restProgress, curve: Curves.easeOutCubic);
+    }
+  }
+
+  void _completeRest() {
+    _restTimer?.cancel();
+    setState(() {
+      _restRemainingSeconds = 0;
+      _restFinished = true;
+      _restEndsAtMs = null;
+    });
+    _animateRestArc();
+    if (!_restSoundPlayed) {
+      _restSoundPlayed = true;
+      unawaited(AppHaptics.restDone());
+      unawaited(_playCompletionSound());
+    }
+    unawaited(_persistSession());
+    _syncNotification();
+  }
+
+  void _skipRest() {
+    AppHaptics.selection();
+    _restTimer?.cancel();
+    setState(() {
+      _restActive = false;
+      _restFullScreen = false;
+      _restFinished = false;
+      _restEndsAtMs = null;
+    });
+    unawaited(_persistSession());
+    _syncNotification();
+  }
+
+  void _collapseRestToMiniBar() {
+    AppHaptics.selection();
+    setState(() => _restFullScreen = false);
+  }
+
+  void _adjustRestBy(int delta) {
+    AppHaptics.selection();
+    final wasFinished = _restFinished || _restRemainingSeconds == 0;
+    final nextConfigured = (_restConfiguredSeconds + delta).clamp(15, 300);
+    final nextRemaining = (_restRemainingSeconds + delta).clamp(1, 600);
+    final nextTotal = math.max(_restTotalSeconds + delta, nextRemaining).clamp(
+      1,
+      600,
+    );
+    final nextEndsAt =
+        DateTime.now().millisecondsSinceEpoch + nextRemaining * 1000;
+    setState(() {
+      _restConfiguredSeconds = nextConfigured;
+      _restRemainingSeconds = nextRemaining;
+      _restTotalSeconds = nextTotal;
+      _restEndsAtMs = nextEndsAt;
+      _restFinished = false;
+      _restCustomized = true;
+      if (wasFinished) _restSoundPlayed = false;
+    });
+    _animateRestArc();
+    if (wasFinished) {
+      _restTimer?.cancel();
+      _restTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _onRestTick(),
+      );
+    }
+    _updateExerciseRestSeconds(nextConfigured);
+    _syncNotification();
+  }
+
+  void _selectRestPreset(int seconds) {
+    AppHaptics.selection();
+    final nextEndsAt = DateTime.now().millisecondsSinceEpoch + seconds * 1000;
+    setState(() {
+      _restConfiguredSeconds = seconds;
+      _restTotalSeconds = seconds;
+      _restRemainingSeconds = seconds;
+      _restEndsAtMs = nextEndsAt;
+      _restFinished = false;
+      _restSoundPlayed = false;
+      _restCustomized = true;
+    });
+    _animateRestArc();
+    _restTimer?.cancel();
+    _restTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _onRestTick(),
+    );
+    _updateExerciseRestSeconds(seconds);
+    _syncNotification();
+  }
+
+  Future<void> _toggleTickSound() async {
+    AppHaptics.selection();
+    final next = !_tickSoundEnabled;
+    setState(() => _tickSoundEnabled = next);
+    if (next) {
+      unawaited(
+        _playTickSound(
+          isTock: _restRemainingSeconds.isEven,
+          isFinalCountdown: false,
+        ),
+      );
+    }
+    await _store.saveRestTickSoundEnabled(next);
+  }
+
+  Future<void> _playTickSound({
+    required bool isTock,
+    required bool isFinalCountdown,
+  }) async {
+    try {
+      await _soundChannel.invokeMethod<void>('playTickSound', {
+        'isTock': isTock,
+        'isFinalCountdown': isFinalCountdown,
+      });
+    } on MissingPluginException {
+      await SystemSound.play(SystemSoundType.click);
+    } on PlatformException {
+      await SystemSound.play(SystemSoundType.click);
+    }
+  }
+
+  Future<void> _playCompletionSound() async {
+    try {
+      await _soundChannel.invokeMethod<void>('playCompletionSound');
+    } on MissingPluginException {
+      await SystemSound.play(SystemSoundType.click);
+    } on PlatformException {
+      await SystemSound.play(SystemSoundType.click);
+    }
+  }
+
+  // --- Set Completion & Progression ---
+
   void _completeSet() {
-    HapticFeedback.mediumImpact();
     final setIndex = _currentSetIndex;
     final restSec = _currentRest;
     final effort = _selectedEffort;
     final prevCap = _capabilities[_exercise.slug];
-    final reaction = _buildSetReaction(
-      exercise: _exercise,
-      setIndex: setIndex,
-      loadKg: _currentLoad,
-      effort: effort,
-      capability: prevCap,
-    );
+    final isPr =
+        !_exercise.isCardio &&
+        prevCap != null &&
+        prevCap.lastLoadKg > 0 &&
+        _currentLoad > prevCap.lastLoadKg;
+
+    if (isPr) {
+      unawaited(AppHaptics.personalRecord());
+      final diff = _currentLoad - prevCap.lastLoadKg;
+      _showPrBanner('新纪录 · 比上次重 ${_fmtWeight(diff)} kg');
+    } else {
+      AppHaptics.setComplete();
+    }
+
     final log = CompletedSetLog(
       exerciseSlug: _exercise.slug,
-      exerciseName: _exercise.name,
+      exerciseName: _exerciseDisplayName,
       setIndex: setIndex,
       loadKg: _currentLoad,
       reps: _currentReps,
@@ -256,42 +543,75 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     );
 
     setState(() {
-      _setBurstCount++;
       _completedSetLogs.add(log);
       _selectedEffort = null;
-      _coachReaction = reaction.$1;
-      _coachReactionMood = reaction.$2;
-      _coachReactionSeq++;
+      _setReaction = _buildSetReaction(
+        completedInExercise: setIndex,
+        totalInExercise: _exercise.sets,
+      );
     });
+
     if (!_exercise.isCardio && _currentLoad > 0) {
       unawaited(
-        _store.saveExercisePreset(
-          slug: _exercise.slug,
-          loadKg: _currentLoad,
-        ),
+        _store.saveExercisePreset(slug: _exercise.slug, loadKg: _currentLoad),
       );
     }
 
     if (setIndex < _exercise.sets) {
-      final endsAt = DateTime.now().millisecondsSinceEpoch + restSec * 1000;
       setState(() {
         _setIndexByExercise[_exerciseIndex] = setIndex + 1;
-        _restEndsAtMs = restSec > 0 ? endsAt : null;
       });
-      unawaited(_persistSession());
       if (restSec > 0) {
-        _showRest(seconds: restSec, endsAtMs: endsAt);
+        _startRest(seconds: restSec, totalSeconds: restSec, fullScreen: true);
+      } else {
+        unawaited(_persistSession());
+        _syncNotification();
       }
     } else if (_exerciseIndex < _exercises.length - 1) {
+      _restTimer?.cancel();
       setState(() {
-        _exerciseIndex++;
+        _restActive = false;
+        _restFullScreen = false;
         _restEndsAtMs = null;
-        _weightStep = _currentLoad < 20 ? 2.5 : 5.0;
+        _exerciseIndex++;
+        _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
       });
       unawaited(_persistSession());
+      _syncNotification();
     } else {
       _finish(endedEarly: false);
     }
+  }
+
+  void _showPrBanner(String text) {
+    _prBannerTimer?.cancel();
+    setState(() => _prBannerText = text);
+    _prBannerTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _prBannerText = null);
+    });
+  }
+
+  void _setLoad(double nextLoad) {
+    final clamped = nextLoad.clamp(0.0, 500.0).toDouble();
+    if (clamped == _currentLoad) return;
+    setState(() {
+      _loadByExercise[_exerciseIndex] = clamped;
+    });
+    if (!_exercise.isCardio) {
+      unawaited(_store.saveExercisePreset(slug: _exercise.slug, loadKg: clamped));
+    }
+    unawaited(_persistSession());
+    _syncNotification();
+  }
+
+  void _setReps(int nextReps) {
+    final clamped = nextReps.clamp(1, 180);
+    if (clamped == _currentReps) return;
+    setState(() {
+      _repsByExercise[_exerciseIndex] = clamped;
+    });
+    unawaited(_persistSession());
+    _syncNotification();
   }
 
   void _updateExerciseRestSeconds(int nextRest) {
@@ -303,149 +623,133 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     unawaited(_persistSession());
     if (!_exercise.isCardio) {
       unawaited(
-        _store.saveExercisePreset(
-          slug: _exercise.slug,
-          restSeconds: clamped,
-        ),
+        _store.saveExercisePreset(slug: _exercise.slug, restSeconds: clamped),
       );
     }
   }
 
-  void _showRestDurationPicker() {
-    var selectedRest = _currentRest;
-    const wheelOptions = <int>[15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 180, 210, 240];
-    const quickOptions = <int>[30, 45, 60, 90, 120, 150, 180];
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: context.colors.panel,
-      isScrollControlled: true,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (sheetContext, setSheetState) => SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      '组间休息时长',
-                      style: TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                        color: context.colors.text,
-                      ),
-                    ),
-                    const Spacer(),
-                    RollingDigitText(
-                      '$selectedRest',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        color: context.colors.accent,
-                        fontFeatures: AppTextStyles.tabular,
-                      ),
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      '秒',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: context.colors.accent,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '轻划滚轮带惯性选时长，会自动记住「${_exercise.name}」的偏好',
-                  style: TextStyle(color: context.colors.muted, fontSize: 12.5),
-                ),
-                const SizedBox(height: 16),
-                InertiaWheelPicker(
-                  values: wheelOptions,
-                  selectedValue: selectedRest,
-                  unitLabel: '秒',
-                  height: 76,
-                  itemExtent: 58,
-                  onChanged: (value) =>
-                      setSheetState(() => selectedRest = value),
-                ),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: quickOptions.map((candidate) {
-                    return ChoiceChip(
-                      label: Text('$candidate秒'),
-                      selected: selectedRest == candidate,
-                      onSelected: (_) =>
-                          setSheetState(() => selectedRest = candidate),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 18),
-                FilledButton(
-                  onPressed: () {
-                    Navigator.pop(sheetContext);
-                    _updateExerciseRestSeconds(selectedRest);
-                  },
-                  style: FilledButton.styleFrom(
-                    backgroundColor: context.colors.accent,
-                    foregroundColor: Colors.white,
-                  ),
-                  child: const Text('确定'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  void _switchExercise(int nextIndex) {
+    if (nextIndex < 0 || nextIndex >= _exercises.length) return;
+    if (nextIndex == _exerciseIndex) return;
+    AppHaptics.selection();
+    setState(() {
+      _exerciseIndex = nextIndex;
+      _selectedEffort = null;
+      _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
+    });
+    unawaited(_persistSession());
+    _syncNotification();
   }
 
-  void _showRest({required int seconds, int? endsAtMs}) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: context.colors.panel,
-      isScrollControlled: true,
-      builder: (context) => _RestCountdownSheet(
-        seconds: seconds,
-        restEndsAtMs: endsAtMs,
-        totalSeconds: seconds,
-        store: _store,
-        onRestSecondsChanged: _updateExerciseRestSeconds,
-        onRestEndsAtChanged: (int nextEndsAtMs) {
-          _restEndsAtMs = nextEndsAtMs;
-          unawaited(_persistSession());
-        },
-      ),
-    ).whenComplete(() {
-      if (!mounted) return;
-      _restEndsAtMs = null;
-      unawaited(_persistSession());
+  // --- Minimize (Back / ⌄) vs Explicit End ---
+
+  void _minimizeWorkout() {
+    if (_finishing || _minimizing) return;
+    AppHaptics.selection();
+    _minimizing = true;
+    final snapshot = _snapshotSession();
+    unawaited(_store.saveActiveSession(snapshot));
+    ActiveWorkoutCoordinator.instance.minimizeWorkout(
+      snapshot,
+      restTotalSeconds: _restActive ? _restTotalSeconds : null,
+    );
+    setState(() => _allowPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
     });
   }
 
-  void _openCurrentExerciseDetail() {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => ExerciseDetailScreen(
-          entry: resolveExerciseDetailEntry(_exercise),
-          store: _store,
-          closeLabel: '返回训练',
+  Future<void> _requestFinish() async {
+    if (_completedSets == 0) {
+      final abandon = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('还没有完成任何一组'),
+          content: const Text('现在结束不会保存训练记录。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('继续训练'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(
+                '放弃训练',
+                style: TextStyle(color: context.colors.danger),
+              ),
+            ),
+          ],
         ),
-      ),
-    );
+      );
+      if (abandon == true && mounted) {
+        _finishing = true;
+        ActiveWorkoutCoordinator.instance.clearWorkout();
+        await _store.clearActiveSession();
+        if (!mounted) return;
+        setState(() => _allowPop = true);
+        Navigator.of(context).pop();
+      }
+      return;
+    }
+
+    final remainingSets = (_totalPlannedSets - _completedSets).clamp(0, 99);
+    if (remainingSets > 0) {
+      final confirmEarly = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('提前结束训练？'),
+          content: Text(
+            '已完成 $_completedSets 组，还剩 $remainingSets 组。现在结束会保存已完成的所有有效组。',
+          ),
+          actions: [
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 46),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    child: const Text('保存并结束'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 46),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    child: const Text('继续训练'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      if (confirmEarly == true && mounted) {
+        _finish(endedEarly: true);
+      }
+      return;
+    }
+
+    _finish(endedEarly: false);
   }
 
   void _finish({bool endedEarly = false}) {
     if (_completedSets == 0 || _finishing) return;
     _finishing = true;
     _elapsedTimer?.cancel();
+    _restTimer?.cancel();
+    ActiveWorkoutCoordinator.instance.clearWorkout();
     unawaited(_store.clearActiveSession());
+    unawaited(_store.clearTodayCachedPlan());
+
     final durationSeconds = DateTime.now()
         .difference(_startedAt)
         .inSeconds
@@ -503,212 +807,209 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     );
   }
 
-  Future<void> _requestFinish() async {
-    if (_completedSets > 0) {
-      final hasRemaining = _exercises.indexed.any((entry) {
-        final done = _completedSetLogs
-            .where((log) => log.exerciseSlug == entry.$2.slug)
-            .length;
-        return done < entry.$2.sets && !_skippedIndices.contains(entry.$1);
-      });
-      _finish(endedEarly: hasRemaining);
-      return;
-    }
-    final abandon = await showDialog<bool>(
+  // --- Direct Numeric Input Sheets (P0 #6: 2 taps instead of 12!) ---
+
+  Future<void> _openWeightInputSheet() async {
+    AppHaptics.selection();
+    final cap = _capabilities[_exercise.slug];
+    final quickWeights = <double>{
+      if (cap != null && cap.lastLoadKg > 0) cap.lastLoadKg,
+      10,
+      15,
+      20,
+      25,
+      30,
+      40,
+      50,
+      60,
+    }.toList()..sort();
+
+    final picked = await showModalBottomSheet<double>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('还没有完成任何一组'),
-        content: const Text('现在结束不会保存训练记录。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('继续训练'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('放弃训练'),
-          ),
-        ],
+      isScrollControlled: true,
+      builder: (sheetContext) => _DirectNumberSheet<double>(
+        title: '设置重量（kg）',
+        fieldKey: const ValueKey('direct_weight_input'),
+        initialText: _currentLoad > 0 ? _fmtWeight(_currentLoad) : '',
+        hintText: '输入重量，如 30 或 27.5',
+        suffixText: 'kg',
+        decimal: true,
+        fallbackValue: _currentLoad,
+        parse: (raw) => double.tryParse(raw.trim()),
+        presets: quickWeights
+            .map(
+              (w) => (
+                label: cap != null && cap.lastLoadKg == w
+                    ? '上次 ${_fmtWeight(w)}'
+                    : '${_fmtWeight(w)} kg',
+                value: w,
+              ),
+            )
+            .toList(),
       ),
     );
-    if (abandon == true && mounted) {
-      _finishing = true;
-      await _store.clearActiveSession();
-      if (!mounted) return;
-      setState(() => _allowPop = true);
-      Navigator.of(context).pop();
+    if (picked != null && mounted) {
+      _setLoad(picked);
     }
   }
 
-  void _cycleWeightStep() {
-    setState(() {
-      _weightStep = _weightStep == 5.0
-          ? 2.5
-          : _weightStep == 2.5
-          ? 1.0
-          : 5.0;
-    });
+  Future<void> _openRepsInputSheet() async {
+    AppHaptics.selection();
+    final isCardio = _exercise.isCardio;
+    final quick = isCardio ? [5, 8, 10, 15, 20, 30] : [6, 8, 10, 12, 15, 20];
+
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => _DirectNumberSheet<int>(
+        title: isCardio ? '设置时长（分钟）' : '设置次数',
+        initialText: '$_currentReps',
+        suffixText: isCardio ? '分钟' : '次',
+        decimal: false,
+        fallbackValue: _currentReps,
+        parse: (raw) => int.tryParse(raw.trim()),
+        presets: quick
+            .map((v) => (label: isCardio ? '$v 分钟' : '$v 次', value: v))
+            .toList(),
+      ),
+    );
+    if (picked != null && mounted) {
+      _setReps(picked);
+    }
   }
 
-  Color _headerAmbientColor(AppPalette c, double progress) {
-    final p = progress.clamp(0.0, 1.0);
-    if (p <= 0.0) return c.background;
-    if (p < 0.5) {
-      return Color.lerp(c.background, c.accentSoft, 0.35 + p * 0.5)!;
-    }
-    if (p < 1.0) {
-      return Color.lerp(c.accentSoft, c.sageSoft, (p - 0.5) * 1.4)!;
-    }
-    return Color.lerp(c.background, c.sageSoft, 0.82)!;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final totalSets = _exercises.fold<int>(0, (sum, item) => sum + item.sets);
-    final progress = totalSets <= 0
-        ? 0.0
-        : (_completedSets / totalSets).clamp(0.0, 1.0);
-    final ambientColor = _headerAmbientColor(c, progress);
-    final capability = _capabilities[_exercise.slug];
-    final currentSet = _currentSetIndex;
-    final currentLoad = _currentLoad;
-    final currentReps = _currentReps;
-    final currentRest = _currentRest;
-
-    return PopScope(
-      canPop: _allowPop,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _requestFinish();
-      },
-      child: Scaffold(
-        appBar: PreferredSize(
-          preferredSize: const Size.fromHeight(kToolbarHeight),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 380),
-            curve: Curves.easeOutCubic,
-            color: ambientColor,
-            child: AppBar(
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-              scrolledUnderElevation: 0,
-              title: Text(
-                '训练中 · ${_formatElapsed(_elapsedSeconds)}',
-                style: const TextStyle(
-                  fontFeatures: AppTextStyles.tabular,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
+  void _openEffortPicker() {
+    AppHaptics.selection();
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        final c = sheetContext.colors;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '这组体感如何？',
+                  style: TextStyle(
+                    color: c.text,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
-              ),
-              actions: [
-                TextButton(onPressed: _requestFinish, child: const Text('结束')),
+                const SizedBox(height: 4),
+                Text(
+                  '会用来校准下次的参考重量',
+                  style: TextStyle(color: c.muted, fontSize: 12.5),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: SetEffort.values.map((effort) {
+                    final selected = _selectedEffort == effort;
+                    return Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: FilledButton(
+                          onPressed: () {
+                            setState(() => _selectedEffort = effort);
+                            Navigator.pop(sheetContext);
+                            _completeSet();
+                          },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: selected ? c.accent : c.panelSoft,
+                            foregroundColor: selected ? Colors.white : c.text,
+                            minimumSize: const Size(0, 48),
+                          ),
+                          child: Text(effort.label),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
               ],
             ),
           ),
-        ),
-        body: SafeArea(
-          top: false,
-          child: Column(
-            children: [
-              _WorkoutLinkedHeader(
-                key: const ValueKey('workout_linked_header'),
-                ambientColor: ambientColor,
-                progress: progress,
-                completedSets: _completedSets,
-                totalSets: totalSets,
-                exerciseIndex: _exerciseIndex,
-                exerciseCount: _exercises.length,
-              ),
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          '动作 ${_exerciseIndex + 1} / ${_exercises.length}',
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: AppTextStyles.tabular,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _showExerciseList,
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(0, 34),
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          child: const Text(
-                            '全部动作 ≡',
-                            style: TextStyle(fontSize: 13),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    // Flat Exercise Header
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 260),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: (child, animation) => FadeTransition(
-                        opacity: animation,
-                        child: SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0.06, 0),
-                            end: Offset.zero,
-                          ).animate(animation),
-                          child: child,
-                        ),
-                      ),
+        );
+      },
+    );
+  }
+
+  // --- Quick Swap (Top 3 Candidates) & Unified Adjust Sheet (P1 #15 & #16) ---
+
+  Future<void> _openQuickSwapSheet() async {
+    AppHaptics.selection();
+    final current = _exercise;
+    final prefs = await _store.loadExercisePreferences();
+    final profile = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    if (!mounted) return;
+    final constraints = <String>{
+      if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
+        profile.limitation,
+      ...memories
+          .where((m) => m.type == MemoryType.constraint)
+          .map((m) => m.content),
+    };
+    final exclude = {
+      ..._exercises.map((e) => e.slug),
+      ...prefs.dislikedSlugs,
+    };
+    final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
+      current: current,
+      excludeSlugs: exclude,
+      frequentSlugs: prefs.frequentSlugs,
+      constraints: constraints,
+      limit: 3,
+    );
+
+    final selected = await showModalBottomSheet<ExerciseCatalogEntry>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final c = sheetContext.colors;
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '换掉「$_exerciseDisplayName」',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: c.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '器械被占或想换换感觉？点一个直接替换',
+                  style: TextStyle(color: c.muted, fontSize: 12.5),
+                ),
+                const SizedBox(height: 14),
+                for (final cand in candidates) ...[
+                  Material(
+                    color: c.panelSoft,
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    child: InkWell(
+                      onTap: () => Navigator.pop(sheetContext, cand.entry),
+                      borderRadius: BorderRadius.circular(AppRadius.md),
                       child: Padding(
-                        key: ValueKey('${_exercise.slug}_$_exerciseIndex'),
-                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        padding: const EdgeInsets.all(12),
                         child: Row(
                           children: [
-                            Hero(
-                              tag: 'workout-${_exercise.slug}-$_exerciseIndex',
-                              child: Semantics(
-                                button: true,
-                                label: '查看${_exercise.name}动作详情',
-                                child: Tooltip(
-                                  message: '查看${_exercise.name}动作详情',
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(6),
-                                    child: SizedBox(
-                                      width: 64,
-                                      height: 64,
-                                      child: Stack(
-                                        fit: StackFit.expand,
-                                        children: [
-                                          ColoredBox(
-                                            color: Colors.white,
-                                            child: Image.asset(
-                                              exerciseImageAsset(
-                                                _exercise.slug,
-                                              ),
-                                              width: 64,
-                                              height: 64,
-                                              fit: BoxFit.cover,
-                                            ),
-                                          ),
-                                          Positioned.fill(
-                                            child: Material(
-                                              type: MaterialType.transparency,
-                                              child: InkWell(
-                                                onTap:
-                                                    _openCurrentExerciseDetail,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: ColoredBox(
+                                color: Colors.white,
+                                child: Image.asset(
+                                  cand.entry.thumbnailAsset,
+                                  width: 44,
+                                  height: 44,
+                                  fit: BoxFit.cover,
                                 ),
                               ),
                             ),
@@ -718,554 +1019,77 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    _exercise.name,
+                                    exerciseDisplayNameForEntry(cand.entry),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 19,
-                                      height: 1.2,
-                                      fontWeight: FontWeight.w800,
-                                      color: context.colors.text,
-                                      letterSpacing: -0.3,
+                                      color: c.text,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
-                                  if (capability != null &&
-                                      capability.lastLoadKg > 0) ...[
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      '上次 ${_fmtWeight(capability.lastLoadKg)} kg × ${capability.lastReps} 次'
-                                      '${capability.typicalEffort != null ? ' · ${capability.typicalEffort!.label}' : ''}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: context.colors.accent,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        fontFeatures: AppTextStyles.tabular,
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 3),
                                   Text(
-                                    _exercise.cue,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
+                                    '${cand.entry.equipment.label} · ${cand.entry.muscle}',
                                     style: TextStyle(
-                                      color: context.colors.muted,
+                                      color: c.muted,
                                       fontSize: 12,
-                                      height: 1.35,
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (_coachReaction != null) ...[
-                      const SizedBox(height: 8),
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 240),
-                        child: Row(
-                          key: ValueKey(_coachReactionSeq),
-                          children: [
-                            CoachCompanionAvatar(
-                              mood: _coachReactionMood,
-                              size: 36,
-                              triggerKey: _coachReactionSeq,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: HandDrawnSpeechCard(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 11,
-                                  vertical: 7,
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cand.badge == '最贴合'
+                                    ? c.accentSoft
+                                    : c.panel,
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.pill,
                                 ),
-                                child: Text(
-                                  _coachReaction!,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: context.colors.text,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.35,
-                                  ),
+                              ),
+                              child: Text(
+                                cand.badge,
+                                style: TextStyle(
+                                  color: cand.badge == '最贴合'
+                                      ? c.accent
+                                      : c.textSecondary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                    ],
-                    const SizedBox(height: 8),
-                    // Interactive linked set checklist pills (tap active set to check off)
-                    _InteractiveSetChecklist(
-                      totalSets: _exercise.sets,
-                      currentSet: currentSet,
-                      enabled: !_adjusting,
-                      onCheckCurrent: _completeSet,
                     ),
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        CompletionSparkBurst(
-                          triggerKey: _setBurstCount,
-                          size: 34,
-                          color: context.colors.sage,
-                          secondaryColor: context.colors.accent,
-                          child: AnimatedValueText(
-                            '第 $currentSet 组，共 ${_exercise.sets} 组',
-                            style: TextStyle(
-                              color: context.colors.text,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              fontFeatures: AppTextStyles.tabular,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          _exercise.isCardio
-                              ? '${_exercise.cardioMinutes} 分钟'
-                              : '目标 ${_exercise.repsLabel}',
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 12,
-                            fontFeatures: AppTextStyles.tabular,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    // Flat 2-Column Hairline Metric Strip
-                    Container(
-                      decoration: BoxDecoration(
-                        border: Border.symmetric(
-                          horizontal: BorderSide(color: context.colors.line),
-                        ),
-                      ),
-                      child: IntrinsicHeight(
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _StepperMetricCard(
-                                label: '重量',
-                                value: _fmtWeight(currentLoad),
-                                unit: 'kg',
-                                badge: InkWell(
-                                  onTap: _cycleWeightStep,
-                                  borderRadius: BorderRadius.circular(6),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      border: Border.all(
-                                        color: context.colors.accent.withValues(
-                                          alpha: 0.5,
-                                        ),
-                                      ),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      '±${_fmtWeight(_weightStep)}',
-                                      style: TextStyle(
-                                        color: context.colors.accent,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        fontFeatures: AppTextStyles.tabular,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                onMinus: () {
-                                  final nextLoad = (currentLoad - _weightStep)
-                                      .clamp(0.0, 500.0)
-                                      .toDouble();
-                                  setState(
-                                    () => _loadByExercise[_exerciseIndex] =
-                                        nextLoad,
-                                  );
-                                  if (nextLoad != currentLoad &&
-                                      !_exercise.isCardio) {
-                                    unawaited(
-                                      _store.saveExercisePreset(
-                                        slug: _exercise.slug,
-                                        loadKg: nextLoad,
-                                      ),
-                                    );
-                                  }
-                                  unawaited(_persistSession());
-                                },
-                                onPlus: () {
-                                  final nextLoad = (currentLoad + _weightStep)
-                                      .clamp(0.0, 500.0)
-                                      .toDouble();
-                                  setState(
-                                    () => _loadByExercise[_exerciseIndex] =
-                                        nextLoad,
-                                  );
-                                  if (nextLoad != currentLoad &&
-                                      !_exercise.isCardio) {
-                                    unawaited(
-                                      _store.saveExercisePreset(
-                                        slug: _exercise.slug,
-                                        loadKg: nextLoad,
-                                      ),
-                                    );
-                                  }
-                                  unawaited(_persistSession());
-                                },
-                              ),
-                            ),
-                            Container(width: 1, color: context.colors.line),
-                            Expanded(
-                              child: _StepperMetricCard(
-                                label: _exercise.isCardio ? '时长' : '次数',
-                                value: '$currentReps',
-                                unit: _exercise.isCardio ? '分钟' : '次',
-                                onMinus: () {
-                                  setState(
-                                    () => _repsByExercise[_exerciseIndex] =
-                                        (currentReps - 1).clamp(0, 180),
-                                  );
-                                  unawaited(_persistSession());
-                                },
-                                onPlus: () {
-                                  setState(
-                                    () => _repsByExercise[_exerciseIndex] =
-                                        currentReps + 1,
-                                  );
-                                  unawaited(_persistSession());
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    // Flat Rest Row
-                    Container(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(color: context.colors.line),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.timer_outlined,
-                            size: 16,
-                            color: context.colors.muted,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              '组间休息',
-                              style: TextStyle(
-                                color: context.colors.text,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            onPressed: () =>
-                                _updateExerciseRestSeconds(currentRest - 15),
-                            tooltip: '减少休息 15 秒',
-                            icon: const Icon(Icons.remove, size: 18),
-                            style: IconButton.styleFrom(
-                              minimumSize: const Size(36, 36),
-                            ),
-                          ),
-                          Tooltip(
-                            message: '选择组间休息时长',
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(6),
-                              onTap: _showRestDurationPicker,
-                              child: SizedBox(
-                                width: 62,
-                                height: 34,
-                                child: Center(
-                                  child: AnimatedValueText(
-                                    '$currentRest 秒',
-                                    textAlign: TextAlign.center,
-                                    slideOffset: 4.0,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 14,
-                                      color: context.colors.text,
-                                      fontFeatures: AppTextStyles.tabular,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            onPressed: () =>
-                                _updateExerciseRestSeconds(currentRest + 15),
-                            tooltip: '增加休息 15 秒',
-                            icon: const Icon(Icons.add, size: 18),
-                            style: IconButton.styleFrom(
-                              minimumSize: const Size(36, 36),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    // Effort row
-                    Row(
-                      children: [
-                        Text(
-                          '体感',
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: SetEffort.values.map((effort) {
-                              return ChoiceChip(
-                                label: Text(
-                                  effort.label,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                selected: _selectedEffort == effort,
-                                onSelected: (selected) => setState(
-                                  () => _selectedEffort = selected
-                                      ? effort
-                                      : null,
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    CompletionFeedbackButton(
-                      key: const ValueKey('complete_set_button'),
-                      label: '完成本组',
-                      onPressed: _adjusting ? null : _completeSet,
-                      resetAfterComplete: true,
-                      delayCallbackUntilComplete: false,
-                      height: 50,
-                      borderRadius: 8,
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: _adjusting ? null : _showExerciseActions,
-                            child: const Text(
-                              '调整本动作',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: _adjusting ? null : _showCoach,
-                            child: Text(
-                              _adjusting ? '重排中…' : '临时调整',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                const SizedBox(height: 4),
+                OutlinedButton(
+                  onPressed: () async {
+                    Navigator.pop(sheetContext);
+                    await _replaceCurrentExerciseFromFullLibrary();
+                  },
+                  child: const Text('浏览全部动作库  ›'),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
-  }
 
-  void _showExerciseActions() {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '调整本动作',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _exercise.name,
-                style: TextStyle(color: context.colors.muted),
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                minTileHeight: 54,
-                leading: Icon(
-                  Icons.swap_horiz_rounded,
-                  color: context.colors.sage,
-                ),
-                title: const Text('替换动作'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _replaceCurrentExercise();
-                },
-              ),
-              ListTile(
-                minTileHeight: 54,
-                leading: Icon(
-                  Icons.add_circle_outline_rounded,
-                  color: context.colors.sage,
-                ),
-                title: const Text('增加一组'),
-                subtitle: Text('当前目标 ${_exercise.sets} 组'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _increaseSet();
-                },
-              ),
-              ListTile(
-                minTileHeight: 54,
-                leading: Icon(
-                  Icons.remove_circle_outline_rounded,
-                  color: context.colors.accent,
-                ),
-                title: const Text('减少一组'),
-                subtitle: Text('当前目标 ${_exercise.sets} 组'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _reduceSet();
-                },
-              ),
-              ListTile(
-                minTileHeight: 54,
-                leading: Icon(
-                  Icons.block_rounded,
-                  color: context.colors.danger,
-                ),
-                title: const Text('不喜欢此动作'),
-                subtitle: const Text('以后不再规划，并替换当前动作'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  unawaited(_dislikeCurrentExercise());
-                },
-              ),
-              ListTile(
-                minTileHeight: 54,
-                leading: Icon(
-                  Icons.skip_next_rounded,
-                  color: context.colors.amber,
-                ),
-                title: const Text('结束动作'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _endExercise();
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _increaseSet() {
-    if (_exercise.sets >= 8) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('单动作最多设置 8 组')),
-      );
-      return;
-    }
-    final updatedSets = _exercise.sets + 1;
-    setState(() {
-      _exercises[_exerciseIndex] = _exercise.copyWith(sets: updatedSets);
-    });
-    if (!_exercise.isCardio) {
-      unawaited(
-        _store.saveExercisePreset(
-          slug: _exercise.slug,
-          sets: updatedSets,
-        ),
-      );
-    }
-    unawaited(_persistSession());
-  }
-
-  void _reduceSet() {
-    if (_exercise.sets <= 1) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('至少保留 1 组；不需要请选“结束动作”')),
-      );
-      return;
-    }
-    final targetSlug = _exercise.slug;
-    final targetIsCardio = _exercise.isCardio;
-    final updatedSets = _exercise.sets - 1;
-    setState(() {
-      _exercises[_exerciseIndex] = _exercise.copyWith(sets: updatedSets);
-      if (_currentSetIndex > updatedSets) {
-        if (_exerciseIndex < _exercises.length - 1) {
-          _exerciseIndex++;
-          _weightStep = _currentLoad < 20 ? 2.5 : 5.0;
-        } else {
-          _setIndexByExercise[_exerciseIndex] = updatedSets;
-        }
-      }
-    });
-    if (!targetIsCardio) {
-      unawaited(
-        _store.saveExercisePreset(
-          slug: targetSlug,
-          sets: updatedSets,
-        ),
-      );
-    }
-    unawaited(_persistSession());
-  }
-
-  void _endExercise() {
-    setState(() => _skippedIndices.add(_exerciseIndex));
-    if (_exerciseIndex < _exercises.length - 1) {
-      setState(() {
-        _exerciseIndex++;
-        _restEndsAtMs = null;
-        _weightStep = _currentLoad < 20 ? 2.5 : 5.0;
-      });
-      unawaited(_persistSession());
-    } else {
-      _requestFinish();
+    if (selected != null && mounted) {
+      await _applyReplacement(selected);
     }
   }
 
-  Future<void> _replaceCurrentExercise() async {
+  Future<void> _replaceCurrentExerciseFromFullLibrary() async {
     final current = _exercise;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
@@ -1277,7 +1101,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         ),
       ),
     );
-    if (selected == null || !mounted) return;
+    if (selected != null && mounted) {
+      await _applyReplacement(selected);
+    }
+  }
+
+  Future<void> _applyReplacement(ExerciseCatalogEntry selected) async {
+    final current = _exercise;
     final presets = await _store.loadExercisePresets();
     if (!mounted) return;
     unawaited(_store.recordExerciseChoice(selected.slug));
@@ -1294,15 +1124,403 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       _loadByExercise[_exerciseIndex] = replacement.loadKg;
       _repsByExercise[_exerciseIndex] = replacement.initialReps;
       _restByExercise[_exerciseIndex] = replacement.restSeconds;
-      _weightStep = replacement.loadKg < 20 ? 2.5 : 5.0;
+      _weightStep = replacement.loadKg >= 20 ? 5.0 : 2.5;
     });
     unawaited(_persistSession());
+    _syncNotification();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('当前动作已换成${replacement.name}'),
-        behavior: SnackBarBehavior.floating,
+        content: Text(
+          '当前动作已换成 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
+        ),
       ),
     );
+  }
+
+  /// Unified Adjust Sheet (P1 #16 — merges old "调整本动作" & "临时调整" cleanly).
+  void _showUnifiedAdjustSheet() {
+    AppHaptics.selection();
+    final textController = TextEditingController();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final c = sheetContext.colors;
+        return Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+          ),
+          child: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '调整训练',
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Current exercise quick set/rest controls
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: c.panelSoft,
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '当前动作 · $_exerciseDisplayName',
+                          style: TextStyle(
+                            color: c.muted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ActionChip(
+                              label: Text('＋ 加一组（现 ${_exercise.sets} 组）'),
+                              onPressed: () {
+                                Navigator.pop(sheetContext);
+                                _increaseSet();
+                              },
+                            ),
+                            ActionChip(
+                              label: const Text('− 减一组'),
+                              onPressed: () {
+                                Navigator.pop(sheetContext);
+                                _reduceSet();
+                              },
+                            ),
+                            ActionChip(
+                              label: Text('休息 $_currentRest 秒'),
+                              onPressed: () {
+                                Navigator.pop(sheetContext);
+                                _showRestConfigSheet();
+                              },
+                            ),
+                            ActionChip(
+                              label: const Text('跳过本动作'),
+                              onPressed: () {
+                                Navigator.pop(sheetContext);
+                                _endExercise();
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 14),
+                  Text(
+                    '现场变化 · 重排剩余训练',
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ActionChip(
+                        label: const Text('这组太重'),
+                        onPressed: () {
+                          Navigator.pop(sheetContext);
+                          unawaited(
+                            _applyLiveAdjustment(
+                              type: 'reduce_intensity',
+                              rawText: '这组太重了，降低一点重量和组数',
+                            ),
+                          );
+                        },
+                      ),
+                      ActionChip(
+                        label: const Text('只剩 15 分钟'),
+                        onPressed: () {
+                          Navigator.pop(sheetContext);
+                          unawaited(
+                            _applyLiveAdjustment(
+                              type: 'shorten',
+                              remainingMinutes: 15,
+                              rawText: '临时只剩 15 分钟',
+                            ),
+                          );
+                        },
+                      ),
+                      ActionChip(
+                        label: const Text('腰部不舒服'),
+                        onPressed: () {
+                          Navigator.pop(sheetContext);
+                          unawaited(
+                            _applyLiveAdjustment(
+                              type: 'avoid_area',
+                              avoidArea: '腰',
+                              rawText: '腰部不舒服，避开加重腰部负担的动作',
+                            ),
+                          );
+                        },
+                      ),
+                      ActionChip(
+                        label: const Text('肩膀不舒服'),
+                        onPressed: () {
+                          Navigator.pop(sheetContext);
+                          unawaited(
+                            _applyLiveAdjustment(
+                              type: 'avoid_area',
+                              avoidArea: '肩',
+                              rawText: '肩膀不舒服，剩下别练肩',
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: textController,
+                          textInputAction: TextInputAction.done,
+                          decoration: const InputDecoration(
+                            hintText: '或输入其他现场变化…',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filled(
+                        tooltip: '语音输入',
+                        style: IconButton.styleFrom(
+                          backgroundColor: c.accentSoft,
+                          foregroundColor: c.accent,
+                        ),
+                        onPressed: () async {
+                          final transcript = await showVoiceRecordSheet(
+                            sheetContext,
+                            apiClient: _apiClient,
+                            voiceService: _voiceInputService,
+                            prompt: '说说你想怎么调整剩余训练',
+                          );
+                          if (transcript != null &&
+                              transcript.trim().isNotEmpty) {
+                            textController.text = transcript.trim();
+                          }
+                        },
+                        icon: const Icon(Icons.mic_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: () {
+                      final text = textController.text.trim();
+                      Navigator.pop(sheetContext);
+                      if (text.isNotEmpty) {
+                        unawaited(
+                          _applyLiveAdjustment(type: 'free_text', rawText: text),
+                        );
+                      }
+                    },
+                    child: const Text('重排剩余训练'),
+                  ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.block_rounded, color: c.danger),
+                    title: Text(
+                      '以后不再推荐「$_exerciseDisplayName」',
+                      style: TextStyle(color: c.danger, fontSize: 14),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      unawaited(_dislikeCurrentExercise());
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ).whenComplete(textController.dispose);
+  }
+
+  void _showRestConfigSheet() {
+    const options = <int>[30, 45, 60, 75, 90, 120, 150, 180];
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        final c = sheetContext.colors;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '组间休息时长 · $_exerciseDisplayName',
+                  style: TextStyle(
+                    color: c.text,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: options.map((sec) {
+                    return ChoiceChip(
+                      label: Text('$sec 秒'),
+                      selected: _currentRest == sec,
+                      onSelected: (_) {
+                        _updateExerciseRestSeconds(sec);
+                        Navigator.pop(sheetContext);
+                      },
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showExerciseList() {
+    AppHaptics.selection();
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        final c = sheetContext.colors;
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(18, 6, 18, 20),
+            children: [
+              Text(
+                '全部动作 · $_completedSets/$_totalPlannedSets 组',
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+              const SizedBox(height: 10),
+              ..._exercises.indexed.map((entry) {
+                final idx = entry.$1;
+                final ex = entry.$2;
+                final doneSets = _completedSetLogs
+                    .where((log) => log.exerciseSlug == ex.slug)
+                    .length;
+                final savedLoad = _loadByExercise[idx] ?? ex.loadKg;
+                final done = doneSets >= ex.sets;
+                return ListTile(
+                  selected: idx == _exerciseIndex,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                  leading: CircleAvatar(
+                    backgroundColor: done ? c.sageSoft : c.panelSoft,
+                    foregroundColor: done ? c.sage : c.text,
+                    child: Text(done ? '✓' : '${idx + 1}'),
+                  ),
+                  title: Text(
+                    exerciseDisplayName(ex.slug, fallbackName: ex.name),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(
+                    '已完成 $doneSets / ${ex.sets} 组 · ${_fmtWeight(savedLoad)} kg',
+                    style: const TextStyle(fontFeatures: AppTextStyles.tabular),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _switchExercise(idx);
+                  },
+                );
+              }),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _increaseSet() {
+    if (_exercise.sets >= 8) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('单动作最多设置 8 组')),
+      );
+      return;
+    }
+    final updatedSets = _exercise.sets + 1;
+    setState(() {
+      _exercises[_exerciseIndex] = _exercise.copyWith(sets: updatedSets);
+    });
+    if (!_exercise.isCardio) {
+      unawaited(
+        _store.saveExercisePreset(slug: _exercise.slug, sets: updatedSets),
+      );
+    }
+    unawaited(_persistSession());
+  }
+
+  void _reduceSet() {
+    if (_exercise.sets <= 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('至少保留 1 组；不需要请选“跳过本动作”')),
+      );
+      return;
+    }
+    final targetSlug = _exercise.slug;
+    final targetIsCardio = _exercise.isCardio;
+    final updatedSets = _exercise.sets - 1;
+    setState(() {
+      _exercises[_exerciseIndex] = _exercise.copyWith(sets: updatedSets);
+      if (_currentSetIndex > updatedSets) {
+        if (_exerciseIndex < _exercises.length - 1) {
+          _exerciseIndex++;
+          _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
+        } else {
+          _setIndexByExercise[_exerciseIndex] = updatedSets;
+        }
+      }
+    });
+    if (!targetIsCardio) {
+      unawaited(
+        _store.saveExercisePreset(slug: targetSlug, sets: updatedSets),
+      );
+    }
+    unawaited(_persistSession());
+  }
+
+  void _endExercise() {
+    setState(() => _skippedIndices.add(_exerciseIndex));
+    if (_exerciseIndex < _exercises.length - 1) {
+      _switchExercise(_exerciseIndex + 1);
+    } else {
+      _requestFinish();
+    }
   }
 
   Future<void> _dislikeCurrentExercise() async {
@@ -1338,22 +1556,18 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         _loadByExercise[_exerciseIndex] = replacement.loadKg;
         _repsByExercise[_exerciseIndex] = replacement.initialReps;
         _restByExercise[_exerciseIndex] = replacement.restSeconds;
-        _weightStep = replacement.loadKg < 20 ? 2.5 : 5.0;
+        _weightStep = replacement.loadKg >= 20 ? 5.0 : 2.5;
       });
       unawaited(_persistSession());
+      _syncNotification();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已屏蔽${current.name}，后续不再规划，已换为${replacement.name}'),
-          behavior: SnackBarBehavior.floating,
+          content: Text(
+            '已屏蔽 $_exerciseDisplayName，换为 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
+          ),
         ),
       );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已屏蔽${current.name}，后续不再为你规划'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
       _endExercise();
     }
   }
@@ -1410,874 +1624,713 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       _adjusting = false;
     });
     unawaited(_persistSession());
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(adjusted.coachMessage),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    _syncNotification();
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(adjusted.coachMessage)));
   }
 
-  Future<void> _showCoach() async {
-    final textController = TextEditingController();
-    final result = await showModalBottomSheet<(String, int?, String?, String?)>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: context.colors.panel,
-      builder: (sheetContext) => Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
-        ),
-        child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(22, 12, 22, 22),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  '调整剩余训练',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '已完成的组数不会被重置，只会调整剩下的动作。',
-                  style: TextStyle(color: context.colors.muted, fontSize: 12),
-                ),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ActionChip(
-                      label: const Text('器械被占了'),
-                      onPressed: () => Navigator.pop(sheetContext, (
-                        'replace_exercise',
-                        null,
-                        null,
-                        '${_exercise.name}被占了，换一个同类动作',
-                      )),
-                    ),
-                    ActionChip(
-                      label: const Text('这组太重'),
-                      onPressed: () => Navigator.pop(sheetContext, (
-                        'reduce_intensity',
-                        null,
-                        null,
-                        '这组太重了，降低一点重量和组数',
-                      )),
-                    ),
-                    ActionChip(
-                      label: const Text('只剩 15 分钟'),
-                      onPressed: () => Navigator.pop(sheetContext, (
-                        'shorten',
-                        15,
-                        null,
-                        '临时只剩 15 分钟',
-                      )),
-                    ),
-                    ActionChip(
-                      label: const Text('腰部不舒服'),
-                      onPressed: () => Navigator.pop(sheetContext, (
-                        'avoid_area',
-                        null,
-                        '腰',
-                        '腰部不舒服，避开加重腰部负担的动作',
-                      )),
-                    ),
-                    ActionChip(
-                      label: const Text('肩膀不舒服'),
-                      onPressed: () => Navigator.pop(sheetContext, (
-                        'avoid_area',
-                        null,
-                        '肩',
-                        '肩膀不舒服，剩下别练肩',
-                      )),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: textController,
-                        decoration: const InputDecoration(
-                          hintText: '或输入其他现场变化…',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton.filled(
-                      tooltip: '语音输入',
-                      style: IconButton.styleFrom(
-                        backgroundColor: context.colors.accentSoft,
-                        foregroundColor: context.colors.accent,
-                      ),
-                      onPressed: () async {
-                        final transcript = await showVoiceRecordSheet(
-                          sheetContext,
-                          apiClient: _apiClient,
-                          voiceService: _voiceInputService,
-                          prompt: '说说你想怎么调整剩余训练',
-                        );
-                        if (transcript != null && transcript.trim().isNotEmpty) {
-                          textController.text = transcript.trim();
-                        }
-                      },
-                      icon: const Icon(Icons.mic_rounded),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                FilledButton(
-                  onPressed: () {
-                    final text = textController.text.trim();
-                    if (text.isEmpty) {
-                      Navigator.pop(sheetContext);
-                      return;
-                    }
-                    Navigator.pop(sheetContext, ('free_text', null, null, text));
-                  },
-                  child: const Text('立即重排剩余训练'),
-                ),
-              ],
-            ),
-          ),
+  void _openCurrentExerciseDetail() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ExerciseDetailScreen(
+          entry: resolveExerciseDetailEntry(_exercise),
+          store: _store,
+          closeLabel: '返回训练',
         ),
       ),
     );
-    textController.dispose();
-    if (result == null || !mounted) return;
-    await _applyLiveAdjustment(
-      type: result.$1,
-      remainingMinutes: result.$2,
-      avoidArea: result.$3,
-      rawText: result.$4,
-    );
-  }
-
-  void _showExerciseList() {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: context.colors.panel,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.all(18),
-          children: [
-            const Text(
-              '全部动作',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 12),
-            ..._exercises.indexed.map((entry) {
-              final idx = entry.$1;
-              final ex = entry.$2;
-              final doneSets = _completedSetLogs
-                  .where((log) => log.exerciseSlug == ex.slug)
-                  .length;
-              final savedLoad = _loadByExercise[idx] ?? ex.loadKg;
-              return ListTile(
-                selected: idx == _exerciseIndex,
-                leading: CircleAvatar(
-                  backgroundColor: doneSets >= ex.sets
-                      ? context.colors.sageSoft
-                      : context.colors.panelSoft,
-                  foregroundColor: doneSets >= ex.sets
-                      ? context.colors.sage
-                      : context.colors.text,
-                  child: Text(doneSets >= ex.sets ? '✓' : '${idx + 1}'),
-                ),
-                title: Text(ex.name),
-                subtitle: Text(
-                  '已完成 $doneSets / ${ex.sets} 组 · ${_fmtWeight(savedLoad)} kg',
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () {
-                  setState(() {
-                    _exerciseIndex = idx;
-                    _selectedEffort = null;
-                    _weightStep = _currentLoad < 20 ? 2.5 : 5.0;
-                  });
-                  unawaited(_persistSession());
-                  Navigator.pop(context);
-                },
-              );
-            }),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _WorkoutLinkedHeader extends StatelessWidget {
-  const _WorkoutLinkedHeader({
-    super.key,
-    required this.ambientColor,
-    required this.progress,
-    required this.completedSets,
-    required this.totalSets,
-    required this.exerciseIndex,
-    required this.exerciseCount,
-  });
-
-  final Color ambientColor;
-  final double progress;
-  final int completedSets;
-  final int totalSets;
-  final int exerciseIndex;
-  final int exerciseCount;
-
-  String get _statusCaption {
-    if (progress <= 0) return '勾选完成一组，联动全局进度';
-    if (progress < 0.5) return '状态渐入佳境，保持呼吸节奏';
-    if (progress < 1.0) return '过半冲刺中，离收官越来越近';
-    return '全部组数完成，太稳了！';
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final pct = (progress * 100).round();
-    final ringColor = progress >= 1.0 ? c.sage : c.accent;
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 380),
-      curve: Curves.easeOutCubic,
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-      decoration: BoxDecoration(
-        color: ambientColor,
-        border: Border(
-          bottom: BorderSide(
-            color: progress > 0
-                ? ringColor.withValues(alpha: 0.24)
-                : c.line,
+    return PopScope(
+      canPop: _allowPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_restActive && _restFullScreen) {
+          _collapseRestToMiniBar();
+        } else {
+          _minimizeWorkout();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: c.focusBackground,
+        body: SafeArea(
+          child: AnimatedSwitcher(
+            duration: AppMotion.medium,
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            child: _restActive && _restFullScreen
+                ? _buildFullScreenRest(c)
+                : _buildFocusSetView(c),
           ),
         ),
       ),
-      child: Row(
+    );
+  }
+
+  // --- B3 Single-Set Focus Canvas ---
+
+  Widget _buildFocusSetView(AppPalette c) {
+    final cap = _capabilities[_exercise.slug];
+    final currentSet = _currentSetIndex;
+    final currentLoad = _currentLoad;
+    final currentReps = _currentReps;
+    final isWeightedStrength =
+        !_exercise.isCardio &&
+        catalogEntryForSlug(_exercise.slug)?.equipment !=
+            ExerciseEquipment.bodyweight;
+    final showQuickWeightStarters = isWeightedStrength && currentLoad == 0;
+
+    return GestureDetector(
+      key: const ValueKey('workout_focus_view'),
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragEnd: (details) {
+        final v = details.primaryVelocity ?? 0;
+        if (v < -350 && _exerciseIndex < _exercises.length - 1) {
+          _switchExercise(_exerciseIndex + 1);
+        } else if (v > 350 && _exerciseIndex > 0) {
+          _switchExercise(_exerciseIndex - 1);
+        }
+      },
+      child: Column(
         children: [
-          LinkedProgressRing(
-            progress: progress,
-            size: 40,
-            strokeWidth: 4.0,
-            activeColor: ringColor,
-            center: RollingDigitText(
-              '$pct%',
-              style: TextStyle(
-                color: c.text,
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                fontFeatures: AppTextStyles.tabular,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+          // Top Minimal Focus Header
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    RollingDigitText(
-                      '$completedSets',
+                IconButton(
+                  key: const ValueKey('workout_minimize_button'),
+                  tooltip: '收起训练',
+                  onPressed: _minimizeWorkout,
+                  icon: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 28,
+                    color: c.text,
+                  ),
+                ),
+                Text(
+                  _formatElapsed(_elapsedSeconds),
+                  style: TextStyle(
+                    color: c.text,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: AppTextStyles.tabular,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: GestureDetector(
+                    onTap: _showExerciseList,
+                    child: Text(
+                      '$_exerciseDisplayName · ${_exerciseIndex + 1}/${_exercises.length}',
+                      textAlign: TextAlign.right,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: ringColor,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
+                        color: c.muted,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                         fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
-                    Flexible(
-                      child: Text(
-                        ' / $totalSets 组已完成',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: c.text,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-                const SizedBox(height: 1),
-                Text(
-                  _statusCaption,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: c.muted,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
+                const SizedBox(width: 6),
+                TextButton(
+                  onPressed: _requestFinish,
+                  style: TextButton.styleFrom(
+                    foregroundColor: c.accent,
+                    minimumSize: const Size(48, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text(
+                    '结束',
+                    style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: c.panel.withValues(alpha: 0.8),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: c.line),
+
+          // Segmented Set Progress Bar
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+            child: Row(
+              children: [
+                for (var i = 0; i < _exercise.sets; i++) ...[
+                  if (i > 0) const SizedBox(width: 6),
+                  Expanded(
+                    child: AnimatedContainer(
+                      duration: AppMotion.short,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(2),
+                        color: (i + 1) < currentSet
+                            ? c.sage
+                            : (i + 1) == currentSet
+                            ? c.accent
+                            : c.line,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
-            child: Text(
-              '${exerciseIndex + 1}/$exerciseCount',
-              style: TextStyle(
-                color: c.text,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w800,
-                fontFeatures: AppTextStyles.tabular,
+          ),
+
+          // Subtle live PR callout when user beats previous record
+          if (_prBannerText != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: c.sageSoft,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Text(
+                  _prBannerText!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: c.sage,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: AppTextStyles.tabular,
+                  ),
+                ),
+              ),
+            ),
+
+          // Scrollable center focus content (prevents any overflow on 375x667 @ 1.3x)
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: (constraints.maxHeight - 20).clamp(0, 2000),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      // Exercise identity pill (thumbnail tappable -> demo)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Semantics(
+                            button: true,
+                            label: '查看$_exerciseDisplayName动作详情',
+                            child: Tooltip(
+                              message: '查看$_exerciseDisplayName动作详情',
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: SizedBox(
+                                  width: 42,
+                                  height: 42,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      ColoredBox(
+                                        color: Colors.white,
+                                        child: Image.asset(
+                                          exerciseImageAsset(_exercise.slug),
+                                          width: 42,
+                                          height: 42,
+                                          fit: BoxFit.cover,
+                                        ),
+                                      ),
+                                      Positioned.fill(
+                                        child: Material(
+                                          type: MaterialType.transparency,
+                                          child: InkWell(
+                                            onTap: _openCurrentExerciseDetail,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _exerciseDisplayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: c.text,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  '第 $currentSet 组 / 共 ${_exercise.sets} 组',
+                                  style: TextStyle(
+                                    color: c.muted,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: AppTextStyles.tabular,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 16),
+
+                      // Giant Focus Weight Display (tap to edit directly!)
+                      if (!_exercise.isCardio) ...[
+                        GestureDetector(
+                          key: const ValueKey('workout_weight_display'),
+                          onTap: _openWeightInputSheet,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
+                              children: [
+                                AnimatedValueText(
+                                  _fmtWeight(currentLoad),
+                                  slideOffset: 4,
+                                  style: TextStyle(
+                                    color: c.text,
+                                    fontSize: 78,
+                                    height: 1.0,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -3,
+                                    fontFeatures: AppTextStyles.tabular,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'kg',
+                                  style: TextStyle(
+                                    color: c.muted,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        // 56dp Circular Repeat Steppers + Previous reference
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            _RepeatableCircleButton(
+                              key: const ValueKey('weight_minus_button'),
+                              icon: Icons.remove_rounded,
+                              tooltip: '减少重量',
+                              size: 56,
+                              onStep: () => _setLoad(currentLoad - _weightStep),
+                            ),
+                            const SizedBox(width: 18),
+                            Column(
+                              children: [
+                                Text(
+                                  cap != null && cap.lastLoadKg > 0
+                                      ? '上次 ${_fmtWeight(cap.lastLoadKg)} × ${cap.lastReps}'
+                                      : '点数字直接输入',
+                                  style: TextStyle(
+                                    color: c.muted,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: AppTextStyles.tabular,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                GestureDetector(
+                                  onTap: () {
+                                    AppHaptics.selection();
+                                    setState(() {
+                                      _weightStep = _weightStep == 5.0
+                                          ? 2.5
+                                          : _weightStep == 2.5
+                                          ? 1.0
+                                          : 5.0;
+                                    });
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: c.panelSoft,
+                                      borderRadius: BorderRadius.circular(
+                                        AppRadius.pill,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '步进 ±${_fmtWeight(_weightStep)} kg',
+                                      style: TextStyle(
+                                        color: c.textSecondary,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        fontFeatures: AppTextStyles.tabular,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(width: 18),
+                            _RepeatableCircleButton(
+                              key: const ValueKey('weight_plus_button'),
+                              icon: Icons.add_rounded,
+                              tooltip: '增加重量',
+                              size: 56,
+                              onStep: () => _setLoad(currentLoad + _weightStep),
+                            ),
+                          ],
+                        ),
+                        if (showQuickWeightStarters) ...[
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            alignment: WrapAlignment.center,
+                            children: [10.0, 20.0, 30.0, 40.0].map((w) {
+                              return GestureDetector(
+                                onTap: () {
+                                  AppHaptics.selection();
+                                  _setLoad(w);
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: c.panel,
+                                    borderRadius: BorderRadius.circular(
+                                      AppRadius.pill,
+                                    ),
+                                    border: Border.all(color: c.line),
+                                  ),
+                                  child: Text(
+                                    '${w.toInt()} kg',
+                                    style: TextStyle(
+                                      color: c.textSecondary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 32,
+                            vertical: 16,
+                          ),
+                          child: Divider(height: 1, color: c.line),
+                        ),
+                      ],
+
+                      // Reps / Cardio Minutes Row
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          _RepeatableCircleButton(
+                            icon: Icons.remove_rounded,
+                            tooltip: _exercise.isCardio ? '减少时长' : '减少次数',
+                            size: 46,
+                            onStep: () => _setReps(currentReps - 1),
+                          ),
+                          const SizedBox(width: 24),
+                          GestureDetector(
+                            onTap: _openRepsInputSheet,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.baseline,
+                              textBaseline: TextBaseline.alphabetic,
+                              children: [
+                                AnimatedValueText(
+                                  '$currentReps',
+                                  slideOffset: 4,
+                                  style: TextStyle(
+                                    color: c.text,
+                                    fontSize: 52,
+                                    height: 1.0,
+                                    fontWeight: FontWeight.w800,
+                                    fontFeatures: AppTextStyles.tabular,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  _exercise.isCardio ? '分钟' : '次',
+                                  style: TextStyle(
+                                    color: c.muted,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 24),
+                          _RepeatableCircleButton(
+                            icon: Icons.add_rounded,
+                            tooltip: _exercise.isCardio ? '增加时长' : '增加次数',
+                            size: 46,
+                            onStep: () => _setReps(currentReps + 1),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 20),
+
+                      // Giant 84dp Green Check Circle (Direction B3 Signature!)
+                      Column(
+                        children: [
+                          Semantics(
+                            button: true,
+                            label: _isFinalSetOfWorkout ? '完成最后一组' : '完成本组',
+                            child: TactilePress(
+                              haptic: false,
+                              pressedScale: 0.92,
+                              enabled: !_adjusting,
+                              child: GestureDetector(
+                                key: const ValueKey('complete_set_button'),
+                                onTap: _adjusting ? null : _completeSet,
+                                onLongPress: _adjusting
+                                    ? null
+                                    : _openEffortPicker,
+                                child: Container(
+                                  width: 84,
+                                  height: 84,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: _adjusting
+                                        ? c.sage.withValues(alpha: 0.4)
+                                        : c.sage,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: c.sage.withValues(alpha: 0.28),
+                                        blurRadius: 24,
+                                        offset: const Offset(0, 8),
+                                      ),
+                                    ],
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: const Icon(
+                                    Icons.check_rounded,
+                                    size: 42,
+                                    color: Color(0xFF0E0D0C),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            _isFinalSetOfWorkout
+                                ? '完成最后一组'
+                                : _setReaction ?? '完成本组 · 长按标记体感',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: c.muted,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
+
+          // Live Collapsed Rest Bar (if user collapsed B4 Rest while timer is still ticking!)
+          if (_restActive && !_restFullScreen)
+            _buildCollapsedRestBar(c)
+          else
+            // Unified Single Bottom Action Strip
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _FocusToolChip(
+                    icon: Icons.play_circle_outline_rounded,
+                    label: '演示',
+                    onTap: _openCurrentExerciseDetail,
+                  ),
+                  _FocusToolChip(
+                    icon: Icons.swap_horiz_rounded,
+                    label: '换动作',
+                    onTap: _adjusting ? null : _openQuickSwapSheet,
+                  ),
+                  _FocusToolChip(
+                    icon: Icons.format_list_numbered_rounded,
+                    label: '全部',
+                    onTap: _showExerciseList,
+                  ),
+                  _FocusToolChip(
+                    icon: Icons.tune_rounded,
+                    label: _adjusting ? '重排中' : '调整',
+                    onTap: _adjusting ? null : _showUnifiedAdjustSheet,
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );
   }
-}
 
-class _InteractiveSetChecklist extends StatelessWidget {
-  const _InteractiveSetChecklist({
-    required this.totalSets,
-    required this.currentSet,
-    required this.enabled,
-    required this.onCheckCurrent,
-  });
-
-  final int totalSets;
-  final int currentSet;
-  final bool enabled;
-  final VoidCallback onCheckCurrent;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        for (var i = 0; i < totalSets; i++)
-          Builder(
-            builder: (context) {
-              final setNum = i + 1;
-              final done = setNum < currentSet;
-              final isCurrent = setNum == currentSet;
-              final pill = AnimatedContainer(
-                duration: const Duration(milliseconds: 260),
-                curve: Curves.easeOutCubic,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: done
-                      ? c.sageSoft
-                      : isCurrent
-                      ? c.accentSoft
-                      : c.panelSoft,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: done
-                        ? c.sage
-                        : isCurrent
-                        ? c.accent
-                        : c.line,
-                    width: isCurrent ? 1.2 : 0.9,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 240),
-                      width: 16,
-                      height: 16,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: done ? c.sage : Colors.transparent,
-                        border: Border.all(
-                          color: done
-                              ? c.sage
-                              : isCurrent
-                              ? c.accent
-                              : c.lineStrong,
-                          width: 1.5,
-                        ),
-                      ),
-                      child: done
-                          ? const Icon(
-                              Icons.check_rounded,
-                              size: 11,
-                              color: Colors.white,
-                            )
-                          : null,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      '组$setNum',
-                      style: TextStyle(
-                        color: done
-                            ? c.sage
-                            : isCurrent
-                            ? c.accent
-                            : c.muted,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: AppTextStyles.tabular,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-
-              if (!isCurrent) return pill;
-              return Semantics(
-                button: true,
-                label: '勾选完成第 $setNum 组',
-                child: GestureDetector(
-                  key: ValueKey('check_set_pill_$setNum'),
-                  onTap: enabled ? onCheckCurrent : null,
-                  child: pill,
-                ),
-              );
-            },
-          ),
-      ],
-    );
-  }
-}
-
-class _StepperMetricCard extends StatelessWidget {
-  const _StepperMetricCard({
-    required this.label,
-    required this.value,
-    required this.unit,
-    required this.onMinus,
-    required this.onPlus,
-    this.badge,
-  });
-
-  final String label;
-  final String value;
-  final String unit;
-  final VoidCallback onMinus;
-  final VoidCallback onPlus;
-  final Widget? badge;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: context.colors.muted,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
+  Widget _buildCollapsedRestBar(AppPalette c) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+      child: Material(
+        key: const ValueKey('collapsed_rest_bar'),
+        color: c.panel,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        child: InkWell(
+          onTap: () {
+            AppHaptics.selection();
+            setState(() => _restFullScreen = true);
+          },
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              border: Border.all(
+                color: (_restFinished ? c.sage : c.accent).withValues(
+                  alpha: 0.55,
                 ),
               ),
             ),
-            ?badge,
-          ],
-        ),
-        const SizedBox(height: 6),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              AnimatedValueText(
-                value,
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 34,
-                  height: 1.0,
-                  fontWeight: FontWeight.w800,
-                  color: context.colors.text,
-                  letterSpacing: -1.2,
-                  fontFeatures: AppTextStyles.tabular,
+            child: Row(
+              children: [
+                Icon(
+                  _restFinished
+                      ? Icons.check_circle_rounded
+                      : Icons.timer_rounded,
+                  color: _restFinished ? c.sage : c.accent,
+                  size: 22,
                 ),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                unit,
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: context.colors.muted,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _restFinished
+                            ? '休息完成 · 准备下一组'
+                            : '休息中 · ${_formatClock(_restRemainingSeconds)}',
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
+                      ),
+                      Text(
+                        '点击展开全屏倒计时',
+                        style: TextStyle(color: c.muted, fontSize: 11.5),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            _CircleStepButton(icon: Icons.remove_rounded, onTap: onMinus),
-            _CircleStepButton(icon: Icons.add_rounded, onTap: onPlus),
-          ],
-        ),
-      ],
-    ),
-  );
-}
-
-class _CircleStepButton extends StatelessWidget {
-  const _CircleStepButton({required this.icon, required this.onTap});
-
-  final IconData icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => TactilePress(
-    haptic: true,
-    pressedScale: 0.9,
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        color: context.colors.panelSoft,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: context.colors.line),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: SizedBox(
-            width: 44,
-            height: 40,
-            child: Icon(icon, size: 19, color: context.colors.text),
+                TextButton(
+                  onPressed: () => _adjustRestBy(15),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(48, 38),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('+15'),
+                ),
+                FilledButton(
+                  onPressed: _skipRest,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(60, 38),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: const StadiumBorder(),
+                  ),
+                  child: Text(
+                    _restFinished ? '继续' : '跳过',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
-}
-
-String _fmtWeight(double value) =>
-    value % 1 == 0 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
-
-String _formatElapsed(int seconds) {
-  final minutes = seconds ~/ 60;
-  final remaining = seconds % 60;
-  return '${minutes.toString().padLeft(2, '0')}:${remaining.toString().padLeft(2, '0')}';
-}
-
-class _RestCountdownSheet extends StatefulWidget {
-  const _RestCountdownSheet({
-    required this.seconds,
-    this.restEndsAtMs,
-    this.totalSeconds,
-    this.store,
-    this.onRestSecondsChanged,
-    this.onRestEndsAtChanged,
-  });
-
-  final int seconds;
-  final int? restEndsAtMs;
-  final int? totalSeconds;
-  final FitRelayStore? store;
-  final ValueChanged<int>? onRestSecondsChanged;
-  final ValueChanged<int>? onRestEndsAtChanged;
-
-  @override
-  State<_RestCountdownSheet> createState() => _RestCountdownSheetState();
-}
-
-class _RestCountdownSheetState extends State<_RestCountdownSheet>
-    with WidgetsBindingObserver, TickerProviderStateMixin {
-  static const _soundChannel = MethodChannel(
-    'ai.suilian.suilian_ai/rest_timer',
-  );
-  static const _quickPresets = <int>[60, 90, 120, 180];
-
-  Timer? _timer;
-  late int _remainingSeconds;
-  late int _totalSeconds;
-  late int _configuredRestSeconds;
-  int? _restEndsAtMs;
-  bool _soundPlayed = false;
-  bool _tickSoundEnabled = true;
-  bool _restCustomizedInSheet = false;
-  bool _reduceMotion = false;
-
-  late final AnimationController _pulseController;
-  late final AnimationController _arcController;
-
-  double get _targetProgress =>
-      (1 - _remainingSeconds / _totalSeconds.clamp(1, 600)).clamp(0.0, 1.0);
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _remainingSeconds = widget.seconds;
-    _totalSeconds = (widget.totalSeconds ?? widget.seconds).clamp(1, 600);
-    _configuredRestSeconds = (widget.totalSeconds ?? widget.seconds).clamp(
-      15,
-      300,
     );
-    _restEndsAtMs = widget.restEndsAtMs;
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 280),
-    );
-    _arcController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-      value: _targetProgress,
-    );
-    unawaited(_loadTickSoundPref());
-    _startTimer();
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _reduceMotion = MediaQuery.disableAnimationsOf(context);
-  }
+  // --- B4 Full-Screen Rest Countdown View ---
 
-  Future<void> _loadTickSoundPref() async {
-    final store = widget.store;
-    if (store == null) return;
-    final enabled = await store.loadRestTickSoundEnabled();
-    if (!mounted) return;
-    setState(() => _tickSoundEnabled = enabled);
-  }
-
-  Future<void> _toggleTickSound() async {
-    final next = !_tickSoundEnabled;
-    setState(() => _tickSoundEnabled = next);
-    if (next) {
-      unawaited(
-        _playTickSound(
-          isTock: _remainingSeconds.isEven,
-          isFinalCountdown: false,
-        ),
-      );
-    }
-    await widget.store?.saveRestTickSoundEnabled(next);
-  }
-
-  void _startTimer() {
-    _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
-  }
-
-  void _animateArc() {
-    final next = _targetProgress;
-    if (_reduceMotion) {
-      _arcController.value = next;
-    } else {
-      _arcController.animateTo(next, curve: Curves.easeOutCubic);
-    }
-  }
-
-  void _triggerPulse() {
-    if (_reduceMotion) return;
-    _pulseController.forward(from: 0);
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed || _restEndsAtMs == null) {
-      return;
-    }
-    final remaining =
-        ((_restEndsAtMs! - DateTime.now().millisecondsSinceEpoch) / 1000)
-            .ceil()
-            .clamp(0, 600);
-    if (!mounted) return;
-    if (remaining <= 0) {
-      _complete();
-    } else {
-      setState(() => _remainingSeconds = remaining);
-      _animateArc();
-    }
-  }
-
-  void _tick() {
-    if (_remainingSeconds <= 1) {
-      _complete();
-      return;
-    }
-    setState(() => _remainingSeconds--);
-    _animateArc();
-    _triggerPulse();
-    final isFinal = _remainingSeconds <= 3;
-    if (_tickSoundEnabled) {
-      unawaited(
-        _playTickSound(
-          isTock: _remainingSeconds.isEven,
-          isFinalCountdown: isFinal,
-        ),
-      );
-    }
-    if (isFinal) {
-      HapticFeedback.selectionClick();
-    }
-  }
-
-  void _complete() {
-    _timer?.cancel();
-    setState(() => _remainingSeconds = 0);
-    _animateArc();
-    _triggerPulse();
-    if (!_soundPlayed) {
-      _soundPlayed = true;
-      HapticFeedback.heavyImpact();
-      unawaited(_playCompletionSound());
-    }
-  }
-
-  void _adjustRestBy(int delta) {
-    HapticFeedback.selectionClick();
-    final wasFinished = _remainingSeconds == 0;
-    final nextConfigured = (_configuredRestSeconds + delta).clamp(15, 300);
-    final nextRemaining = (_remainingSeconds + delta).clamp(1, 600);
-    final nextTotal = (_totalSeconds + delta).clamp(nextRemaining, 600);
-    final nextEndsAt =
-        DateTime.now().millisecondsSinceEpoch + nextRemaining * 1000;
-    setState(() {
-      _configuredRestSeconds = nextConfigured;
-      _remainingSeconds = nextRemaining;
-      _totalSeconds = nextTotal;
-      _restEndsAtMs = nextEndsAt;
-      _restCustomizedInSheet = true;
-      if (wasFinished) _soundPlayed = false;
-    });
-    _animateArc();
-    _triggerPulse();
-    if (wasFinished) {
-      _startTimer();
-    }
-    widget.onRestSecondsChanged?.call(nextConfigured);
-    widget.onRestEndsAtChanged?.call(nextEndsAt);
-  }
-
-  void _selectRestPreset(int seconds) {
-    HapticFeedback.selectionClick();
-    final nextEndsAt = DateTime.now().millisecondsSinceEpoch + seconds * 1000;
-    setState(() {
-      _configuredRestSeconds = seconds;
-      _totalSeconds = seconds;
-      _remainingSeconds = seconds;
-      _restEndsAtMs = nextEndsAt;
-      _soundPlayed = false;
-      _restCustomizedInSheet = true;
-    });
-    _animateArc();
-    _triggerPulse();
-    _startTimer();
-    widget.onRestSecondsChanged?.call(seconds);
-    widget.onRestEndsAtChanged?.call(nextEndsAt);
-  }
-
-  Future<void> _playTickSound({
-    required bool isTock,
-    required bool isFinalCountdown,
-  }) async {
-    try {
-      await _soundChannel.invokeMethod<void>('playTickSound', {
-        'isTock': isTock,
-        'isFinalCountdown': isFinalCountdown,
-      });
-    } on MissingPluginException {
-      await SystemSound.play(SystemSoundType.click);
-    } on PlatformException {
-      await SystemSound.play(SystemSoundType.click);
-    }
-  }
-
-  Future<void> _playCompletionSound() async {
-    try {
-      await _soundChannel.invokeMethod<void>('playCompletionSound');
-    } on MissingPluginException {
-      await SystemSound.play(SystemSoundType.click);
-    } on PlatformException {
-      await SystemSound.play(SystemSoundType.click);
-    }
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _timer?.cancel();
-    _pulseController.dispose();
-    _arcController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final finished = _remainingSeconds == 0;
-    final isFinal = !finished && _remainingSeconds <= 3;
-    final c = context.colors;
-    final activeColor = finished
+  Widget _buildFullScreenRest(AppPalette c) {
+    final finished = _restFinished || _restRemainingSeconds == 0;
+    final isFinal = !finished && _restRemainingSeconds <= 3;
+    final ringColor = finished
         ? c.sage
         : isFinal
         ? c.danger
         : c.accent;
+    final nextWeight = _currentLoad > 0 ? '${_fmtWeight(_currentLoad)} kg × ' : '';
 
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
+    return GestureDetector(
+      key: const ValueKey('workout_rest_fullscreen'),
+      behavior: HitTestBehavior.opaque,
+      onTap: _skipRest,
+      onVerticalDragEnd: (details) {
+        if ((details.primaryVelocity ?? 0) > 300) {
+          _collapseRestToMiniBar();
+        }
+      },
+      child: Column(
+        children: [
+          // Top controls (prevent tap-anywhere from firing on buttons)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+            child: Row(
               children: [
-                CoachCompanionAvatar(
-                  size: 40,
-                  mood: finished
-                      ? CoachMood.proud
-                      : (isFinal || _remainingSeconds <= 15
-                            ? CoachMood.ready
-                            : CoachMood.rest),
-                  triggerKey: finished
-                      ? 3
-                      : isFinal
-                      ? 2
-                      : _remainingSeconds <= 15
-                      ? 1
-                      : 0,
+                IconButton(
+                  key: const ValueKey('rest_collapse_button'),
+                  tooltip: '收起休息计时',
+                  onPressed: _collapseRestToMiniBar,
+                  icon: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 28,
+                    color: c.textSecondary,
+                  ),
                 ),
                 Expanded(
-                  child: Center(
-                    child: CompletionSparkBurst(
-                      triggerKey: finished ? 1 : 0,
-                      size: 36,
-                      color: c.sage,
-                      secondaryColor: c.accent,
-                      child: Text(
-                        finished ? '休息完成' : '休息中',
-                        style: TextStyle(
-                          color: finished ? c.sage : c.muted,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13,
-                        ),
-                      ),
+                  child: Text(
+                    finished ? '休息完成 · 点击继续' : '休息 · 点击任意处跳过',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: finished ? c.sage : c.muted,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
@@ -2288,148 +2341,312 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
                     _tickSoundEnabled
                         ? Icons.volume_up_rounded
                         : Icons.volume_off_rounded,
-                    size: 20,
+                    size: 22,
                     color: _tickSoundEnabled ? c.text : c.muted,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: 176,
-              height: 176,
-              child: AnimatedBuilder(
-                animation: Listenable.merge([
-                  _pulseController,
-                  _arcController,
-                ]),
-                builder: (context, child) {
-                  final pulse = Curves.easeOut.transform(
-                    _pulseController.value,
-                  );
-                  final digitBounce = _reduceMotion
-                      ? 1.0
-                      : 1.0 + 0.035 * math.sin(math.pi * pulse);
-                  return CustomPaint(
-                    painter: _RestCountdownRingPainter(
-                      progress: _arcController.value,
-                      pulse: _reduceMotion ? 0.0 : pulse,
-                      activeColor: activeColor,
-                      trackColor: c.backgroundRaised,
-                      tickColor: c.line,
-                      finished: finished,
-                    ),
-                    child: Center(
-                      child: Transform.scale(
-                        scale: digitBounce,
-                        child: child,
-                      ),
-                    ),
-                  );
-                },
+          ),
+
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    AnimatedValueText(
-                      '$_remainingSeconds 秒',
-                      slideOffset: 5.0,
-                      duration: const Duration(milliseconds: 160),
-                      style: TextStyle(
-                        color: finished ? c.sage : c.text,
-                        fontSize: 38,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.8,
-                        fontFeatures: AppTextStyles.tabular,
+                    // 228dp Giant Circular Progress Ring (Direction B4!)
+                    SizedBox(
+                      width: 228,
+                      height: 228,
+                      child: AnimatedBuilder(
+                        animation: _arcController,
+                        builder: (context, child) => CustomPaint(
+                          painter: _FocusRestRingPainter(
+                            progress: _arcController.value,
+                            activeColor: ringColor,
+                            trackColor: c.panelSoft,
+                          ),
+                          child: Center(child: child),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _formatClock(_restRemainingSeconds),
+                              style: TextStyle(
+                                color: finished ? c.sage : c.text,
+                                fontSize: 60,
+                                height: 1.0,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -1.5,
+                                fontFeatures: AppTextStyles.tabular,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              finished
+                                  ? '准备下一组'
+                                  : _restCustomized
+                                  ? '已记住 $_restConfiguredSeconds 秒'
+                                  : '共 $_restConfiguredSeconds 秒',
+                              style: TextStyle(
+                                color: finished ? c.sage : c.muted,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: AppTextStyles.tabular,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 2),
+
+                    const SizedBox(height: 14),
                     Text(
-                      isFinal
-                          ? '倒数准备'
-                          : finished
-                          ? '准备下一组'
-                          : '目标 $_configuredRestSeconds 秒',
+                      _restCompanionPrompt(finished: finished),
+                      textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: isFinal ? c.danger : c.muted,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: AppTextStyles.tabular,
+                        color: finished ? c.sage : c.textSecondary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+
+                    // ±15s + Quick Rest Presets (absorbs tap so it doesn't skip!)
+                    GestureDetector(
+                      onTap: () {},
+                      child: Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              _RestAdjustPill(
+                                label: '−15 秒',
+                                onTap: () => _adjustRestBy(-15),
+                              ),
+                              const SizedBox(width: 12),
+                              _RestAdjustPill(
+                                label: '＋15 秒',
+                                onTap: () => _adjustRestBy(15),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            alignment: WrapAlignment.center,
+                            children: const [60, 90, 120, 180].map((sec) {
+                              return _RestPresetChip(
+                                seconds: sec,
+                                selected: _restConfiguredSeconds == sec,
+                                onTap: () => _selectRestPreset(sec),
+                              );
+                            }).toList(),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 14),
-            Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                OutlinedButton(
-                  onPressed: () => _adjustRestBy(-15),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 32),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text('-15s', style: TextStyle(fontSize: 12)),
-                ),
-                for (final sec in _quickPresets)
-                  ChoiceChip(
-                    label: Text(
-                      '${sec}s',
-                      style: const TextStyle(fontSize: 11.5),
+          ),
+
+          // Next-Set Preview Card at Bottom (Direction B4!)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 22),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: c.panel,
+                borderRadius: BorderRadius.circular(AppRadius.lg),
+                border: Border.all(color: c.line),
+              ),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: ColoredBox(
+                      color: Colors.white,
+                      child: Image.asset(
+                        exerciseImageAsset(_exercise.slug),
+                        width: 44,
+                        height: 44,
+                        fit: BoxFit.cover,
+                      ),
                     ),
-                    selected: _configuredRestSeconds == sec,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: (_) => _selectRestPreset(sec),
                   ),
-                OutlinedButton(
-                  onPressed: () => _adjustRestBy(15),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 32),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '下一组 · 第 $_currentSetIndex / ${_exercise.sets} 组',
+                          style: TextStyle(
+                            color: c.muted,
+                            fontSize: 12,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$_exerciseDisplayName $nextWeight$_currentReps 次',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.text,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: const Text('+15s', style: TextStyle(fontSize: 12)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              child: Text(
-                finished
-                    ? '提示音已响，可以开始下一组'
-                    : _restCustomizedInSheet
-                    ? '已记住本动作休息 $_configuredRestSeconds 秒 · 到点叫你'
-                    : isFinal
-                    ? '3、2、1，稳住呼吸准备上！'
-                    : _remainingSeconds <= 15
-                    ? '深吸一口气，准备回到器械前'
-                    : '喝口水，抖抖手臂放松一下',
-                key: ValueKey(
-                  '${finished}_${_restCustomizedInSheet}_${isFinal}_${_remainingSeconds <= 15}',
-                ),
-                textAlign: TextAlign.center,
-                style: TextStyle(color: c.muted, fontSize: 12.5),
+                ],
               ),
             ),
-            const SizedBox(height: 18),
-            TactilePress(
-              haptic: true,
-              child: FilledButton(
-                onPressed: () => Navigator.pop(context),
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 200),
-                  child: Text(
-                    finished ? '继续训练' : '跳过休息',
-                    key: ValueKey(finished),
-                  ),
-                ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _restCompanionPrompt({required bool finished}) {
+    if (finished) return '提示音已响，可以开始下一组';
+    if (_restRemainingSeconds <= 3) return '3、2、1，稳住呼吸准备上！';
+    if (_restRemainingSeconds <= 15) return '深吸一口气，准备回到器械前';
+    return '喝口水，抖抖手臂放松一下';
+  }
+
+  String _buildSetReaction({
+    required int completedInExercise,
+    required int totalInExercise,
+  }) {
+    if (completedInExercise == 1) return '开局很稳，抖抖手臂准备第二组。';
+    if (completedInExercise >= totalInExercise) return '这个动作稳稳收尾，换下一项！';
+    if (completedInExercise == totalInExercise - 1) return '只剩最后一组，稳住节奏！';
+    return '节奏很好，继续保持。';
+  }
+}
+
+/// 56dp/46dp tactile circular stepper supporting BOTH single tap AND
+/// long-press continuous repeat with gentle haptic feedback.
+class _RepeatableCircleButton extends StatefulWidget {
+  const _RepeatableCircleButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.size,
+    required this.onStep,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final double size;
+  final VoidCallback onStep;
+
+  @override
+  State<_RepeatableCircleButton> createState() =>
+      _RepeatableCircleButtonState();
+}
+
+class _RepeatableCircleButtonState extends State<_RepeatableCircleButton> {
+  Timer? _repeatTimer;
+  bool _pressed = false;
+
+  void _startRepeat() {
+    _repeatTimer?.cancel();
+    setState(() => _pressed = true);
+    AppHaptics.selection();
+    widget.onStep();
+    _repeatTimer = Timer.periodic(const Duration(milliseconds: 110), (_) {
+      AppHaptics.selection();
+      widget.onStep();
+    });
+  }
+
+  void _stopRepeat() {
+    _repeatTimer?.cancel();
+    _repeatTimer = null;
+    if (_pressed && mounted) setState(() => _pressed = false);
+  }
+
+  @override
+  void dispose() {
+    _repeatTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      label: widget.tooltip,
+      child: GestureDetector(
+        onTap: () {
+          AppHaptics.selection();
+          widget.onStep();
+        },
+        onLongPressStart: (_) => _startRepeat(),
+        onLongPressEnd: (_) => _stopRepeat(),
+        onLongPressCancel: _stopRepeat,
+        child: AnimatedScale(
+          scale: _pressed ? 0.90 : 1.0,
+          duration: AppMotion.instant,
+          child: Container(
+            width: widget.size,
+            height: widget.size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _pressed ? c.lineStrong : c.panelSoft,
+              border: Border.all(color: c.line),
+            ),
+            alignment: Alignment.center,
+            child: Icon(widget.icon, size: widget.size * 0.46, color: c.text),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FocusToolChip extends StatelessWidget {
+  const _FocusToolChip({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 20, color: c.textSecondary),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                color: c.muted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ],
@@ -2439,118 +2656,253 @@ class _RestCountdownSheetState extends State<_RestCountdownSheet>
   }
 }
 
-class _RestCountdownRingPainter extends CustomPainter {
-  const _RestCountdownRingPainter({
+class _RestAdjustPill extends StatelessWidget {
+  const _RestAdjustPill({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: c.panelSoft,
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44, minWidth: 96),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              color: c.text,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              fontFeatures: AppTextStyles.tabular,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RestPresetChip extends StatelessWidget {
+  const _RestPresetChip({
+    required this.seconds,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final int seconds;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: selected ? c.text : Colors.transparent,
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(color: selected ? c.text : c.line),
+          ),
+          child: Text(
+            '${seconds}s',
+            style: TextStyle(
+              color: selected ? c.onText : c.muted,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              fontFeatures: AppTextStyles.tabular,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FocusRestRingPainter extends CustomPainter {
+  const _FocusRestRingPainter({
     required this.progress,
-    required this.pulse,
     required this.activeColor,
     required this.trackColor,
-    required this.tickColor,
-    required this.finished,
   });
 
   final double progress;
-  final double pulse;
   final Color activeColor;
   final Color trackColor;
-  final Color tickColor;
-  final bool finished;
-
-  static const int _tickCount = 36;
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final baseRadius = math.min(size.width, size.height) / 2 - 14;
-    final clampedProgress = progress.clamp(0.0, 1.0);
+    final radius = math.min(size.width, size.height) / 2 - 10;
+    const stroke = 10.0;
 
-    // Subtle radial pulse halo on each tick.
-    if (pulse > 0.0 && pulse < 1.0) {
-      final haloRadius = baseRadius * (1.0 + 0.08 * pulse);
-      final haloAlpha = (0.42 * (1.0 - pulse)).clamp(0.0, 1.0);
-      final haloPaint = Paint()
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0 + 2.0 * (1.0 - pulse)
-        ..color = activeColor.withValues(alpha: haloAlpha);
-      canvas.drawCircle(center, haloRadius, haloPaint);
-    }
+        ..strokeWidth = stroke
+        ..color = trackColor,
+    );
 
-    // Dial tick marks around outer perimeter.
-    final tickOuter = baseRadius + 9;
-    final tickInner = baseRadius + 4.5;
-    final majorInner = baseRadius + 2.5;
-    final tickPaint = Paint()
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke;
-
-    for (var i = 0; i < _tickCount; i++) {
-      final fraction = i / _tickCount;
-      final angle = -math.pi / 2 + fraction * 2 * math.pi;
-      final isMajor = i % 9 == 0;
-      final isLit = finished || fraction <= clampedProgress;
-      tickPaint
-        ..strokeWidth = isMajor ? 2.0 : 1.2
-        ..color = isLit
-            ? activeColor.withValues(alpha: isMajor ? 0.9 : 0.6)
-            : tickColor.withValues(alpha: isMajor ? 0.85 : 0.45);
-      final inner = isMajor ? majorInner : tickInner;
-      final p1 = Offset(
-        center.dx + math.cos(angle) * inner,
-        center.dy + math.sin(angle) * inner,
-      );
-      final p2 = Offset(
-        center.dx + math.cos(angle) * tickOuter,
-        center.dy + math.sin(angle) * tickOuter,
-      );
-      canvas.drawLine(p1, p2, tickPaint);
-    }
-
-    // Track ring.
-    final trackPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 6
-      ..color = trackColor;
-    canvas.drawCircle(center, baseRadius, trackPaint);
-
-    // Sweeping progress arc.
-    if (clampedProgress > 0) {
-      final sweep = clampedProgress * 2 * math.pi;
-      final arcPaint = Paint()
+    final remainingFraction = (1.0 - progress).clamp(0.0, 1.0);
+    final sweep = remainingFraction > 0
+        ? remainingFraction * 2 * math.pi
+        : 2 * math.pi;
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius),
+      -math.pi / 2,
+      sweep,
+      false,
+      Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 6
+        ..strokeWidth = stroke
         ..strokeCap = StrokeCap.round
-        ..color = activeColor;
-      canvas.drawArc(
-        Rect.fromCircle(center: center, radius: baseRadius),
-        -math.pi / 2,
-        sweep,
-        false,
-        arcPaint,
-      );
-
-      // Glowing leading dot.
-      if (!finished) {
-        final tipAngle = -math.pi / 2 + sweep;
-        final tip = Offset(
-          center.dx + math.cos(tipAngle) * baseRadius,
-          center.dy + math.sin(tipAngle) * baseRadius,
-        );
-        canvas.drawCircle(
-          tip,
-          7,
-          Paint()..color = activeColor.withValues(alpha: 0.24),
-        );
-        canvas.drawCircle(tip, 4, Paint()..color = activeColor);
-      }
-    }
+        ..color = activeColor,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant _RestCountdownRingPainter oldDelegate) =>
+  bool shouldRepaint(covariant _FocusRestRingPainter oldDelegate) =>
       oldDelegate.progress != progress ||
-      oldDelegate.pulse != pulse ||
       oldDelegate.activeColor != activeColor ||
-      oldDelegate.trackColor != trackColor ||
-      oldDelegate.tickColor != tickColor ||
-      oldDelegate.finished != finished;
+      oldDelegate.trackColor != trackColor;
+}
+
+String _fmtWeight(double value) =>
+    value % 1 == 0 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
+
+String _formatElapsed(int seconds) {
+  final m = seconds ~/ 60;
+  final r = seconds % 60;
+  return '${m.toString().padLeft(2, '0')}:${r.toString().padLeft(2, '0')}';
+}
+
+class _DirectNumberSheet<T extends num> extends StatefulWidget {
+  const _DirectNumberSheet({
+    required this.title,
+    this.fieldKey,
+    required this.initialText,
+    this.hintText,
+    required this.suffixText,
+    required this.decimal,
+    required this.fallbackValue,
+    required this.parse,
+    required this.presets,
+  });
+
+  final String title;
+  final Key? fieldKey;
+  final String initialText;
+  final String? hintText;
+  final String suffixText;
+  final bool decimal;
+  final T fallbackValue;
+  final T? Function(String) parse;
+  final List<({String label, T value})> presets;
+
+  @override
+  State<_DirectNumberSheet<T>> createState() => _DirectNumberSheetState<T>();
+}
+
+class _DirectNumberSheetState<T extends num>
+    extends State<_DirectNumberSheet<T>> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialText,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                widget.title,
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: widget.fieldKey,
+                controller: _controller,
+                autofocus: true,
+                keyboardType: widget.decimal
+                    ? const TextInputType.numberWithOptions(decimal: true)
+                    : TextInputType.number,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (raw) =>
+                    Navigator.pop(context, widget.parse(raw)),
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  color: c.text,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+                decoration: InputDecoration(
+                  hintText: widget.hintText,
+                  suffixText: widget.suffixText,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: widget.presets.map((p) {
+                  return ActionChip(
+                    label: Text(p.label),
+                    onPressed: () => Navigator.pop(context, p.value),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 14),
+              FilledButton(
+                onPressed: () => Navigator.pop(
+                  context,
+                  widget.parse(_controller.text) ?? widget.fallbackValue,
+                ),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _formatClock(int seconds) {
+  final s = seconds.clamp(0, 600);
+  final m = s ~/ 60;
+  final r = s % 60;
+  return '$m:${r.toString().padLeft(2, '0')}';
 }

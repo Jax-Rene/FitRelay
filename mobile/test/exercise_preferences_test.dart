@@ -251,7 +251,7 @@ void main() {
 
       final prefs = await store.loadExercisePreferences();
       expect(prefs.isDisliked('leg_press'), isTrue);
-      expect(find.textContaining('已屏蔽腿举'), findsOneWidget);
+      expect(find.textContaining('已屏蔽 腿举'), findsOneWidget);
     });
   });
 }

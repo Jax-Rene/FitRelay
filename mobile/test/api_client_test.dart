@@ -70,10 +70,12 @@ void main() {
     expect(fallbackError, isNull);
     expect(plan.estimatedMinutes, 40);
     expect(plan.exercises.single.name, '腿举');
+    // Brand-new users with zero workout history omit days_since_last_workout
+    // rather than fabricating a fake "30 days" gap.
     expect(
       (planRequest?['checkin']
           as Map<String, dynamic>)['days_since_last_workout'],
-      30,
+      isNull,
     );
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.getString('access_token'), isNotNull);

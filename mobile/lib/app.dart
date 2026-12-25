@@ -6,12 +6,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'features/auth/login_screen.dart';
 import 'features/home/main_tab_shell.dart';
 import 'features/onboarding/onboarding_screen.dart';
+import 'services/active_workout_coordinator.dart';
 import 'services/api_client.dart';
 import 'services/local_store.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
-import 'widgets/kimo_floating_chat.dart';
-import 'widgets/update_dialog.dart';
 
 class SuilianApp extends StatefulWidget {
   const SuilianApp({
@@ -43,7 +42,6 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
   bool _ready = false;
   bool _wasPaused = false;
   bool _checkingAutoUpdate = false;
-  bool _updateDialogVisible = false;
   DateTime? _lastUpdateCheckAt;
 
   @override
@@ -90,7 +88,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
     if (_loggedIn) {
       unawaited(_store.syncWithRemote());
     }
-    if (widget.autoCheckUpdate) {
+    if (widget.autoCheckUpdate && _loggedIn && _onboardingCompleted) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _checkForUpdateSilently();
@@ -99,8 +97,13 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
     }
   }
 
+  /// Checks for updates silently without blocking login, onboarding, or
+  /// an active workout. Each new version is surfaced once as a non-modal
+  /// banner on Home rather than an interrupting modal dialog.
   Future<void> _checkForUpdateSilently({bool fromResume = false}) async {
-    if (_checkingAutoUpdate || _updateDialogVisible) return;
+    if (_checkingAutoUpdate) return;
+    if (!_loggedIn || !_onboardingCompleted) return;
+    if (ActiveWorkoutCoordinator.instance.isWorkoutScreenOpen) return;
     final lastCheck = _lastUpdateCheckAt;
     if (fromResume &&
         lastCheck != null &&
@@ -114,20 +117,19 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
         _lastUpdateCheckAt = DateTime.now();
       }
       if (!mounted || result == null || !result.hasUpdate) return;
-      final navContext = _navigatorKey.currentContext;
-      if (navContext == null || !navContext.mounted) return;
-      _updateDialogVisible = true;
-      try {
-        await showUpdateDialog(
-          navContext,
-          result: result,
-          updateService: _updateService,
-        );
-      } finally {
-        _updateDialogVisible = false;
+      final latestBuild = effectiveBuildNumber(result.latest.versionCode);
+      final alreadyPrompted = await _store.loadPromptedUpdateCode();
+      if (alreadyPrompted != null &&
+          effectiveBuildNumber(alreadyPrompted) == latestBuild) {
+        return;
       }
+      await _store.savePromptedUpdateCode(result.latest.versionCode);
+      if (!mounted || ActiveWorkoutCoordinator.instance.isWorkoutScreenOpen) {
+        return;
+      }
+      ActiveWorkoutCoordinator.instance.setPendingUpdate(result);
     } catch (_) {
-      // Silent background check: ignore offline/transient failures and allow retry.
+      // Silent background check: ignore offline/transient failures.
     } finally {
       _checkingAutoUpdate = false;
     }
@@ -138,9 +140,13 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _loggedIn = true);
     unawaited(_store.syncWithRemote());
+    if (widget.autoCheckUpdate && _onboardingCompleted) {
+      unawaited(_checkForUpdateSilently());
+    }
   }
 
   Future<void> _logout() async {
+    ActiveWorkoutCoordinator.instance.clearWorkout();
     await _store.resetLocalSyncState();
     final preferences = await SharedPreferences.getInstance();
     await preferences.setBool('local_session_active', false);
@@ -156,6 +162,9 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
     await preferences.setBool('onboarding_completed', true);
     if (!mounted) return;
     setState(() => _onboardingCompleted = true);
+    if (widget.autoCheckUpdate) {
+      unawaited(_checkForUpdateSilently());
+    }
   }
 
   @override
@@ -169,13 +178,6 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
         theme: AppTheme.light,
         darkTheme: AppTheme.dark,
         themeMode: themeMode,
-        builder: (context, child) => KimoFloatingOverlay(
-          visible: _ready && _loggedIn && _onboardingCompleted,
-          navigatorKey: _navigatorKey,
-          store: _store,
-          apiClient: _apiClient,
-          child: child ?? const SizedBox.shrink(),
-        ),
         home: !_ready
             ? const Scaffold(body: Center(child: CircularProgressIndicator()))
             : !_loggedIn
@@ -191,6 +193,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
             : OnboardingScreen(
                 onCompleted: _completeOnboarding,
                 apiClient: _apiClient,
+                store: _store,
               ),
       ),
     );

@@ -7,10 +7,13 @@ import '../services/health_connect_service.dart';
 import '../theme/app_theme.dart';
 import 'brand_mark.dart';
 
-/// Displays an animated deep-thinking reasoning timeline while a workout plan is generated.
+/// Displays an honest, non-trapping loading sheet while a workout plan is
+/// generated. Shows real elapsed time and offers an instant offline fallback
+/// if network generation takes longer than 5 seconds.
 Future<PlanGenerationResult?> showPlanThinkingSheet(
   BuildContext context, {
   required Future<PlanGenerationResult> Function() task,
+  Future<PlanGenerationResult> Function()? fallbackTask,
   required int minutes,
   required int energyLevel,
   HealthSnapshot? healthSnapshot,
@@ -18,11 +21,12 @@ Future<PlanGenerationResult?> showPlanThinkingSheet(
 }) {
   return showModalBottomSheet<PlanGenerationResult>(
     context: context,
-    isDismissible: false,
-    enableDrag: false,
+    isDismissible: true,
+    enableDrag: true,
     isScrollControlled: true,
     builder: (context) => _PlanThinkingSheet(
       task: task,
+      fallbackTask: fallbackTask,
       minutes: minutes,
       energyLevel: energyLevel,
       healthSnapshot: healthSnapshot,
@@ -34,6 +38,7 @@ Future<PlanGenerationResult?> showPlanThinkingSheet(
 class _PlanThinkingSheet extends StatefulWidget {
   const _PlanThinkingSheet({
     required this.task,
+    this.fallbackTask,
     required this.minutes,
     required this.energyLevel,
     required this.healthSnapshot,
@@ -41,6 +46,7 @@ class _PlanThinkingSheet extends StatefulWidget {
   });
 
   final Future<PlanGenerationResult> Function() task;
+  final Future<PlanGenerationResult> Function()? fallbackTask;
   final int minutes;
   final int energyLevel;
   final HealthSnapshot? healthSnapshot;
@@ -57,20 +63,13 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
     duration: const Duration(milliseconds: 1400),
   );
 
-  int _activeStep = 0;
-  int _detailTick = 0;
+  int _elapsedSeconds = 0;
   bool _completed = false;
+  bool _resolved = false;
   String? _summaryLine;
   Object? _error;
-  Timer? _stepTimer;
-  Timer? _detailTimer;
+  Timer? _elapsedTimer;
   Timer? _closeTimer;
-
-  static const _composingHints = [
-    '平衡上/下肢推拉比例与核心激活',
-    '根据近期训练历史校准参考重量',
-    '控制总时长与组间休息节奏',
-  ];
 
   @override
   void initState() {
@@ -89,61 +88,66 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
   }
 
   void _startWorkflow() {
-    _stepTimer = Timer.periodic(const Duration(milliseconds: 700), (timer) {
-      if (!mounted || _completed) {
+    _elapsedTimer?.cancel();
+    _elapsedSeconds = 0;
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted || _completed || _resolved) {
         timer.cancel();
         return;
       }
-      if (_activeStep < 2) {
-        setState(() => _activeStep++);
-      } else {
-        timer.cancel();
-      }
+      setState(() => _elapsedSeconds++);
     });
-    _detailTimer = Timer.periodic(const Duration(milliseconds: 1100), (timer) {
-      if (!mounted || _completed) {
-        timer.cancel();
-        return;
-      }
-      setState(() => _detailTick++);
-    });
-
     unawaited(_executeTask());
   }
 
   Future<void> _executeTask() async {
     try {
       final result = await widget.task();
-      if (!mounted) return;
-      _stepTimer?.cancel();
-      _detailTimer?.cancel();
-      setState(() {
-        _activeStep = 3;
-        _completed = true;
-        _summaryLine = switch (result) {
-          WorkoutPlanResult(:final plan) =>
-            '已生成「${plan.title}」· ${plan.exercises.length} 个动作',
-          StopGuidanceResult() => '检测到身体不适风险，已切换休息建议',
-        };
-      });
-      final delay = MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 420);
-      _closeTimer = Timer(delay, () {
-        if (mounted) Navigator.of(context).pop(result);
-      });
+      if (!mounted || _resolved) return;
+      _completeWith(result);
     } catch (error) {
-      if (!mounted) return;
-      _stepTimer?.cancel();
-      _detailTimer?.cancel();
+      if (!mounted || _resolved) return;
+      _elapsedTimer?.cancel();
       setState(() => _error = error);
     }
   }
 
+  Future<void> _useOfflineNow() async {
+    final fallback = widget.fallbackTask;
+    if (fallback == null || _resolved) return;
+    AppHaptics.selection();
+    try {
+      final result = await fallback();
+      if (!mounted || _resolved) return;
+      _completeWith(result);
+    } catch (error) {
+      if (!mounted || _resolved) return;
+      setState(() => _error = error);
+    }
+  }
+
+  void _completeWith(PlanGenerationResult result) {
+    _resolved = true;
+    _elapsedTimer?.cancel();
+    setState(() {
+      _completed = true;
+      _summaryLine = switch (result) {
+        WorkoutPlanResult(:final plan) =>
+          '已准备好「${plan.title}」· ${plan.exercises.length} 个动作',
+        StopGuidanceResult() => '检测到身体不适风险，已切换休息建议',
+      };
+    });
+    final delay = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 260);
+    _closeTimer = Timer(delay, () {
+      if (mounted) Navigator.of(context).pop(result);
+    });
+  }
+
   @override
   void dispose() {
-    _stepTimer?.cancel();
-    _detailTimer?.cancel();
+    _elapsedTimer?.cancel();
     _closeTimer?.cancel();
     _orbController.dispose();
     super.dispose();
@@ -155,33 +159,26 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
     final energyLabel = widget.energyLevel <= 2
         ? '偏累'
         : widget.energyLevel >= 4
-        ? '精力充足'
-        : '状态正常';
-    final healthDetail = widget.healthSnapshot?.sleep != null
-        ? '昨晚睡眠 ${widget.healthSnapshot!.sleep!.formattedDuration}'
-        : widget.healthSnapshot?.stepsToday != null
-        ? '今日步数 ${widget.healthSnapshot!.stepsToday}'
-        : '未连接健康数据，按当前输入估算';
-    final recordDetail = widget.recentWorkoutCount > 0
-        ? '结合近 ${widget.recentWorkoutCount} 次历史记录校准负荷'
-        : '从保守可探索重量起点开始';
+        ? '很好'
+        : '正常';
+    final contextSummary = [
+      '${widget.minutes} 分钟',
+      '状态$energyLabel',
+      if (widget.healthSnapshot?.sleep != null)
+        '睡眠 ${widget.healthSnapshot!.sleep!.formattedDuration}',
+      if (widget.recentWorkoutCount > 0)
+        '参考近 ${widget.recentWorkoutCount} 次记录',
+    ].join(' · ');
 
-    final steps = [
-      (
-        title: '感知今日状态',
-        detail: '${widget.minutes} 分钟 · $energyLabel · $healthDetail',
-      ),
-      (title: '评估恢复与能力', detail: recordDetail),
-      (
-        title: '教练深度编排中',
-        detail: _composingHints[_detailTick % _composingHints.length],
-      ),
-      (title: '安全校验完成', detail: _summaryLine ?? '校验动作范围、时长与强度上限'),
-    ];
+    final showOfflineShortcut =
+        !_completed &&
+        _error == null &&
+        widget.fallbackTask != null &&
+        _elapsedSeconds >= 5;
 
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(22, 8, 22, 26),
+        padding: const EdgeInsets.fromLTRB(22, 6, 22, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -202,10 +199,10 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                         boxShadow: [
                           BoxShadow(
                             color: (_completed ? c.sage : c.accent).withValues(
-                              alpha: 0.14 + 0.16 * t,
+                              alpha: 0.14 + 0.14 * t,
                             ),
-                            blurRadius: 10 + 10 * t,
-                            spreadRadius: 1 + 3 * t,
+                            blurRadius: 10 + 8 * t,
+                            spreadRadius: 1 + 2 * t,
                           ),
                         ],
                       ),
@@ -213,12 +210,8 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                     );
                   },
                   child: _completed
-                      ? Icon(
-                          Icons.check_rounded,
-                          color: c.sage,
-                          size: 26,
-                        )
-                      : const BrandMark(size: 26, showTile: false),
+                      ? Icon(Icons.check_rounded, color: c.sage, size: 26)
+                      : const BrandMark(size: 24, showTile: false),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -230,7 +223,7 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                             ? '生成遇到问题'
                             : _completed
                             ? '今日方案已就绪'
-                            : '正在为你定制计划…',
+                            : '正在编排今日计划…',
                         style: TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w800,
@@ -238,14 +231,19 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                           letterSpacing: -0.3,
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 3),
                       Text(
                         _error != null
-                            ? '网络或服务异常，你可以直接重试'
-                            : '综合恢复状态、动作库与安全边界',
+                            ? '你可以重试，或直接用离线方案开练'
+                            : _completed
+                            ? (_summaryLine ?? contextSummary)
+                            : _elapsedSeconds > 0
+                            ? '已用 $_elapsedSeconds 秒 · 通常需要 6–12 秒'
+                            : '正在结合你的时间与恢复状态…',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           color: c.muted,
+                          fontFeatures: AppTextStyles.tabular,
                         ),
                       ),
                     ],
@@ -253,36 +251,80 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                 ),
               ],
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: c.panelSoft,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(color: c.line),
+              ),
+              child: Row(
+                children: [
+                  if (!_completed && _error == null) ...[
+                    SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: c.accent,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                  ] else if (_completed) ...[
+                    Icon(Icons.check_circle_rounded, color: c.sage, size: 18),
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: Text(
+                      contextSummary,
+                      style: TextStyle(
+                        color: c.textSecondary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             if (_error != null) ...[
+              const SizedBox(height: 12),
               Container(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: c.dangerSoft,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(AppRadius.md),
                 ),
                 child: Text(
-                  _error.toString(),
+                  _error.toString().replaceFirst('Exception: ', ''),
                   style: TextStyle(color: c.danger, fontSize: 13),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               Row(
                 children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('关闭'),
+                  if (widget.fallbackTask != null) ...[
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _useOfflineNow,
+                        child: const Text('离线开练'),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
+                    const SizedBox(width: 10),
+                  ] else ...[
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('关闭'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
                   Expanded(
                     child: FilledButton(
                       onPressed: () {
-                        setState(() {
-                          _error = null;
-                          _activeStep = 0;
-                        });
+                        setState(() => _error = null);
                         _startWorkflow();
                       },
                       child: const Text('重试'),
@@ -290,120 +332,16 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                   ),
                 ],
               ),
-            ] else ...[
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: c.panelSoft,
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: Column(
-                  children: [
-                    for (var i = 0; i < steps.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 14),
-                      _ThinkingStepRow(
-                        title: steps[i].title,
-                        detail: steps[i].detail,
-                        isDone: i < _activeStep || _completed,
-                        isActive: i == _activeStep && !_completed,
-                      ),
-                    ],
-                  ],
-                ),
+            ] else if (showOfflineShortcut) ...[
+              const SizedBox(height: 14),
+              OutlinedButton(
+                onPressed: _useOfflineNow,
+                child: const Text('先用离线计划开练'),
               ),
             ],
           ],
         ),
       ),
-    );
-  }
-}
-
-class _ThinkingStepRow extends StatelessWidget {
-  const _ThinkingStepRow({
-    required this.title,
-    required this.detail,
-    required this.isDone,
-    required this.isActive,
-  });
-
-  final String title;
-  final String detail;
-  final bool isDone;
-  final bool isActive;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final badgeColor = isDone
-        ? c.sage
-        : isActive
-        ? c.accent
-        : c.lineStrong;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: SizedBox(
-            width: 20,
-            height: 20,
-            child: isDone
-                ? Container(
-                    decoration: BoxDecoration(
-                      color: c.sage,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.check_rounded,
-                      size: 13,
-                      color: Colors.white,
-                    ),
-                  )
-                : isActive
-                ? CircularProgressIndicator(
-                    strokeWidth: 2.2,
-                    color: c.accent,
-                  )
-                : Container(
-                    margin: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: badgeColor,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: isDone || isActive
-                      ? FontWeight.w700
-                      : FontWeight.w500,
-                  color: isDone || isActive ? c.text : c.muted,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                detail,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: c.muted,
-                  height: 1.4,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }

@@ -330,10 +330,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(packFinder, findsOneWidget);
 
-      await tester.tap(find.text('开练').first);
+      await tester.tap(find.text('直接开练 ›').first);
       await tester.pumpAndSettle();
       expect(find.text('器械推胸'), findsOneWidget);
-      expect(find.text('目标 12 次'), findsOneWidget);
+      expect(find.text('12'), findsOneWidget);
 
       final packsAfter = await store.loadCoursePacks();
       expect(packsAfter.single.usageCount, 1);
@@ -443,10 +443,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('课程包'), findsOneWidget);
-      await tester.tap(find.text('调整计划'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('保存为课程包'));
+      expect(find.textContaining('课程包'), findsOneWidget);
+      await tester.tap(find.byTooltip('保存为课程包'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('保存课程包'));
       await tester.pumpAndSettle();

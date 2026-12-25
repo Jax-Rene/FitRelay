@@ -12,6 +12,7 @@ import '../models/exercise_preferences.dart';
 import '../models/exercise_preset.dart';
 import '../models/training_intent.dart';
 import '../models/user_profile.dart';
+import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import 'training_remote_sync.dart';
 
@@ -38,6 +39,9 @@ class FitRelayStore {
   static const _chatMessagesKey = 'kimo_chat_messages_v1';
   static const _dirtyMemoriesKey = 'dirty_coach_memories_v1';
   static const _deletedMemoriesKey = 'deleted_coach_memories_v1';
+  static const _todayCachedPlanKey = 'today_cached_plan_v1';
+  static const _weatherSyncEnabledKey = 'weather_sync_enabled_v1';
+  static const _promptedUpdateCodeKey = 'prompted_update_version_code_v1';
 
   final WorkoutHistoryStore _historyStore = WorkoutHistoryStore();
   TrainingRemoteSync? _remoteSync;
@@ -159,14 +163,17 @@ class FitRelayStore {
     final remote = _remoteSync;
     if (remote is CoachRemoteSync) {
       final coachRemote = remote as CoachRemoteSync;
-      try {
-        await coachRemote.upsertCoachMemory(memory);
-        final nextDirty = await _readStringSet(prefs, _dirtyMemoriesKey);
-        nextDirty.remove(memory.id);
-        await _writeStringSet(prefs, _dirtyMemoriesKey, nextDirty);
-      } catch (_) {
-        // Keep marked dirty for retry on next sync.
-      }
+      unawaited(() async {
+        try {
+          await coachRemote.upsertCoachMemory(memory);
+          final p = await SharedPreferences.getInstance();
+          final nextDirty = await _readStringSet(p, _dirtyMemoriesKey);
+          nextDirty.remove(memory.id);
+          await _writeStringSet(p, _dirtyMemoriesKey, nextDirty);
+        } catch (_) {
+          // Keep marked dirty for retry on next sync.
+        }
+      }());
     }
   }
 
@@ -191,14 +198,17 @@ class FitRelayStore {
     final remote = _remoteSync;
     if (remote is CoachRemoteSync) {
       final coachRemote = remote as CoachRemoteSync;
-      try {
-        await coachRemote.deleteCoachMemory(id);
-        final nextDeleted = await _readStringSet(prefs, _deletedMemoriesKey);
-        nextDeleted.remove(id);
-        await _writeStringSet(prefs, _deletedMemoriesKey, nextDeleted);
-      } catch (_) {
-        // Keep marked deleted for retry on next sync.
-      }
+      unawaited(() async {
+        try {
+          await coachRemote.deleteCoachMemory(id);
+          final p = await SharedPreferences.getInstance();
+          final nextDeleted = await _readStringSet(p, _deletedMemoriesKey);
+          nextDeleted.remove(id);
+          await _writeStringSet(p, _deletedMemoriesKey, nextDeleted);
+        } catch (_) {
+          // Keep marked deleted for retry on next sync.
+        }
+      }());
     }
   }
 
@@ -425,6 +435,65 @@ class FitRelayStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_activeSessionKey);
     revision.value++;
+  }
+
+  static String _dayStamp(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  Future<void> saveTodayCachedPlan(WorkoutPlan plan, {DateTime? now}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final day = _dayStamp(now ?? DateTime.now());
+    await prefs.setString(
+      _todayCachedPlanKey,
+      jsonEncode({'day': day, 'plan': plan.toJson()}),
+    );
+    revision.value++;
+  }
+
+  Future<WorkoutPlan?> loadTodayCachedPlan({DateTime? now}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_todayCachedPlanKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final expectedDay = _dayStamp(now ?? DateTime.now());
+      if (map['day'] != expectedDay) return null;
+      final planJson = map['plan'];
+      if (planJson is! Map<String, dynamic>) return null;
+      final plan = WorkoutPlan.fromJson(planJson);
+      return plan.exercises.isEmpty ? null : plan;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  Future<void> clearTodayCachedPlan() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_todayCachedPlanKey);
+    revision.value++;
+  }
+
+  Future<bool> loadWeatherSyncEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_weatherSyncEnabledKey) ?? false;
+  }
+
+  Future<void> saveWeatherSyncEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_weatherSyncEnabledKey, enabled);
+    revision.value++;
+  }
+
+  Future<int?> loadPromptedUpdateCode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_promptedUpdateCodeKey);
+  }
+
+  Future<void> savePromptedUpdateCode(int versionCode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_promptedUpdateCodeKey, versionCode);
   }
 
   Future<List<WorkoutRecord>> loadRecords() async {
@@ -1416,6 +1485,7 @@ class FitRelayStore {
     await prefs.remove(_deletedMemoriesKey);
     await prefs.remove(_lastIntentKey);
     await prefs.remove(_activeSessionKey);
+    await prefs.remove(_todayCachedPlanKey);
     await prefs.remove(_capabilitiesKey);
     await prefs.remove(_muscleStatesKey);
     await prefs.remove(_recordsKey);

@@ -1,26 +1,25 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../models/course_pack.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/training_intent.dart';
+import '../../models/user_profile.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
 import '../../services/checkin_parser.dart';
 import '../../services/environment_service.dart';
 import '../../services/health_connect_service.dart';
+import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/brand_mark.dart';
 import '../../widgets/coach_companion.dart';
 import '../../widgets/kimo_floating_chat.dart';
-import '../../widgets/editorial_widgets.dart';
-import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/plan_thinking_sheet.dart';
 import '../../widgets/update_dialog.dart';
@@ -33,6 +32,12 @@ import '../plan/plan_screen.dart';
 import '../summary/summary_screen.dart';
 import '../workout/workout_screen.dart';
 
+/// Direction B ("专注教练" Focus Coach) Home Screen:
+/// - Conclusion-first recovery hero
+/// - Single-source duration & feeling pills
+/// - Central Voice Orb + instant zero-typing "直接开始"
+/// - Unified state machine: inProgress / completedToday / readyToTrain
+/// - Zero blank first frame, zero unprompted OS location popups
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
@@ -71,26 +76,26 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _controller = TextEditingController();
-  bool _keyboard = false;
+  bool _showTextInput = false;
   bool _loading = false;
-  bool _environmentLoading = true;
-  bool _healthLoading = false;
-  int? _selectedMinutes;
+  int _selectedMinutes = 40;
   int _selectedEnergy = 3;
   final Set<String> _avoidedFocus = {};
+
+  UserProfile _profile = UserProfile();
   List<WorkoutRecord> _records = const [];
+  List<MuscleState> _muscleStates = const [];
   List<WorkoutCoursePack> _coursePacks = const [];
   late final List<WorkoutCoursePack> _starterPacks = buildStarterCoursePacks();
   ActiveWorkoutSession? _activeSession;
-  TrainingIntent? _lastIntent;
+  WorkoutPlan? _todayCachedPlan;
   EnvironmentSnapshot? _environment;
-  String? _environmentError;
-  HealthConnectStatus _healthStatus = HealthConnectStatus.unavailable;
+  HealthConnectStatus? _healthStatus;
   HealthSnapshot? _healthSnapshot;
   CoachGreetingResult? _coachGreeting;
   String? _lastGreetingCacheKey;
   bool _greetingFetching = false;
-  int _mascotTapCount = 0;
+  int _memoryCount = 0;
 
   late final EnvironmentService _environmentService =
       widget.environmentService ?? LiveEnvironmentService();
@@ -103,6 +108,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       widget.voiceInputService ?? const MethodChannelVoiceInputService();
   late final UpdateService _updateService =
       widget.updateService ?? UpdateService(baseUrl: _apiClient.baseUrl);
+
   bool _wasPaused = false;
   bool _checkingAutoUpdate = false;
   bool _updateDialogVisible = false;
@@ -114,13 +120,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     if (widget.initialHealthSnapshot != null) {
       _healthSnapshot = widget.initialHealthSnapshot;
-      _healthStatus = const HealthConnectStatus(
-        availability: HealthConnectAvailability.available,
-        granted: true,
-        grantedAll: true,
-      );
     }
     FitRelayStore.revision.addListener(_onStoreChanged);
+    ActiveWorkoutCoordinator.instance.addListener(_onCoordinatorChanged);
     _restore();
     if (widget.autoCheckUpdate) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -144,8 +146,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _onStoreChanged() {
+    if (!mounted) return;
+    _loadLocalState();
+  }
+
+  void _onCoordinatorChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    FitRelayStore.revision.removeListener(_onStoreChanged);
+    ActiveWorkoutCoordinator.instance.removeListener(_onCoordinatorChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
   Future<void> _checkForUpdateSilently({bool fromResume = false}) async {
     if (_checkingAutoUpdate || _updateDialogVisible) return;
+    if (ActiveWorkoutCoordinator.instance.isWorkoutScreenOpen) return;
     final lastCheck = _lastUpdateCheckAt;
     if (fromResume &&
         lastCheck != null &&
@@ -159,40 +181,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _lastUpdateCheckAt = DateTime.now();
       }
       if (!mounted || result == null || !result.hasUpdate) return;
-      _updateDialogVisible = true;
-      try {
-        await showUpdateDialog(
-          context,
-          result: result,
-          updateService: _updateService,
-        );
-      } finally {
-        _updateDialogVisible = false;
-      }
+      ActiveWorkoutCoordinator.instance.setPendingUpdate(result);
     } catch (_) {
-      // Silent background check: ignore offline/transient failures and allow retry.
+      // Ignore offline/transient failures.
     } finally {
       _checkingAutoUpdate = false;
     }
   }
 
-  void _onStoreChanged() {
-    if (!mounted) return;
-    _loadLocalState();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    FitRelayStore.revision.removeListener(_onStoreChanged);
-    _controller.dispose();
-    super.dispose();
-  }
-
   Future<void> _restore() async {
     await Future.wait([
       _loadLocalState(),
-      _loadEnvironment(),
+      _loadEnvironmentQuietly(),
       _loadHealthData(),
     ]);
     if (_store.hasRemoteSync) {
@@ -201,43 +201,103 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(_refreshCoachGreeting());
   }
 
-  CoachGreetingResult _localGreetingForNow() {
+  Future<void> _loadLocalState() async {
     final today = widget.date ?? DateTime.now();
-    final latest = _records.firstOrNull;
-    final hasToday = latest != null && _isSameDay(latest.completedAt, today);
-    final daysSince = latest == null
-        ? null
-        : today.difference(latest.completedAt).inDays.clamp(0, 365);
-    final top = _topLiftFromRecord(latest);
-    final lastNote = latest != null &&
-            (latest.selfNote?.trim().isNotEmpty ?? false)
-        ? latest.selfNote!.trim()
-        : null;
-    final sleepMinutes = _healthSnapshot?.sleep?.totalMinutes;
-    return buildLocalCoachGreeting(
-      localHour: today.hour,
-      hasTodayWorkout: hasToday,
-      daysSinceLastWorkout: daysSince,
-      weather: _environment?.weatherLabel,
-      sleepMinutes: sleepMinutes,
-      lastSelfNote: lastNote,
-      topExercise: top?.$1,
-      topLoadKg: top?.$2,
-    );
+    final results = await Future.wait([
+      _store.loadRecords(),
+      _store.loadActiveSession(),
+      _store.loadLastIntent(),
+      _store.loadCoursePacks(),
+      _store.loadProfile(),
+      _store.loadMuscleStates(),
+      _store.loadTodayCachedPlan(now: today),
+      _store.loadMemories(),
+    ]);
+    if (!mounted) return;
+    final loadedIntent = results[2] as TrainingIntent?;
+    setState(() {
+      _records = results[0] as List<WorkoutRecord>;
+      _activeSession = results[1] as ActiveWorkoutSession?;
+      _coursePacks = results[3] as List<WorkoutCoursePack>;
+      _profile = results[4] as UserProfile;
+      _muscleStates = results[5] as List<MuscleState>;
+      _todayCachedPlan = results[6] as WorkoutPlan?;
+      _memoryCount = (results[7] as List).length;
+      if (loadedIntent != null && _controller.text.isEmpty) {
+        _selectedMinutes = _snapMinutes(loadedIntent.availableMinutes);
+        _selectedEnergy = loadedIntent.energyLevel;
+      }
+    });
+    unawaited(_refreshCoachGreeting());
   }
 
-  (String, double)? _topLiftFromRecord(WorkoutRecord? record) {
-    if (record == null || record.setLogs.isEmpty) return null;
-    CompletedSetLog? best;
-    for (final log in record.setLogs) {
-      if (log.loadKg <= 0) continue;
-      if (best == null || log.loadKg > best.loadKg) best = log;
+  int _snapMinutes(int minutes) {
+    const options = [25, 40, 60, 75];
+    var best = options.first;
+    var bestDiff = (minutes - best).abs();
+    for (final opt in options) {
+      final d = (minutes - opt).abs();
+      if (d < bestDiff) {
+        best = opt;
+        bestDiff = d;
+      }
     }
-    if (best == null) return null;
-    final name = best.exerciseName.isNotEmpty
-        ? best.exerciseName
-        : exerciseNameForSlug(best.exerciseSlug);
-    return (name, best.loadKg);
+    return best;
+  }
+
+  /// Never auto-triggers the OS location permission dialog on startup.
+  /// Only refreshes live GPS if the user opted in via Account settings, or
+  /// if a test explicitly injected a fake EnvironmentService.
+  Future<void> _loadEnvironmentQuietly() async {
+    final cached = await _environmentService.cached();
+    if (mounted && cached != null) {
+      setState(() => _environment = cached);
+    }
+    final optedIn =
+        widget.environmentService != null ||
+        await _store.loadWeatherSyncEnabled();
+    if (!optedIn) return;
+    try {
+      final fresh = await _environmentService.refresh();
+      if (mounted) setState(() => _environment = fresh);
+    } catch (_) {
+      // Quietly ignore; never spam SnackBars across tabs.
+    }
+  }
+
+  Future<void> _loadHealthData() async {
+    if (widget.initialHealthSnapshot != null) return;
+    final cached = await _healthService.cachedSummary();
+    if (mounted && cached != null && _healthSnapshot == null) {
+      setState(() => _healthSnapshot = cached);
+    }
+    final status = await _healthService.getStatus();
+    if (!mounted) return;
+    setState(() => _healthStatus = status);
+    if (!status.isAvailable || !status.granted) return;
+    final fresh = await _healthService.readRecentSummary();
+    if (mounted && fresh != null) {
+      setState(() => _healthSnapshot = fresh);
+    }
+  }
+
+  Future<void> _connectHealth() async {
+    AppHaptics.selection();
+    final granted = await _healthService.requestPermissions();
+    if (!mounted) return;
+    if (!granted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('尚未开启健康数据读取权限'),
+          action: SnackBarAction(
+            label: '去授权',
+            onPressed: () => unawaited(_healthService.openSettings()),
+          ),
+        ),
+      );
+      return;
+    }
+    await _loadHealthData();
   }
 
   Future<void> _refreshCoachGreeting() async {
@@ -305,141 +365,170 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _loadHealthData({bool forceRead = false}) async {
-    if (widget.initialHealthSnapshot != null && !forceRead) return;
-    final cached = await _healthService.cachedSummary();
-    if (mounted && cached != null && _healthSnapshot == null) {
-      setState(() => _healthSnapshot = cached);
+  (String, double)? _topLiftFromRecord(WorkoutRecord? record) {
+    if (record == null || record.setLogs.isEmpty) return null;
+    CompletedSetLog? best;
+    for (final log in record.setLogs) {
+      if (log.loadKg <= 0) continue;
+      if (best == null || log.loadKg > best.loadKg) best = log;
     }
-    final status = await _healthService.getStatus();
-    if (!mounted) return;
-    setState(() => _healthStatus = status);
-    if (!status.isAvailable || !status.granted) return;
-
-    setState(() => _healthLoading = true);
-    try {
-      final fresh = await _healthService.readRecentSummary();
-      if (!mounted) return;
-      if (fresh != null) setState(() => _healthSnapshot = fresh);
-    } finally {
-      if (mounted) setState(() => _healthLoading = false);
-    }
+    if (best == null) return null;
+    final name = exerciseDisplayName(
+      best.exerciseSlug,
+      fallbackName: best.exerciseName,
+    );
+    return (name, best.loadKg);
   }
 
-  Future<void> _connectHealthData() async {
-    HapticFeedback.selectionClick();
-    final granted = await _healthService.requestPermissions();
-    if (!mounted) return;
-    await _loadHealthData(forceRead: true);
-    if (!mounted) return;
-    if (granted || _healthStatus.granted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已连接 Android 健康，正在同步最近数据')),
+  /// Derives a factual, grounded conclusion-first hero recommendation.
+  ({String highlight, String line1, String line2}) _heroRecommendation(
+    DateTime today,
+  ) {
+    final latest = _records.firstOrNull;
+    final constraint =
+        _profile.limitation != '暂无' && _profile.limitation.isNotEmpty
+        ? '${_profile.limitation}保护持续生效。'
+        : null;
+    final sleepLine = _healthSnapshot?.sleep != null
+        ? '昨晚睡眠 ${_healthSnapshot!.sleep!.formattedDuration}，已纳入强度估算。'
+        : null;
+
+    if (latest == null) {
+      return (
+        highlight: _avoidedFocus.contains('legs') ? '练上肢' : '全身唤醒',
+        line1: '从熟悉、稳定的动作开始，每组留有余力。',
+        line2: constraint ?? sleepLine ?? '说一句今天的状态，或直接开始。',
       );
+    }
+
+    // Check which muscle groups are freshest from real muscle state timestamps.
+    final nowMs = today.millisecondsSinceEpoch;
+    int? hoursFor(String muscle) {
+      for (final s in _muscleStates) {
+        if (s.muscleGroup == muscle && s.lastTrainedAtMs != null) {
+          return ((nowMs - s.lastTrainedAtMs!) / 3600000).floor().clamp(0, 999);
+        }
+      }
+      return null;
+    }
+
+    final chestH = hoursFor('胸部');
+    final backH = hoursFor('背部');
+    final legsH = hoursFor('腿部');
+
+    String highlight;
+    if (_avoidedFocus.contains('legs')) {
+      highlight = '练上肢';
+    } else if (legsH != null && legsH < 36) {
+      highlight = '练上肢';
+    } else if (chestH != null && chestH < 36 && backH != null && backH < 36) {
+      highlight = '练下肢';
+    } else if (_selectedEnergy <= 2) {
+      highlight = '轻松活动';
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('尚未开启健康数据读取权限'),
-          action: SnackBarAction(
-            label: '去授权',
-            onPressed: _healthService.openSettings,
-          ),
-        ),
-      );
+      highlight = '练上肢';
     }
-  }
 
-  Future<void> _loadLocalState() async {
-    final results = await Future.wait([
-      _store.loadRecords(),
-      _store.loadActiveSession(),
-      _store.loadLastIntent(),
-      _store.loadCoursePacks(),
-    ]);
-    if (!mounted) return;
-    setState(() {
-      _records = results[0] as List<WorkoutRecord>;
-      _activeSession = results[1] as ActiveWorkoutSession?;
-      _lastIntent = results[2] as TrainingIntent?;
-      _coursePacks = results[3] as List<WorkoutCoursePack>;
-      if (_controller.text.isEmpty && _lastIntent != null) {
-        _controller.text = _lastIntent!.rawText;
-        _selectedMinutes = _lastIntent!.availableMinutes;
-        _selectedEnergy = _lastIntent!.energyLevel;
-      }
-    });
-    unawaited(_refreshCoachGreeting());
-  }
-
-  Future<void> _loadRecords() => _loadLocalState();
-
-  Future<void> _loadEnvironment() async {
-    final cached = await _environmentService.cached();
-    if (mounted && cached != null) setState(() => _environment = cached);
-    await _refreshEnvironment(showError: cached == null);
-  }
-
-  Future<void> _refreshEnvironment({bool showError = true}) async {
-    if (mounted) {
-      setState(() {
-        _environmentLoading = true;
-        _environmentError = null;
-      });
+    final recoveryParts = <String>[];
+    if (chestH != null && chestH >= 24) {
+      recoveryParts.add('胸部已恢复 ${chestH.clamp(24, 168)} 小时');
     }
-    try {
-      final snapshot = await _environmentService.refresh();
-      if (!mounted) return;
-      setState(() => _environment = snapshot);
-    } catch (error) {
-      if (!mounted) return;
-      final message = error is EnvironmentException
-          ? error.message
-          : '位置与天气更新失败';
-      setState(() => _environmentError = message);
-      if (showError) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$message，点击顶部位置可重试。')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _environmentLoading = false);
+    if (backH != null && backH >= 24) {
+      recoveryParts.add('背部 ${backH.clamp(24, 168)} 小时');
     }
+    if (recoveryParts.isEmpty && legsH != null && legsH >= 24) {
+      recoveryParts.add('下肢已恢复 ${legsH.clamp(24, 168)} 小时');
+    }
+    final line1 = recoveryParts.isNotEmpty
+        ? '${recoveryParts.join('，')}。'
+        : (_coachGreeting?.greeting ?? '按你今天的时间和精力，直接安排最省心的一练。');
+    final line2 = constraint ?? sleepLine ?? '按住下方麦克风说一句，或直接开始。';
+    return (highlight: highlight, line1: line1, line2: line2);
   }
 
   Future<void> _startVoiceCheckIn() async {
-    HapticFeedback.selectionClick();
+    AppHaptics.selection();
     final transcript = await showVoiceRecordSheet(
       context,
       apiClient: _apiClient,
       voiceService: _voiceInputService,
-      prompt: '说说今天有多少时间、状态如何、想练哪里',
+      prompt: '说说今天有多少时间、状态如何、想避开哪里',
     );
     if (!mounted) return;
     if (transcript != null && transcript.trim().isNotEmpty) {
       final parsed = CheckInParser.parse(transcript);
       setState(() {
-        _controller.text = transcript;
-        _selectedMinutes = parsed.availableMinutes;
+        _controller.text = transcript.trim();
+        _selectedMinutes = _snapMinutes(parsed.availableMinutes);
         _selectedEnergy = parsed.energyLevel;
         _avoidedFocus
           ..clear()
           ..addAll(parsed.avoidedFocus);
-        _keyboard = true;
+        _showTextInput = true;
       });
-    } else {
-      setState(() => _keyboard = true);
     }
+  }
+
+  String _composeEffectiveRawText(int targetMinutes) {
+    final typed = _controller.text.trim();
+    if (typed.isNotEmpty) return typed;
+    final energyText = _selectedEnergy <= 2
+        ? '有点累'
+        : _selectedEnergy >= 4
+        ? '状态很好'
+        : '状态正常';
+    final avoidParts = <String>[
+      if (_avoidedFocus.contains('legs')) '不想练腿',
+      if (_avoidedFocus.contains('cardio')) '不做有氧',
+    ];
+    final suffix = avoidParts.isEmpty ? '' : '，${avoidParts.join('，')}';
+    return '今天有 $targetMinutes 分钟，$energyText$suffix。';
+  }
+
+  Future<PlanGenerationResult> _buildInstantLocalPlan(
+    String rawText,
+    int targetMinutes,
+  ) async {
+    final profile = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    final capabilities = await _store.loadCapabilities();
+    final presets = await _store.loadExercisePresets();
+    final muscleStates = await _store.loadMuscleStates();
+    final records = await _store.loadRecords();
+    final prefs = await _store.loadExercisePreferences(records: records);
+    final now = widget.date ?? DateTime.now();
+    final daysSince = records.isEmpty
+        ? null
+        : now.difference(records.first.completedAt).inDays.clamp(0, 365);
+    final parsed = CheckInParser.parse(
+      rawText,
+      overrideMinutes: targetMinutes,
+      overrideEnergy: _selectedEnergy,
+      overrideAvoided: _avoidedFocus.isEmpty ? null : _avoidedFocus.toList(),
+    );
+    return const LocalWorkoutPlanner().generate(
+      WorkoutPlanningContext(
+        profile: profile,
+        parsedCheckIn: parsed,
+        daysSinceLastWorkout: daysSince,
+        memories: memories,
+        capabilities: capabilities,
+        muscleStates: muscleStates,
+        exercisePresets: presets,
+        frequentSlugs: prefs.frequentSlugs,
+        dislikedSlugs: prefs.dislikedSlugs,
+        fallbackNotice: '已快速切换离线方案，训练数据同样完整记录。',
+      ),
+    );
   }
 
   Future<void> _generate({String? rawTextOverride, int? minutesOverride}) async {
     if (_loading) return;
-    HapticFeedback.selectionClick();
-    final targetMinutes = minutesOverride ?? _selectedMinutes ?? 40;
-    final rawText = (rawTextOverride ?? _controller.text).trim().isNotEmpty
-        ? (rawTextOverride ?? _controller.text).trim()
-        : (_lastIntent?.rawText.isNotEmpty == true
-              ? _lastIntent!.rawText
-              : '今天有 $targetMinutes 分钟，状态还行，想练全身。');
+    AppHaptics.selection();
+    final targetMinutes = minutesOverride ?? _selectedMinutes;
+    final rawText = (rawTextOverride ?? '').trim().isNotEmpty
+        ? rawTextOverride!.trim()
+        : _composeEffectiveRawText(targetMinutes);
 
     setState(() => _loading = true);
     try {
@@ -449,9 +538,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         energyLevel: _selectedEnergy,
         healthSnapshot: _healthSnapshot,
         recentWorkoutCount: _records.length,
+        fallbackTask: () => _buildInstantLocalPlan(rawText, targetMinutes),
         task: () => _apiClient.generatePlanResult(
           rawText,
-          overrideMinutes: minutesOverride ?? _selectedMinutes,
+          overrideMinutes: targetMinutes,
           overrideEnergy: _selectedEnergy,
           avoidedFocus: _avoidedFocus.isEmpty ? null : _avoidedFocus.toList(),
           healthSnapshot: _healthSnapshot,
@@ -479,7 +569,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         case WorkoutPlanResult(:final plan):
           final parsed = CheckInParser.parse(
             rawText,
-            overrideMinutes: minutesOverride ?? _selectedMinutes,
+            overrideMinutes: targetMinutes,
             overrideEnergy: _selectedEnergy,
             overrideAvoided: _avoidedFocus.isEmpty
                 ? null
@@ -496,13 +586,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               updatedAtMs: DateTime.now().millisecondsSinceEpoch,
             ),
           );
+          await _store.saveTodayCachedPlan(plan, now: widget.date);
           if (!mounted) return;
-          await Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => PlanScreen(plan: plan, store: _store),
-            ),
-          );
-          await _loadRecords();
+          await _openPlan(plan);
       }
     } on ApiException catch (error) {
       if (!mounted) return;
@@ -519,19 +605,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _openPlan(WorkoutPlan plan) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PlanScreen(plan: plan, store: _store),
+      ),
+    );
+    await _loadLocalState();
+  }
+
   Future<void> _resumeActiveSession() async {
     final session = _activeSession;
     if (session == null) return;
+    AppHaptics.selection();
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => WorkoutScreen(
           plan: session.plan,
           resumeSession: session,
           store: _store,
+          apiClient: _apiClient,
         ),
       ),
     );
-    await _loadRecords();
+    await _loadLocalState();
   }
 
   Future<void> _discardActiveSession() async {
@@ -547,14 +644,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('放弃'),
+            child: Text(
+              '放弃',
+              style: TextStyle(color: context.colors.danger),
+            ),
           ),
         ],
       ),
     );
     if (confirmed == true) {
+      ActiveWorkoutCoordinator.instance.clearWorkout();
       await _store.clearActiveSession();
-      await _loadRecords();
+      await _loadLocalState();
     }
   }
 
@@ -564,14 +665,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (_) => SummaryScreen.fromRecord(record, store: _store),
       ),
     );
-    await _loadRecords();
+    await _loadLocalState();
   }
 
   Future<void> _launchCoursePack(
     WorkoutCoursePack pack, {
     required bool startImmediately,
   }) async {
-    HapticFeedback.selectionClick();
+    AppHaptics.selection();
     final presets = await _store.loadExercisePresets();
     final capabilities = await _store.loadCapabilities();
     if (!mounted) return;
@@ -585,1303 +686,1191 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => startImmediately
-            ? WorkoutScreen(plan: plan, store: _store)
+            ? WorkoutScreen(plan: plan, store: _store, apiClient: _apiClient)
             : PlanScreen(plan: plan, store: _store),
       ),
     );
-    await _loadRecords();
+    await _loadLocalState();
+  }
+
+  Future<void> _openUpdateDialog(UpdateCheckResult result) async {
+    if (_updateDialogVisible) return;
+    _updateDialogVisible = true;
+    try {
+      await showUpdateDialog(
+        context,
+        result: result,
+        updateService: _updateService,
+      );
+      ActiveWorkoutCoordinator.instance.dismissPendingUpdate();
+    } finally {
+      _updateDialogVisible = false;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final today = widget.date ?? DateTime.now();
     final latest = _records.firstOrNull;
     final todayRecord = latest != null && _isSameDay(latest.completedAt, today)
         ? latest
         : null;
     final hasTodayRecord = todayRecord != null;
-    final dateLabel = homeDateLabel(today);
-    final locationLabel =
-        _environment?.locationLabel ??
-        (_environmentLoading ? '定位中…' : '定位未更新');
-    final weatherLabel =
-        _environment?.weatherLabel ??
-        (_environmentLoading ? '天气同步中' : '天气未更新');
-    final humidityLabel = _environment?.humidityLabel ?? '湿度 --';
+    final hasUnminimizedActive =
+        _activeSession != null &&
+        ActiveWorkoutCoordinator.instance.minimizedSession == null;
+
+    final daysSince = latest == null
+        ? null
+        : today.difference(latest.completedAt).inDays.clamp(0, 365);
+    const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    final weekday = weekdays[today.weekday - 1];
+    final topMeta = daysSince == null
+        ? '$weekday · 开启首次训练'
+        : daysSince == 0
+        ? '$weekday · 今日已记录'
+        : '$weekday · 距上次训练 $daysSince 天';
+
+    final pendingUpdate = ActiveWorkoutCoordinator.instance.pendingUpdate;
+    final hero = _heroRecommendation(today);
+    final usingCustomPacks = _coursePacks.isNotEmpty;
+    final displayPacks = usingCustomPacks
+        ? _coursePacks.take(3).toList()
+        : _starterPacks.take(3).toList();
 
     return Scaffold(
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 34),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 32),
           children: [
-            // Clean Consumer Header
-            StaggeredEntrance(
-              index: 0,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  const BrandMark(
-                    size: 28,
-                    showTile: true,
-                    animateEntrance: true,
+            // Non-modal update banner (never blocks login or active workout)
+            if (pendingUpdate != null) ...[
+              _UpdateBanner(
+                result: pendingUpdate,
+                onTap: () => _openUpdateDialog(pendingUpdate),
+                onDismiss: ActiveWorkoutCoordinator.instance.dismissPendingUpdate,
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // Minimalist top status + Kimo Coach entry
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        topMeta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.muted,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
+                      ),
+                      if (_environment != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          '${_environment!.locationLabel} · ${_environment!.weatherLabel} · ${_environment!.humidityLabel}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.muted,
+                            fontSize: 11.5,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                      ],
+                      if (_healthSnapshot?.hasAnyData == true) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          [
+                            if (_healthSnapshot!.sleep != null)
+                              '睡眠 ${_healthSnapshot!.sleep!.formattedDuration}',
+                            if (_healthSnapshot!.stepsToday != null)
+                              '今日 ${_healthSnapshot!.stepsToday} 步',
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.muted,
+                            fontSize: 11.5,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                      ] else if (_healthStatus != null &&
+                          _healthStatus!.isAvailable &&
+                          !_healthStatus!.granted) ...[
+                        const SizedBox(height: 2),
+                        GestureDetector(
+                          onTap: _connectHealth,
+                          child: Text(
+                            '连接 Android 健康',
+                            style: TextStyle(
+                              color: c.accent,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                  const SizedBox(width: 10),
+                ),
+                const SizedBox(width: 8),
+                Semantics(
+                  button: true,
+                  excludeSemantics: true,
+                  label: '打开 Kimo 教练对话',
+                  child: InkWell(
+                    key: const ValueKey('home_kimo_button'),
+                    onTap: () {
+                      AppHaptics.selection();
+                      showKimoChatSheet(
+                        context,
+                        store: _store,
+                        apiClient: _apiClient,
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    child: Container(
+                      height: 44,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: c.panel,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                        border: Border.all(color: c.line),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CoachCompanionAvatar(
+                            mood: _coachGreeting?.mood ?? CoachMood.wave,
+                            size: 26,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Kimo',
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (_memoryCount > 0) ...[
+                            const SizedBox(width: 5),
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: c.sage,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (!widget.embeddedInShell) ...[
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: '个人中心',
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => AccountScreen(
+                          onLogout: widget.onLogout ?? () async {},
+                          healthService: _healthService,
+                          updateService: _updateService,
+                          store: _store,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.person_outline_rounded, size: 22),
+                  ),
+                ],
+              ],
+            ),
+
+            const SizedBox(height: 18),
+
+            // Unified State Machine:
+            // 1) Active un-minimized session (e.g. crash recovery)
+            // 2) Completed today (no active session)
+            // 3) Ready to train (Direction B conclusion-first + voice orb)
+            if (hasUnminimizedActive) ...[
+              _buildResumeHero(c, _activeSession!),
+            ] else if (hasTodayRecord) ...[
+              _buildCompletedHero(c, todayRecord),
+            ] else ...[
+              _buildReadyHero(c, hero, today, latest, daysSince),
+            ],
+
+            // Below-the-fold calm utilities (Course Packs + Exercise Library + Last Record)
+            const SizedBox(height: 28),
+            Divider(height: 1, color: c.line),
+            const SizedBox(height: 18),
+
+            // Quick course packs row
+            Row(
+              children: [
+                Text(
+                  usingCustomPacks ? '我的课程包' : '常用训练',
+                  style: TextStyle(
+                    color: c.text,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () async {
+                    if (widget.embeddedInShell && widget.onSwitchTab != null) {
+                      widget.onSwitchTab!(1);
+                      return;
+                    }
+                    await Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => CoursePacksScreen(store: _store),
+                      ),
+                    );
+                    await _loadLocalState();
+                  },
+                  style: TextButton.styleFrom(
+                    foregroundColor: c.muted,
+                    minimumSize: const Size(48, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  child: const Text('全部 ›', style: TextStyle(fontSize: 13)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: (106 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5)),
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: displayPacks.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (context, index) {
+                  final pack = displayPacks[index];
+                  return _CompactPackTile(
+                    pack: pack,
+                    onTap: () =>
+                        _launchCoursePack(pack, startImmediately: false),
+                    onStart: () =>
+                        _launchCoursePack(pack, startImmediately: true),
+                  );
+                },
+              ),
+            ),
+
+            const SizedBox(height: 18),
+            // Exercise Library single clean row
+            InkWell(
+              onTap: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => ExerciseLibraryScreen(store: _store),
+                ),
+              ),
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: c.panel,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  border: Border.all(color: c.line),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.menu_book_outlined, size: 20, color: c.muted),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '动作库',
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            '${exerciseCatalog.length} 个动作演示与个人重量记忆',
+                            style: TextStyle(
+                              color: c.muted,
+                              fontSize: 12,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: c.muted),
+                  ],
+                ),
+              ),
+            ),
+
+            if (latest != null && !hasTodayRecord) ...[
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Text(
+                    '最近一次',
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () {
+                      if (widget.embeddedInShell &&
+                          widget.onSwitchTab != null) {
+                        widget.onSwitchTab!(2);
+                        return;
+                      }
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              HistoryScreen(records: _records, store: _store),
+                        ),
+                      );
+                    },
+                    style: TextButton.styleFrom(
+                      foregroundColor: c.muted,
+                      minimumSize: const Size(48, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    child: const Text('全部 ›', style: TextStyle(fontSize: 13)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              _RecentSessionTile(
+                record: latest,
+                onTap: () => _openRecord(latest),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildResumeHero(AppPalette c, ActiveWorkoutSession session) {
+    final idx = session.currentExerciseIndex.clamp(
+      0,
+      session.plan.exercises.length - 1,
+    );
+    final exName = exerciseDisplayName(
+      session.plan.exercises[idx].slug,
+      fallbackName: session.plan.exercises[idx].name,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text.rich(
+          TextSpan(
+            text: '上次训练\n',
+            style: TextStyle(
+              color: c.text,
+              fontSize: 30,
+              height: 1.22,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.6,
+            ),
+            children: [
+              TextSpan(
+                text: '还在进行中',
+                style: TextStyle(color: c.accent),
+              ),
+              const TextSpan(text: '。'),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: c.panel,
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                session.plan.title,
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '当前动作：$exName · 已完成 ${session.completedSets} 组',
+                style: TextStyle(
+                  color: c.textSecondary,
+                  fontSize: 13.5,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TactilePress(
+                haptic: true,
+                child: FilledButton(
+                  onPressed: _resumeActiveSession,
+                  style: FilledButton.styleFrom(
+                    shape: const StadiumBorder(),
+                  ),
+                  child: const Text('继续训练  →'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Center(
+                child: TextButton(
+                  onPressed: _discardActiveSession,
+                  style: TextButton.styleFrom(foregroundColor: c.muted),
+                  child: const Text('放弃本次进度'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompletedHero(AppPalette c, WorkoutRecord todayRecord) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text.rich(
+          TextSpan(
+            text: '今天\n',
+            style: TextStyle(
+              color: c.text,
+              fontSize: 30,
+              height: 1.22,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.6,
+            ),
+            children: [
+              TextSpan(
+                text: '练完了',
+                style: TextStyle(color: c.sage),
+              ),
+              const TextSpan(text: '。'),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          _coachGreeting?.greeting ?? '这一练已经稳稳落袋，剩下的时间安心吃饭休息。',
+          style: TextStyle(
+            color: c.textSecondary,
+            fontSize: 14,
+            height: 1.55,
+          ),
+        ),
+        const SizedBox(height: 18),
+        TactilePress(
+          haptic: true,
+          child: InkWell(
+            key: const Key('today_record'),
+            onTap: () => _openRecord(todayRecord),
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: c.panel,
+                borderRadius: BorderRadius.circular(AppRadius.lg),
+                border: Border.all(color: c.sage.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: c.sageSoft,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.check_rounded,
+                      color: c.sage,
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          dateLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          '今日训练已完成',
                           style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 12,
+                            color: c.sage,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${_durationLabel(todayRecord.durationSeconds)} · ${todayRecord.completedSets} 个有效组',
+                          style: TextStyle(
+                            color: c.text,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                             fontFeatures: AppTextStyles.tabular,
                           ),
                         ),
-                        AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 260),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          layoutBuilder: (currentChild, previousChildren) =>
-                              Stack(
-                                alignment: Alignment.centerLeft,
-                                children: [
-                                  ...previousChildren,
-                                  ?currentChild,
-                                ],
-                              ),
-                          child: Text(
-                            hasTodayRecord ? '今天练完了。' : '今天怎么练？',
-                            key: ValueKey(hasTodayRecord),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: context.colors.text,
-                              fontSize: 22,
-                              height: 1.18,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.5,
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  TactilePress(
-                    haptic: true,
-                    pressedScale: 0.92,
-                    child: Semantics(
-                      button: true,
-                      label: '个人中心',
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: context.colors.panel,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: context.colors.line),
-                        ),
-                        child: Material(
-                          color: Colors.transparent,
-                          shape: const CircleBorder(),
-                          child: InkWell(
-                            onTap: () async {
-                              if (widget.embeddedInShell &&
-                                  widget.onSwitchTab != null) {
-                                widget.onSwitchTab!(3);
-                                return;
-                              }
-                              await Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                  builder: (_) => AccountScreen(
-                                    onLogout: widget.onLogout ?? () async {},
-                                    healthService: _healthService,
-                                    updateService: _updateService,
-                                    store: _store,
-                                  ),
-                                ),
-                              );
-                              if (mounted) {
-                                await _loadHealthData();
-                              }
-                            },
-                            customBorder: const CircleBorder(),
-                            child: SizedBox(
-                              width: 40,
-                              height: 40,
-                              child: Icon(
-                                Icons.person_outline_rounded,
-                                size: 20,
-                                color: context.colors.text,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                  Icon(Icons.chevron_right_rounded, color: c.sage),
                 ],
               ),
-            ),
-            const SizedBox(height: 10),
-            // Inline Environment Metadata Row
-            StaggeredEntrance(
-              index: 1,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: TactilePress(
-                  pressedScale: 0.97,
-                  child: InkWell(
-                onTap: _refreshEnvironment,
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 2,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.location_on_outlined,
-                        size: 13,
-                        color: context.colors.muted,
-                      ),
-                      Text(
-                        locationLabel,
-                        style: TextStyle(
-                          color: context.colors.text,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                      Text(
-                        '·',
-                        style: TextStyle(
-                          color: context.colors.lineStrong,
-                          fontSize: 12,
-                        ),
-                      ),
-                      Text(
-                        weatherLabel,
-                        style: TextStyle(
-                          color: context.colors.muted,
-                          fontSize: 12,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                      Text(
-                        '·',
-                        style: TextStyle(
-                          color: context.colors.lineStrong,
-                          fontSize: 12,
-                        ),
-                      ),
-                      Text(
-                        humidityLabel,
-                        style: TextStyle(
-                          color: context.colors.muted,
-                          fontSize: 12,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-                ),
-              ),
-            ),
-            if (_environmentError != null) ...[
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.only(left: 4),
-                child: Text(
-                  '$_environmentError · 点击上方标签重试',
-                  style: TextStyle(color: context.colors.amber, fontSize: 11),
-                ),
-              ),
-            ],
-            if (hasTodayRecord) ...[
-              const SizedBox(height: 10),
-              Text(
-                '本次训练已记录，随时可以回看复盘。',
-                style: TextStyle(color: context.colors.muted, fontSize: 14),
-              ),
-            ],
-            const SizedBox(height: 14),
-            StaggeredEntrance(
-              index: 1,
-              child: _CoachCompanionBanner(
-                result: _coachGreeting ?? _localGreetingForNow(),
-                tapCount: _mascotTapCount,
-                onTap: () {
-                  setState(() => _mascotTapCount++);
-                  showKimoChatSheet(
-                    context,
-                    store: _store,
-                    apiClient: _apiClient,
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 14),
-            // Health Connect Overview Card (visible when available or seeded)
-            StaggeredEntrance(
-              index: 2,
-              child: SmoothReveal(
-                child: (_healthStatus.isAvailable &&
-                        _healthStatus.granted &&
-                        _healthSnapshot != null &&
-                        _healthSnapshot!.hasAnyData)
-                    ? Padding(
-                        key: const ValueKey('health_overview'),
-                        padding: const EdgeInsets.only(bottom: 14),
-                        child: _HealthOverviewCard(
-                          snapshot: _healthSnapshot!,
-                          loading: _healthLoading,
-                          onRefresh: () => _loadHealthData(forceRead: true),
-                        ),
-                      )
-                    : (_healthStatus.isAvailable && !_healthStatus.granted)
-                    ? Padding(
-                        key: const ValueKey('health_prompt'),
-                        padding: const EdgeInsets.only(bottom: 14),
-                        child: TactilePress(
-                          haptic: true,
-                          child: _HealthConnectPromptCard(
-                            onConnect: _connectHealthData,
-                          ),
-                        ),
-                      )
-                    : const SizedBox.shrink(key: ValueKey('health_empty')),
-              ),
-            ),
-            SmoothReveal(
-              child: _activeSession != null
-                  ? Padding(
-                      key: const ValueKey('resume_session'),
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: TactilePress(
-                        haptic: true,
-                        child: _ResumeSessionCard(
-                          session: _activeSession!,
-                          onResume: _resumeActiveSession,
-                          onDiscard: _discardActiveSession,
-                        ),
-                      ),
-                    )
-                  : const SizedBox.shrink(key: ValueKey('no_resume_session')),
-            ),
-            StaggeredEntrance(
-              index: 3,
-              child: SmoothReveal(
-                child: hasTodayRecord
-                    ? TactilePress(
-                        key: const ValueKey('today_record_wrap'),
-                        haptic: true,
-                        child: _TodayRecord(
-                          sets: todayRecord.completedSets,
-                          seconds: todayRecord.durationSeconds,
-                          onOpen: () => _openRecord(todayRecord),
-                        ),
-                      )
-                    : _keyboard
-                    ? KeyedSubtree(
-                        key: const ValueKey('checkin_card'),
-                        child: _CheckInCard(
-                          controller: _controller,
-                          loading: _loading,
-                          selectedMinutes: _selectedMinutes,
-                          selectedEnergy: _selectedEnergy,
-                          avoidedFocus: _avoidedFocus,
-                          onMinutesChanged: (minutes) =>
-                              setState(() => _selectedMinutes = minutes),
-                          onEnergyChanged: (energy) =>
-                              setState(() => _selectedEnergy = energy),
-                          onToggleAvoid: (code) => setState(() {
-                            if (!_avoidedFocus.add(code)) {
-                              _avoidedFocus.remove(code);
-                            }
-                          }),
-                          onVoice: _startVoiceCheckIn,
-                          onClose: () => setState(() => _keyboard = false),
-                          onGenerate: _generate,
-                        ),
-                      )
-                    : Column(
-                        key: const ValueKey('planner_console'),
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _PlannerConsoleCard(
-                            loading: _loading,
-                            selectedMinutes: _selectedMinutes ?? 40,
-                            onMinutesChanged: (m) =>
-                                setState(() => _selectedMinutes = m),
-                            onVoice: _startVoiceCheckIn,
-                            onKeyboard: () => setState(() => _keyboard = true),
-                            onGenerate: () => _generate(
-                              minutesOverride: _selectedMinutes ?? 40,
-                            ),
-                          ),
-                          if (_lastIntent != null) ...[
-                            const SizedBox(height: 12),
-                            TactilePress(
-                              haptic: true,
-                              child: _ReuseIntentStrip(
-                                intent: _lastIntent!,
-                                loading: _loading,
-                                onReuse: () => _generate(
-                                  rawTextOverride: _lastIntent!.rawText,
-                                  minutesOverride:
-                                      _lastIntent!.availableMinutes,
-                                ),
-                                onEdit: () => setState(() => _keyboard = true),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-              ),
-            ),
-            const SizedBox(height: 20),
-            // Flat 2-Column Hairline Quick Actions
-            StaggeredEntrance(
-              index: 4,
-              child: Container(
-                decoration: BoxDecoration(
-                  border: Border.symmetric(
-                    horizontal: BorderSide(color: context.colors.line),
-                  ),
-                ),
-                child: IntrinsicHeight(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TactilePress(
-                          haptic: true,
-                          child: _QuickActionCard(
-                            icon: Icons.menu_book_outlined,
-                            iconColor: context.colors.text,
-                            iconBg: Colors.transparent,
-                            title: '动作库',
-                            subtitle: '${exerciseCatalog.length} 个标准动作',
-                            onTap: () => Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    ExerciseLibraryScreen(store: _store),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Container(width: 1, color: context.colors.line),
-                      Expanded(
-                        child: TactilePress(
-                          haptic: true,
-                          child: _QuickActionCard(
-                            icon: hasTodayRecord
-                                ? Icons.refresh_rounded
-                                : Icons.bolt_rounded,
-                            iconColor: context.colors.accent,
-                            iconBg: Colors.transparent,
-                            title: hasTodayRecord ? '重新开练' : '快速开练',
-                            subtitle: hasTodayRecord ? '另生成一份安排' : '60 分钟 · 全身',
-                            onTap: () => _generate(minutesOverride: 60),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 26),
-            StaggeredEntrance(
-              index: 5,
-              child: Builder(
-                builder: (context) {
-                  final usingCustom = _coursePacks.isNotEmpty;
-                  final displayPacks = usingCustom
-                      ? _coursePacks.take(4).toList()
-                      : _starterPacks.take(4).toList();
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      EditorialSectionHeader(
-                        title: '课程包',
-                        trailing: TextButton(
-                          onPressed: () async {
-                            if (widget.embeddedInShell &&
-                                widget.onSwitchTab != null) {
-                              widget.onSwitchTab!(1);
-                              return;
-                            }
-                            await Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    CoursePacksScreen(store: _store),
-                              ),
-                            );
-                            await _loadRecords();
-                          },
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            minimumSize: const Size(0, 36),
-                          ),
-                          child: const Text(
-                            '管理全部  →',
-                            style: TextStyle(fontSize: 13),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      StackedCardDeck(
-                        itemCount: displayPacks.length,
-                        collapsedCardHeight: 74,
-                        expandedItemSpacing: 8,
-                        stackPeekOffset: 9,
-                        collapsedHint: '展开叠卡',
-                        expandedHint: '收起叠卡',
-                        itemBuilder: (context, index, expanded) =>
-                            _HomeCoursePackCard(
-                              pack: displayPacks[index],
-                              depth: index,
-                              expanded: expanded,
-                              onTap: expanded
-                                  ? () => _launchCoursePack(
-                                      displayPacks[index],
-                                      startImmediately: false,
-                                    )
-                                  : null,
-                              onStart: () => _launchCoursePack(
-                                displayPacks[index],
-                                startImmediately: true,
-                              ),
-                            ),
-                      ),
-                      if (!usingCustom) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          '练完可在复盘页保存为个人课程包，也可点「管理全部」新建',
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ],
-                    ],
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 26),
-            StaggeredEntrance(
-              index: 6,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  EditorialSectionHeader(
-                    title: '最近训练',
-                    trailing: TextButton(
-                      onPressed: _records.isEmpty
-                          ? null
-                          : () {
-                              if (widget.embeddedInShell &&
-                                  widget.onSwitchTab != null) {
-                                widget.onSwitchTab!(2);
-                                return;
-                              }
-                              Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                  builder: (_) => HistoryScreen(
-                                    records: _records,
-                                    store: _store,
-                                  ),
-                                ),
-                              );
-                            },
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        minimumSize: const Size(0, 36),
-                      ),
-                      child: const Text(
-                        '查看全部  →',
-                        style: TextStyle(fontSize: 13),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TactilePress(
-                    enabled: latest != null,
-                    haptic: true,
-                    child: _LastSession(
-                      record: latest,
-                      onOpen: latest == null ? null : () => _openRecord(latest),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _HomeCoursePackCard extends StatelessWidget {
-  const _HomeCoursePackCard({
-    required this.pack,
-    required this.depth,
-    required this.expanded,
-    required this.onTap,
-    required this.onStart,
-  });
-
-  final WorkoutCoursePack pack;
-  final int depth;
-  final bool expanded;
-  final VoidCallback? onTap;
-  final VoidCallback onStart;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final volumeLabel = pack.strengthSets > 0
-        ? '${pack.strengthSets} 组'
-        : '${pack.cardioMinutes} 分钟有氧';
-    final cardSurface = expanded || depth == 0 ? c.panel : c.panelSoft;
-
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: cardSurface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: depth == 0 && !expanded ? c.lineStrong : c.cardBorder,
-          width: depth == 0 && !expanded ? 1.0 : 0.85,
-        ),
-        boxShadow: c.isDark
-            ? null
-            : [
-                BoxShadow(
-                  color: const Color(0x0D1F1C18),
-                  blurRadius: 10,
-                  offset: Offset(0, depth == 0 ? 3 : 2),
-                ),
-              ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              pack.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w800,
-                                color: c.text,
-                              ),
-                            ),
-                          ),
-                          if (pack.isBuiltIn) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: c.accentSoft,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                '推荐',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  color: c.accent,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '${pack.exercises.length} 个动作 · $volumeLabel · 约 ${pack.estimatedMinutes} 分钟',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: c.muted,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 10),
-                TactilePress(
-                  haptic: true,
-                  child: OutlinedButton(
-                    onPressed: onStart,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: c.accent,
-                      side: BorderSide(
-                        color: c.accent.withValues(alpha: 0.45),
-                      ),
-                      minimumSize: const Size(0, 34),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      textStyle: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    child: const Text('开练'),
-                  ),
-                ),
-              ],
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _CoachCompanionBanner extends StatelessWidget {
-  const _CoachCompanionBanner({
-    required this.result,
-    required this.tapCount,
-    required this.onTap,
-  });
-
-  final CoachGreetingResult result;
-  final int tapCount;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        CoachCompanionAvatar(
-          mood: result.mood,
-          size: 50,
-          triggerKey: tapCount,
-          onTap: onTap,
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: GestureDetector(
-            onTap: onTap,
-            child: HandDrawnSpeechCard(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: c.accentSoft,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          result.tag,
-                          style: TextStyle(
-                            color: c.accent,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Kimo',
-                        style: TextStyle(
-                          color: c.muted,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '聊聊 ›',
-                        style: TextStyle(
-                          color: c.accent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  SmoothReveal(
-                    child: Text(
-                      result.greeting,
-                      key: ValueKey(result.greeting),
-                      style: TextStyle(
-                        color: c.text,
-                        fontSize: 13,
-                        height: 1.4,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+        const SizedBox(height: 14),
+        OutlinedButton.icon(
+          onPressed: _loading ? null : () => _generate(),
+          icon: Icon(Icons.refresh_rounded, size: 18, color: c.accent),
+          label: const Text('重新开练'),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size.fromHeight(48),
+            shape: const StadiumBorder(),
           ),
         ),
       ],
     );
   }
-}
 
-class _HealthOverviewCard extends StatelessWidget {
-  const _HealthOverviewCard({
-    required this.snapshot,
-    required this.loading,
-    required this.onRefresh,
-  });
-
-  final HealthSnapshot snapshot;
-  final bool loading;
-  final VoidCallback onRefresh;
-
-  @override
-  Widget build(BuildContext context) {
-    final sleepProgress = snapshot.sleep != null
-        ? (snapshot.sleep!.totalMinutes / 480.0).clamp(0.0, 1.0)
-        : 0.0;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 4, 0, 4),
-      decoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: context.colors.indigo, width: 2.5),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.favorite_outline_rounded,
-                size: 16,
-                color: context.colors.indigo,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '身体与恢复',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: context.colors.text,
-                  ),
-                ),
-              ),
-              InkWell(
-                onTap: loading ? null : onRefresh,
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: loading
-                      ? SizedBox.square(
-                          dimension: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: context.colors.indigo,
-                          ),
-                        )
-                      : Icon(
-                          Icons.refresh_rounded,
-                          size: 18,
-                          color: context.colors.muted,
-                        ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Container(
-            decoration: BoxDecoration(
-              border: Border.symmetric(
-                horizontal: BorderSide(color: context.colors.line),
-              ),
-            ),
-            child: Column(
-              children: [
-                IntrinsicHeight(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _HealthMiniTile(
-                          icon: Icons.bedtime_outlined,
-                          iconColor: context.colors.indigo,
-                          label: '昨晚睡眠',
-                          value: snapshot.sleep != null
-                              ? snapshot.sleep!.formattedDuration
-                              : '暂无',
-                          barValue: snapshot.sleep != null ? sleepProgress : null,
-                        ),
-                      ),
-                      Container(width: 1, color: context.colors.line),
-                      Expanded(
-                        child: _HealthMiniTile(
-                          icon: Icons.directions_run_rounded,
-                          iconColor: context.colors.accent,
-                          label: '近 7 天运动',
-                          value:
-                              '${snapshot.workoutsLast7DaysCount} 次 · ${snapshot.workoutsLast7DaysMinutes} 分',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Divider(height: 1, color: context.colors.line),
-                IntrinsicHeight(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _HealthMiniTile(
-                          icon: Icons.directions_walk_rounded,
-                          iconColor: context.colors.sage,
-                          label: '今日步数',
-                          value: snapshot.stepsToday != null
-                              ? '${snapshot.stepsToday} 步'
-                              : '暂无',
-                        ),
-                      ),
-                      Container(width: 1, color: context.colors.line),
-                      Expanded(
-                        child: _HealthMiniTile(
-                          icon: Icons.monitor_heart_outlined,
-                          iconColor: context.colors.danger,
-                          label: '静息心率',
-                          value: snapshot.restingHeartRateBpm != null
-                              ? '${snapshot.restingHeartRateBpm} bpm'
-                              : '暂无',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            snapshot.recoveryHint,
-            style: TextStyle(
-              fontSize: 12,
-              color: context.colors.muted,
-              height: 1.45,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _HealthMiniTile extends StatelessWidget {
-  const _HealthMiniTile({
-    required this.icon,
-    required this.iconColor,
-    required this.label,
-    required this.value,
-    this.barValue,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final String label;
-  final String value;
-  final double? barValue;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildReadyHero(
+    AppPalette c,
+    ({String highlight, String line1, String line2}) hero,
+    DateTime today,
+    WorkoutRecord? latest,
+    int? daysSince,
+  ) {
+    final cachedPlan = _todayCachedPlan;
+    final companion =
+        _coachGreeting ??
+        buildLocalCoachGreeting(
+          localHour: today.hour,
+          hasTodayWorkout: false,
+          daysSinceLastWorkout: daysSince,
+          weather: _environment?.weatherLabel,
+          sleepMinutes: _healthSnapshot?.sleep?.totalMinutes,
+          lastSelfNote: latest?.selfNote,
+        );
+    final showCompanionNote =
+        companion.tag == '深夜陪练' || companion.tag == '上次纸条';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Icon(icon, size: 13, color: iconColor),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                color: context.colors.muted,
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(
-            value,
-            maxLines: 1,
+        // Conclusion-first Direction B Headline
+        Text.rich(
+          TextSpan(
+            text: '今天\n',
             style: TextStyle(
-              color: context.colors.text,
-              fontSize: 15,
+              color: c.text,
+              fontSize: 30,
+              height: 1.22,
               fontWeight: FontWeight.w800,
-              fontFeatures: AppTextStyles.tabular,
+              letterSpacing: -0.6,
             ),
-          ),
-        ),
-        if (barValue != null) ...[
-          const SizedBox(height: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(1.5),
-            child: LinearProgressIndicator(
-              value: barValue!.clamp(0.0, 1.0),
-              minHeight: 3,
-              backgroundColor: context.colors.indigoBorder.withValues(
-                alpha: 0.5,
+            children: [
+              TextSpan(
+                text: hero.highlight,
+                style: TextStyle(color: c.accent),
               ),
-              color: context.colors.indigo,
-            ),
+              const TextSpan(text: '正合适。'),
+            ],
           ),
-        ],
-      ],
-    ),
-  );
-}
-
-class _HealthConnectPromptCard extends StatelessWidget {
-  const _HealthConnectPromptCard({required this.onConnect});
-
-  final VoidCallback onConnect;
-
-  @override
-  Widget build(BuildContext context) => InkWell(
-    onTap: onConnect,
-    borderRadius: BorderRadius.circular(6),
-    child: Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 0, 10),
-      decoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: context.colors.indigo, width: 2.5),
-          bottom: BorderSide(color: context.colors.line),
         ),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.favorite_outline_rounded,
-            size: 18,
-            color: context.colors.indigo,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
+        const SizedBox(height: 10),
+        if (showCompanionNote)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: c.panel,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(color: c.line),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '连接 Android 健康',
+                  companion.tag,
                   style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: context.colors.text,
+                    color: c.accent,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 3),
                 Text(
-                  '自动感知最近运动、睡眠与恢复状态',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: context.colors.muted),
+                  companion.greeting,
+                  style: TextStyle(
+                    color: c.textSecondary,
+                    fontSize: 13.5,
+                    height: 1.45,
+                  ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: context.colors.indigo,
-              borderRadius: BorderRadius.circular(6),
+          )
+        else
+          Text(
+            '${hero.line1}\n${hero.line2}',
+            style: TextStyle(
+              color: c.textSecondary,
+              fontSize: 14,
+              height: 1.55,
             ),
-            child: const Text(
-              '授权',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
+          ),
+
+        // Cached today's plan strip (zero wait if user came back from PlanScreen)
+        if (cachedPlan != null) ...[
+          const SizedBox(height: 14),
+          TactilePress(
+            haptic: true,
+            child: InkWell(
+              key: const ValueKey('cached_today_plan_banner'),
+              onTap: () => _openPlan(cachedPlan),
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: c.panel,
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.bolt_rounded, color: c.accent, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '继续今日计划 · ${cachedPlan.title}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            '${cachedPlan.estimatedMinutes} 分钟 · ${cachedPlan.exercises.length} 个动作（无需重新生成）',
+                            style: TextStyle(
+                              color: c.muted,
+                              fontSize: 12,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: c.accent),
+                  ],
+                ),
               ),
             ),
           ),
         ],
-      ),
-    ),
-  );
-}
 
-class _PlannerConsoleCard extends StatelessWidget {
-  const _PlannerConsoleCard({
-    required this.loading,
-    required this.selectedMinutes,
-    required this.onMinutesChanged,
-    required this.onVoice,
-    required this.onKeyboard,
-    required this.onGenerate,
-  });
+        const SizedBox(height: 22),
 
-  final bool loading;
-  final int selectedMinutes;
-  final ValueChanged<int> onMinutesChanged;
-  final VoidCallback onVoice;
-  final VoidCallback onKeyboard;
-  final VoidCallback onGenerate;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.only(top: 16, bottom: 4),
-    decoration: BoxDecoration(
-      border: Border(top: BorderSide(color: context.colors.line)),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Text(
-              '今日安排',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-                color: context.colors.text,
-                letterSpacing: -0.2,
-              ),
-            ),
-            const Spacer(),
-            TextButton(
-              onPressed: onKeyboard,
-              style: TextButton.styleFrom(
-                foregroundColor: context.colors.muted,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                minimumSize: const Size(0, 32),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: const Text('补充状态', style: TextStyle(fontSize: 13)),
-            ),
-          ],
+        // Single-source Duration Pills
+        Text(
+          '有多少时间',
+          style: TextStyle(
+            color: c.muted,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+          ),
         ),
-        const SizedBox(height: 10),
-        // Readout + inertia wheel picker for natural duration selection
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [25, 40, 60, 75].map((min) {
+            final selected = _selectedMinutes == min;
+            return _FocusPill(
+              label: selected ? '$min 分钟' : '$min',
+              selected: selected,
+              onTap: () {
+                AppHaptics.selection();
+                setState(() => _selectedMinutes = min);
+              },
+            );
+          }).toList(),
+        ),
+
+        const SizedBox(height: 16),
+
+        // Single-source Feeling & Avoid Pills
         Row(
           children: [
             Text(
-              '可用时长',
+              '感觉怎么样',
               style: TextStyle(
-                color: context.colors.muted,
-                fontSize: 12,
+                color: c.muted,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w600,
               ),
             ),
-            const SizedBox(width: 6),
-            RollingDigitText(
-              '$selectedMinutes',
-              style: TextStyle(
-                color: context.colors.accent,
-                fontSize: 17,
-                fontWeight: FontWeight.w800,
-                fontFeatures: AppTextStyles.tabular,
-              ),
-            ),
-            const SizedBox(width: 3),
-            Text(
-              '分钟',
-              style: TextStyle(
-                color: context.colors.accent,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
             const Spacer(),
-            Text(
-              '左右轻划选时长',
-              style: TextStyle(
-                color: context.colors.muted,
-                fontSize: 11,
+            GestureDetector(
+              onTap: () {
+                AppHaptics.selection();
+                setState(() => _showTextInput = !_showTextInput);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+                child: Text(
+                  _showTextInput ? '收起输入' : '文字补充 ›',
+                  style: TextStyle(
+                    color: c.muted,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ),
           ],
         ),
         const SizedBox(height: 8),
-        InertiaWheelPicker(
-          values: const [15, 20, 25, 30, 35, 40, 45, 50, 60, 75, 90],
-          selectedValue: selectedMinutes,
-          unitLabel: '分钟',
-          height: 68,
-          itemExtent: 58,
-          onChanged: onMinutesChanged,
-        ),
-        const SizedBox(height: 14),
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
-            Expanded(
-              child: TactilePress(
-                haptic: true,
-                enabled: !loading,
-                child: FilledButton(
-                  onPressed: loading ? null : onGenerate,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: context.colors.accent,
-                    foregroundColor: Colors.white,
-                    disabledBackgroundColor: context.colors.lineStrong,
-                    minimumSize: const Size.fromHeight(52),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                  child: loading
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Text('生成今日计划'),
-                ),
-              ),
+            _FocusPill(
+              label: '偏累',
+              selected: _selectedEnergy <= 2,
+              onTap: () {
+                AppHaptics.selection();
+                setState(() => _selectedEnergy = 2);
+              },
             ),
-            const SizedBox(width: 10),
-            TactilePress(
-              haptic: true,
-              enabled: !loading,
-              pressedScale: 0.92,
-              child: Semantics(
+            _FocusPill(
+              label: '正常',
+              selected: _selectedEnergy == 3,
+              onTap: () {
+                AppHaptics.selection();
+                setState(() => _selectedEnergy = 3);
+              },
+            ),
+            _FocusPill(
+              label: '很好',
+              selected: _selectedEnergy >= 4,
+              onTap: () {
+                AppHaptics.selection();
+                setState(() => _selectedEnergy = 4);
+              },
+            ),
+            _FocusPill(
+              label: _avoidedFocus.contains('legs') ? '✓ 不练腿' : '不练腿',
+              selected: _avoidedFocus.contains('legs'),
+              onTap: () {
+                AppHaptics.selection();
+                setState(() {
+                  if (!_avoidedFocus.add('legs')) {
+                    _avoidedFocus.remove('legs');
+                  }
+                });
+              },
+            ),
+            _FocusPill(
+              label: _avoidedFocus.contains('cardio') ? '✓ 不做有氧' : '不做有氧',
+              selected: _avoidedFocus.contains('cardio'),
+              onTap: () {
+                AppHaptics.selection();
+                setState(() {
+                  if (!_avoidedFocus.add('cardio')) {
+                    _avoidedFocus.remove('cardio');
+                  }
+                });
+              },
+            ),
+          ],
+        ),
+
+        if (_showTextInput) ...[
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('home_checkin_text_input'),
+            controller: _controller,
+            maxLines: 2,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _generate(),
+            decoration: const InputDecoration(
+              hintText: '例如：今天 40 分钟，腰有点紧，想练背和胸',
+            ),
+          ),
+        ],
+
+        const SizedBox(height: 28),
+
+        // Central Glowing Voice Orb + Zero-Typing Direct Start (Direction B Signature)
+        Center(
+          child: Column(
+            children: [
+              Semantics(
                 button: true,
-                label: '语音输入',
-                child: SizedBox(
-                  width: 52,
-                  height: 52,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: context.colors.panelSoft,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: context.colors.line),
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      borderRadius: BorderRadius.circular(8),
-                      child: InkWell(
-                        onTap: loading ? null : onVoice,
-                        borderRadius: BorderRadius.circular(8),
-                        child: Center(
-                          child: Icon(
-                            Icons.mic_rounded,
-                            size: 22,
-                            color: context.colors.accent,
+                label: '语音说今天的状态',
+                child: TactilePress(
+                  haptic: true,
+                  pressedScale: 0.93,
+                  child: GestureDetector(
+                    key: const ValueKey('home_voice_orb'),
+                    onTap: _loading ? null : _startVoiceCheckIn,
+                    onLongPress: _loading ? null : _startVoiceCheckIn,
+                    child: Container(
+                      width: 92,
+                      height: 92,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: c.accent,
+                        boxShadow: [
+                          BoxShadow(
+                            color: c.accent.withValues(alpha: 0.20),
+                            spreadRadius: 12,
+                            blurRadius: 0,
                           ),
-                        ),
+                          BoxShadow(
+                            color: c.accent.withValues(alpha: 0.08),
+                            spreadRadius: 24,
+                            blurRadius: 0,
+                          ),
+                        ],
+                      ),
+                      alignment: Alignment.center,
+                      child: const Icon(
+                        Icons.mic_rounded,
+                        size: 36,
+                        color: Colors.white,
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(height: 26),
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  Text(
+                    '按住说一句 · 或',
+                    style: TextStyle(color: c.textSecondary, fontSize: 14),
+                  ),
+                  InkWell(
+                    key: const ValueKey('home_direct_start'),
+                    onTap: _loading ? null : () => _generate(),
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 10,
+                      ),
+                      child: Text(
+                        _loading ? '生成中…' : '直接开始 · $_selectedMinutes 分钟 ›',
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
-    ),
-  );
+    );
+  }
 }
 
-class _QuickActionCard extends StatelessWidget {
-  const _QuickActionCard({
-    required this.icon,
-    required this.iconColor,
-    required this.iconBg,
-    required this.title,
-    required this.subtitle,
+class _FocusPill extends StatelessWidget {
+  const _FocusPill({
+    required this.label,
+    required this.selected,
     required this.onTap,
   });
 
-  final IconData icon;
-  final Color iconColor;
-  final Color iconBg;
-  final String title;
-  final String subtitle;
+  final String label;
+  final bool selected;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => InkWell(
-    onTap: onTap,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
-      child: Row(
-        children: [
-          Icon(icon, size: 20, color: iconColor),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected ? c.text : c.panelSoft,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: selected ? c.onText : c.textSecondary,
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner({
+    required this.result,
+    required this.onTap,
+    required this.onDismiss,
+  });
+
+  final UpdateCheckResult result;
+  final VoidCallback onTap;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: c.panel,
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: c.accent.withValues(alpha: 0.4)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.system_update_rounded, size: 18, color: c.accent),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '发现新版本 v${result.latest.versionName} · 点击更新',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: context.colors.text,
+                    color: c.text,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 1),
+              ),
+              IconButton(
+                tooltip: '忽略提示',
+                onPressed: onDismiss,
+                icon: Icon(Icons.close_rounded, size: 18, color: c.muted),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(36, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactPackTile extends StatelessWidget {
+  const _CompactPackTile({
+    required this.pack,
+    required this.onTap,
+    required this.onStart,
+  });
+
+  final WorkoutCoursePack pack;
+  final VoidCallback onTap;
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: c.panel,
+      borderRadius: BorderRadius.circular(AppRadius.lg),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        child: Container(
+          width: 196,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: c.line),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                pack.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                '${pack.exercises.length} 个动作 · 约 ${pack.estimatedMinutes} 分钟',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: c.muted,
+                  fontSize: 12,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+              const Spacer(),
+              Align(
+                alignment: Alignment.centerRight,
+                child: GestureDetector(
+                  onTap: onStart,
+                  child: Text(
+                    '直接开练 ›',
+                    style: TextStyle(
+                      color: c.accent,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RecentSessionTile extends StatelessWidget {
+  const _RecentSessionTile({required this.record, required this.onTap});
+
+  final WorkoutRecord record;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: c.panel,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          border: Border.all(color: c.line),
+        ),
+        child: Row(
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  '${record.completedAt.month}/${record.completedAt.day}',
                   style: TextStyle(
-                    color: context.colors.muted,
-                    fontSize: 11,
+                    color: c.accent,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
                     fontFeatures: AppTextStyles.tabular,
                   ),
                 ),
               ],
             ),
-          ),
-        ],
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    record.planTitle ?? '训练记录',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    '${_durationLabel(record.durationSeconds)} · ${record.completedSets} 组',
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 12,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, color: c.muted),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 String homeDateLabel(DateTime date) {
@@ -1889,461 +1878,13 @@ String homeDateLabel(DateTime date) {
   return '${date.month}月${date.day}日 · ${weekdays[date.weekday - 1]}';
 }
 
-class _CheckInCard extends StatelessWidget {
-  const _CheckInCard({
-    required this.controller,
-    required this.loading,
-    required this.selectedMinutes,
-    required this.selectedEnergy,
-    required this.avoidedFocus,
-    required this.onMinutesChanged,
-    required this.onEnergyChanged,
-    required this.onToggleAvoid,
-    required this.onVoice,
-    required this.onClose,
-    required this.onGenerate,
-  });
-
-  final TextEditingController controller;
-  final bool loading;
-  final int? selectedMinutes;
-  final int selectedEnergy;
-  final Set<String> avoidedFocus;
-  final ValueChanged<int> onMinutesChanged;
-  final ValueChanged<int> onEnergyChanged;
-  final ValueChanged<String> onToggleAvoid;
-  final VoidCallback onVoice;
-  final VoidCallback onClose;
-  final VoidCallback onGenerate;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 16),
-    decoration: BoxDecoration(
-      border: Border.symmetric(
-        horizontal: BorderSide(color: context.colors.line),
-      ),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              '今天的状态',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-            ),
-            Row(
-              children: [
-                IconButton(
-                  onPressed: onVoice,
-                  tooltip: '语音输入',
-                  icon: Icon(
-                    Icons.mic_rounded,
-                    color: context.colors.accent,
-                    size: 20,
-                  ),
-                ),
-                TextButton(onPressed: onClose, child: const Text('收起')),
-              ],
-            ),
-          ],
-        ),
-        TextField(
-          controller: controller,
-          maxLines: 3,
-          decoration: InputDecoration(
-            hintText: '例如：今天 40 分钟，状态一般，不想练腿',
-            filled: true,
-            fillColor: context.colors.panelSoft,
-          ),
-        ),
-        const SizedBox(height: 14),
-        Text(
-          '可用时间',
-          style: TextStyle(
-            color: context.colors.muted,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [25, 40, 60, 75].map((min) {
-            return ChoiceChip(
-              label: Text('$min 分'),
-              visualDensity: VisualDensity.compact,
-              selected: selectedMinutes == min,
-              onSelected: (_) => onMinutesChanged(min),
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          '精力与避开部位',
-          style: TextStyle(
-            color: context.colors.muted,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            ChoiceChip(
-              label: const Text('偏累'),
-              visualDensity: VisualDensity.compact,
-              selected: selectedEnergy <= 2,
-              onSelected: (_) => onEnergyChanged(2),
-            ),
-            ChoiceChip(
-              label: const Text('正常'),
-              visualDensity: VisualDensity.compact,
-              selected: selectedEnergy == 3,
-              onSelected: (_) => onEnergyChanged(3),
-            ),
-            ChoiceChip(
-              label: const Text('很好'),
-              visualDensity: VisualDensity.compact,
-              selected: selectedEnergy >= 4,
-              onSelected: (_) => onEnergyChanged(4),
-            ),
-            FilterChip(
-              label: const Text('不练腿'),
-              visualDensity: VisualDensity.compact,
-              selected: avoidedFocus.contains('legs'),
-              onSelected: (_) => onToggleAvoid('legs'),
-            ),
-            FilterChip(
-              label: const Text('不做有氧'),
-              visualDensity: VisualDensity.compact,
-              selected: avoidedFocus.contains('cardio'),
-              onSelected: (_) => onToggleAvoid('cardio'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        FilledButton(
-          onPressed: loading ? null : onGenerate,
-          style: FilledButton.styleFrom(
-            backgroundColor: context.colors.accent,
-            foregroundColor: Colors.white,
-          ),
-          child: Text(loading ? '正在生成…' : '生成计划  →'),
-        ),
-      ],
-    ),
-  );
-}
-
-class _ResumeSessionCard extends StatelessWidget {
-  const _ResumeSessionCard({
-    required this.session,
-    required this.onResume,
-    required this.onDiscard,
-  });
-
-  final ActiveWorkoutSession session;
-  final VoidCallback onResume;
-  final VoidCallback onDiscard;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.fromLTRB(14, 10, 0, 12),
-    decoration: BoxDecoration(
-      border: Border(
-        left: BorderSide(color: context.colors.accent, width: 2.5),
-      ),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '继续未完成训练',
-                style: TextStyle(
-                  color: context.colors.accent,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-            TextButton(
-              onPressed: onDiscard,
-              style: TextButton.styleFrom(
-                foregroundColor: context.colors.muted,
-                minimumSize: const Size(0, 30),
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: const Text('放弃', style: TextStyle(fontSize: 12)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 2),
-        Text(
-          '${session.plan.title} · 已完成 ${session.completedSets} 组',
-          style: TextStyle(
-            fontWeight: FontWeight.w800,
-            fontSize: 16,
-            color: context.colors.text,
-            fontFeatures: AppTextStyles.tabular,
-          ),
-        ),
-        const SizedBox(height: 12),
-        FilledButton(
-          onPressed: onResume,
-          style: FilledButton.styleFrom(
-            backgroundColor: context.colors.accent,
-            foregroundColor: Colors.white,
-          ),
-          child: const Text('继续训练  →'),
-        ),
-      ],
-    ),
-  );
-}
-
-class _ReuseIntentStrip extends StatelessWidget {
-  const _ReuseIntentStrip({
-    required this.intent,
-    required this.loading,
-    required this.onReuse,
-    required this.onEdit,
-  });
-
-  final TrainingIntent intent;
-  final bool loading;
-  final VoidCallback onReuse;
-  final VoidCallback onEdit;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 10),
-    decoration: BoxDecoration(
-      border: Border(top: BorderSide(color: context.colors.line)),
-    ),
-    child: Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '上次安排',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: context.colors.muted,
-                ),
-              ),
-              Text(
-                intent.summary,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: context.colors.text,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-        TextButton(
-          onPressed: onEdit,
-          style: TextButton.styleFrom(minimumSize: const Size(44, 36)),
-          child: const Text('修改', style: TextStyle(fontSize: 13)),
-        ),
-        TextButton(
-          onPressed: loading ? null : onReuse,
-          style: TextButton.styleFrom(
-            foregroundColor: context.colors.accent,
-            minimumSize: const Size(44, 36),
-          ),
-          child: const Text('复用', style: TextStyle(fontSize: 13)),
-        ),
-      ],
-    ),
-  );
-}
-
-class _TodayRecord extends StatelessWidget {
-  const _TodayRecord({
-    required this.sets,
-    required this.seconds,
-    required this.onOpen,
-  });
-  final int sets;
-  final int seconds;
-  final VoidCallback onOpen;
-
-  @override
-  Widget build(BuildContext context) => InkWell(
-    key: const Key('today_record'),
-    onTap: onOpen,
-    child: Container(
-      padding: const EdgeInsets.fromLTRB(14, 14, 0, 14),
-      decoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: context.colors.sage, width: 2.5),
-          bottom: BorderSide(color: context.colors.line),
-        ),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.check_circle_rounded, color: context.colors.sage, size: 22),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '今日训练已完成',
-                  style: TextStyle(
-                    color: context.colors.sage,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 16,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${_durationLabel(seconds)} · $sets 个有效组',
-                  style: TextStyle(
-                    color: context.colors.text,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: AppTextStyles.tabular,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Icon(Icons.chevron_right_rounded, color: context.colors.sage),
-        ],
-      ),
-    ),
-  );
-}
-
-class _LastSession extends StatelessWidget {
-  const _LastSession({required this.record, required this.onOpen});
-
-  final WorkoutRecord? record;
-  final VoidCallback? onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    if (record == null) {
-      return Container(
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: context.colors.line)),
-        ),
-        child: Text(
-          '还没有训练记录。完成第一次训练后，这里会显示真实数据。',
-          style: TextStyle(color: context.colors.muted, fontSize: 14, height: 1.5),
-        ),
-      );
-    }
-    final value = record!;
-    final muscles = value.completedSetsByExercise.keys
-        .map(muscleForExercise)
-        .where((m) => m != '有氧' && m != '全身')
-        .toSet();
-    final subtitle = value.headline?.trim().isNotEmpty == true
-        ? value.headline!
-        : muscles.isNotEmpty
-        ? '覆盖：${muscles.take(4).join('、')}'
-        : '点击查看本次训练复盘';
-
-    return InkWell(
-      onTap: onOpen,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        decoration: BoxDecoration(
-          border: Border.symmetric(
-            horizontal: BorderSide(color: context.colors.line),
-          ),
-        ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 44,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    '${value.completedAt.day}',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: context.colors.text,
-                      fontFeatures: AppTextStyles.tabular,
-                      height: 1.05,
-                    ),
-                  ),
-                  Text(
-                    '${value.completedAt.month}月',
-                    style: TextStyle(
-                      color: context.colors.muted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    value.planTitle ?? '训练记录',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 15,
-                      color: context.colors.text,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${_durationLabel(value.durationSeconds)} · ${value.completedSets} 组 · ${value.completedSetsByExercise.length} 个动作',
-                    style: TextStyle(
-                      color: context.colors.muted,
-                      fontSize: 12,
-                      fontFeatures: AppTextStyles.tabular,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: context.colors.muted, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right_rounded, color: context.colors.muted),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 bool _isSameDay(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
 
-String _durationLabel(int seconds) =>
-    seconds < 60 ? '不足 1 分钟' : '${seconds ~/ 60} 分钟';
+String _durationLabel(int seconds) {
+  if (seconds < 60) return '$seconds 秒';
+  final min = seconds ~/ 60;
+  final rem = seconds % 60;
+  if (min < 10 && rem > 0) return '$min 分 $rem 秒';
+  return '$min 分钟';
+}

@@ -823,20 +823,23 @@ class _StackedCardDeckState extends State<StackedCardDeck>
       left: 0,
       right: 0,
       top: top,
-      child: IgnorePointer(
-        ignoring: !cardInteractive,
-        child: Opacity(
-          opacity: opacity,
-          child: Transform.scale(
-            scale: scale,
-            alignment: Alignment.topCenter,
-            child: !_expanded && index == 0
-                ? GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: _toggle,
-                    child: child,
-                  )
-                : child,
+      child: ExcludeSemantics(
+        excluding: !_expanded && index > 0,
+        child: IgnorePointer(
+          ignoring: !cardInteractive,
+          child: Opacity(
+            opacity: opacity,
+            child: Transform.scale(
+              scale: scale,
+              alignment: Alignment.topCenter,
+              child: !_expanded && index == 0
+                  ? GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: _toggle,
+                      child: child,
+                    )
+                  : child,
+            ),
           ),
         ),
       ),
@@ -1774,8 +1777,9 @@ class CircularRevealClipper extends CustomClipper<Path> {
       oldClipper.origin != origin || oldClipper.fraction != fraction;
 }
 
-/// Bottom-tab shell that reveals the newly selected tab outward in a circle
-/// from the exact finger tap position.
+/// Bottom-tab shell with crisp 150ms cross-fade transitions, preserved tab state,
+/// clean accessibility semantics, and an optional persistent overlay above the bar
+/// (used for the live minimized workout mini-bar).
 class CircularRevealTabScaffold extends StatefulWidget {
   const CircularRevealTabScaffold({
     super.key,
@@ -1783,12 +1787,14 @@ class CircularRevealTabScaffold extends StatefulWidget {
     this.initialIndex = 0,
     this.onTabChanged,
     this.controller,
+    this.bottomBarOverlay,
   });
 
   final List<CircularRevealTabItem> tabs;
   final int initialIndex;
   final ValueChanged<int>? onTabChanged;
   final CircularRevealTabController? controller;
+  final Widget? bottomBarOverlay;
 
   @override
   State<CircularRevealTabScaffold> createState() =>
@@ -1797,19 +1803,16 @@ class CircularRevealTabScaffold extends StatefulWidget {
 
 class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
     with SingleTickerProviderStateMixin {
-  final GlobalKey _stackKey = GlobalKey();
   late int _currentIndex = widget.initialIndex.clamp(
     0,
     math.max(0, widget.tabs.length - 1),
   );
   int? _previousIndex;
-  Offset? _revealOrigin;
   final Map<int, Widget> _builtTabs = {};
-  final Map<int, Offset> _lastTapGlobalByIndex = {};
 
-  late final AnimationController _revealController = AnimationController(
+  late final AnimationController _fadeController = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 420),
+    duration: const Duration(milliseconds: 150),
     value: 1.0,
   );
 
@@ -1817,7 +1820,7 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
   void initState() {
     super.initState();
     widget.controller?._attach(_switchTo);
-    _revealController.addStatusListener((status) {
+    _fadeController.addStatusListener((status) {
       if (status == AnimationStatus.completed && mounted) {
         setState(() {
           _previousIndex = null;
@@ -1838,51 +1841,29 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
   @override
   void dispose() {
     widget.controller?._detach();
-    _revealController.dispose();
+    _fadeController.dispose();
     super.dispose();
   }
 
   Widget _tabWidget(BuildContext context, int index) =>
       _builtTabs.putIfAbsent(index, () => widget.tabs[index].builder(context));
 
-  Offset _resolveLocalOrigin(int targetIndex, Offset? globalOrigin) {
-    final renderBox =
-        _stackKey.currentContext?.findRenderObject() as RenderBox?;
-    if (renderBox != null && renderBox.hasSize) {
-      if (globalOrigin != null) {
-        return renderBox.globalToLocal(globalOrigin);
-      }
-      final savedGlobal = _lastTapGlobalByIndex[targetIndex];
-      if (savedGlobal != null) {
-        return renderBox.globalToLocal(savedGlobal);
-      }
-      final slotWidth = renderBox.size.width / math.max(1, widget.tabs.length);
-      return Offset(
-        slotWidth * (targetIndex + 0.5),
-        renderBox.size.height,
-      );
-    }
-    return const Offset(200, 700);
-  }
-
   void _switchTo(int nextIndex, {Offset? globalOrigin}) {
     if (nextIndex < 0 || nextIndex >= widget.tabs.length) return;
     if (nextIndex == _currentIndex) return;
     HapticFeedback.selectionClick();
-    final localOrigin = _resolveLocalOrigin(nextIndex, globalOrigin);
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     setState(() {
       _previousIndex = disableAnimations ? null : _currentIndex;
       _currentIndex = nextIndex;
-      _revealOrigin = localOrigin;
     });
     widget.onTabChanged?.call(nextIndex);
 
     if (disableAnimations) {
-      _revealController.value = 1.0;
+      _fadeController.value = 1.0;
     } else {
-      _revealController.forward(from: 0.0);
+      _fadeController.forward(from: 0.0);
     }
   }
 
@@ -1890,78 +1871,64 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
   Widget build(BuildContext context) {
     final c = context.colors;
     final currentChild = _tabWidget(context, _currentIndex);
-    final isRevealing =
+    final isTransitioning =
         _previousIndex != null &&
         _previousIndex != _currentIndex &&
-        _revealController.value < 1.0;
+        _fadeController.value < 1.0;
 
-    return Scaffold(
-      body: Stack(
-        key: _stackKey,
-        fit: StackFit.expand,
-        children: [
-          // Keep previously visited inactive tabs alive offstage.
-          for (final entry in _builtTabs.entries)
-            if (entry.key != _currentIndex && entry.key != _previousIndex)
-              Offstage(offstage: true, child: entry.value),
-          // Previous visible tab underneath during circular reveal.
-          if (_previousIndex != null && _previousIndex != _currentIndex)
-            IgnorePointer(child: _tabWidget(context, _previousIndex!)),
-          // Current tab revealed outward from tap origin.
-          if (isRevealing)
-            AnimatedBuilder(
-              animation: _revealController,
-              builder: (context, child) {
-                final curved = Curves.easeOutCubic.transform(
-                  _revealController.value,
-                );
-                final origin = _revealOrigin ?? const Offset(200, 700);
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ClipPath(
-                      clipper: CircularRevealClipper(
-                        origin: origin,
-                        fraction: curved,
-                      ),
-                      child: child,
-                    ),
-                    IgnorePointer(
-                      child: CustomPaint(
-                        painter: _RevealWaveRingPainter(
-                          origin: origin,
-                          fraction: curved,
-                          color: c.accent,
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
-              child: currentChild,
-            )
-          else
-            currentChild,
-        ],
-      ),
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: c.panel,
-          border: Border(top: BorderSide(color: c.line)),
+    return PopScope(
+      canPop: _currentIndex == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _currentIndex != 0) {
+          _switchTo(0);
+        }
+      },
+      child: Scaffold(
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            for (final entry in _builtTabs.entries)
+              if (entry.key != _currentIndex && entry.key != _previousIndex)
+                Offstage(offstage: true, child: entry.value),
+            if (_previousIndex != null && _previousIndex != _currentIndex)
+              IgnorePointer(child: _tabWidget(context, _previousIndex!)),
+            if (isTransitioning)
+              FadeTransition(
+                opacity: CurvedAnimation(
+                  parent: _fadeController,
+                  curve: Curves.easeOutCubic,
+                ),
+                child: currentChild,
+              )
+            else
+              currentChild,
+          ],
         ),
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: 62,
-            child: Row(
-              children: [
-                for (var i = 0; i < widget.tabs.length; i++)
-                  Expanded(
-                    child: _buildTabButton(context, i, widget.tabs[i]),
+        bottomNavigationBar: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.bottomBarOverlay != null) widget.bottomBarOverlay!,
+            Container(
+              decoration: BoxDecoration(
+                color: c.background,
+                border: Border(top: BorderSide(color: c.line)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: SizedBox(
+                  height: 62,
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < widget.tabs.length; i++)
+                        Expanded(
+                          child: _buildTabButton(context, i, widget.tabs[i]),
+                        ),
+                    ],
                   ),
-              ],
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -1975,99 +1942,55 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
     final c = context.colors;
     final active = index == _currentIndex;
 
-    return Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: (event) {
-        _lastTapGlobalByIndex[index] = event.position;
-      },
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: (details) {
-          _lastTapGlobalByIndex[index] = details.globalPosition;
-        },
-        onTap: () => _switchTo(
-          index,
-          globalOrigin: _lastTapGlobalByIndex[index],
-        ),
-        child: Semantics(
-          button: true,
-          selected: active,
-          label: tab.label,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: active ? c.accentSoft : Colors.transparent,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Icon(
-                    active ? tab.activeIcon : tab.icon,
-                    size: 21,
-                    color: active ? c.accent : c.muted,
-                  ),
+    return Semantics(
+      button: true,
+      selected: active,
+      excludeSemantics: true,
+      label: tab.label,
+      child: InkWell(
+        onTap: () => _switchTo(index),
+        splashColor: c.accent.withValues(alpha: 0.08),
+        highlightColor: Colors.transparent,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AnimatedContainer(
+                duration: AppMotion.short,
+                curve: Curves.easeOutCubic,
+                width: active ? 6 : 0,
+                height: active ? 6 : 0,
+                margin: EdgeInsets.only(bottom: active ? 3 : 0),
+                decoration: BoxDecoration(
+                  color: c.accent,
+                  shape: BoxShape.circle,
                 ),
-                const SizedBox(height: 2),
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      tab.label,
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-                        color: active ? c.accent : c.muted,
-                      ),
+              ),
+              Icon(
+                active ? tab.activeIcon : tab.icon,
+                size: 20,
+                color: active ? c.text : c.muted,
+              ),
+              const SizedBox(height: 2),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    tab.label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: active ? FontWeight.w800 : FontWeight.w500,
+                      color: active ? c.text : c.muted,
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
-}
-
-class _RevealWaveRingPainter extends CustomPainter {
-  const _RevealWaveRingPainter({
-    required this.origin,
-    required this.fraction,
-    required this.color,
-  });
-
-  final Offset origin;
-  final double fraction;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final radius = CircularRevealClipper.maxRadiusFor(size, origin) * fraction;
-    final alpha = ((1.0 - fraction) * 0.45).clamp(0.0, 0.45);
-    if (alpha <= 0.01) return;
-    canvas.drawCircle(
-      origin,
-      radius,
-      Paint()
-        ..color = color.withValues(alpha: alpha)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0 + (1.0 - fraction) * 3.0,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _RevealWaveRingPainter oldDelegate) =>
-      oldDelegate.origin != origin ||
-      oldDelegate.fraction != fraction ||
-      oldDelegate.color != color;
 }

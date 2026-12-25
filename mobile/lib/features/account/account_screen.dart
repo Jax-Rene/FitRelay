@@ -53,6 +53,7 @@ class _AccountScreenState extends State<AccountScreen>
   HealthConnectStatus _healthStatus = HealthConnectStatus.unavailable;
   HealthSnapshot? _healthSnapshot;
   bool _syncingHealth = false;
+  bool _weatherSyncEnabled = false;
 
   @override
   void initState() {
@@ -104,6 +105,7 @@ class _AccountScreenState extends State<AccountScreen>
       _healthService.cachedSummary(),
       _store.loadExercisePreferences(),
       _store.loadCoursePacks(),
+      _store.loadWeatherSyncEnabled(),
     ]);
     if (!mounted) return;
     final prefs = results[2] as SharedPreferences;
@@ -123,7 +125,25 @@ class _AccountScreenState extends State<AccountScreen>
       _healthSnapshot = results[5] as HealthSnapshot?;
       _exercisePrefs = results[6] as ExercisePreferences;
       _coursePackCount = (results[7] as List).length;
+      _weatherSyncEnabled = results[8] as bool;
     });
+  }
+
+  Future<void> _toggleWeatherSync(bool next) async {
+    AppHaptics.selection();
+    setState(() => _weatherSyncEnabled = next);
+    await _store.saveWeatherSyncEnabled(next);
+  }
+
+  void _openAdvancedConnectionPage() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => _AdvancedConnectionScreen(
+          maskedApiKey: _maskedApiKey,
+          baseUrl: ApiClient.productionBaseUrl,
+        ),
+      ),
+    );
   }
 
   Future<void> _authorizeHealth() async {
@@ -664,7 +684,7 @@ class _AccountScreenState extends State<AccountScreen>
                                         ? null
                                         : _syncHealthNow,
                                     style: FilledButton.styleFrom(
-                                      backgroundColor: context.colors.indigo,
+                                      backgroundColor: context.colors.accent,
                                       foregroundColor: Colors.white,
                                       minimumSize: const Size.fromHeight(44),
                                     ),
@@ -681,7 +701,7 @@ class _AccountScreenState extends State<AccountScreen>
                                   child: FilledButton(
                                     onPressed: _authorizeHealth,
                                     style: FilledButton.styleFrom(
-                                      backgroundColor: context.colors.indigo,
+                                      backgroundColor: context.colors.accent,
                                       foregroundColor: Colors.white,
                                       minimumSize: const Size.fromHeight(44),
                                     ),
@@ -911,9 +931,9 @@ class _AccountScreenState extends State<AccountScreen>
                                   child: Builder(
                                     builder: (context) {
                                       final option = const [
-                                        (mode: ThemeMode.system, label: '跟随系统'),
-                                        (mode: ThemeMode.light, label: '浅色'),
                                         (mode: ThemeMode.dark, label: '深色'),
+                                        (mode: ThemeMode.light, label: '浅色'),
+                                        (mode: ThemeMode.system, label: '跟随系统'),
                                       ][i];
                                       final active = currentMode == option.mode;
                                       return TactilePress(
@@ -977,11 +997,25 @@ class _AccountScreenState extends State<AccountScreen>
                     ),
                   ),
                   Divider(height: 1, color: context.colors.line),
-                  _SettingsRow(title: '当前 API Key', value: _maskedApiKey),
-                  Divider(height: 1, color: context.colors.line),
-                  const _SettingsRow(
-                    title: '服务端地址',
-                    subtitle: ApiClient.productionBaseUrl,
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      '本地天气参考',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: context.colors.text,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '开启后仅在首页获取当地天气，关闭时绝不请求定位',
+                      style: TextStyle(
+                        color: context.colors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                    value: _weatherSyncEnabled,
+                    onChanged: _toggleWeatherSync,
                   ),
                   Divider(height: 1, color: context.colors.line),
                   _SettingsRow(
@@ -997,6 +1031,16 @@ class _AccountScreenState extends State<AccountScreen>
                             color: context.colors.muted,
                           ),
                     onTap: _checkingUpdate ? null : _checkForUpdate,
+                  ),
+                  Divider(height: 1, color: context.colors.line),
+                  _SettingsRow(
+                    title: '高级与连接',
+                    subtitle: '访问密钥与服务连接信息',
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: context.colors.muted,
+                    ),
+                    onTap: _openAdvancedConnectionPage,
                   ),
                   Divider(height: 1, color: context.colors.line),
                 ],
@@ -1048,8 +1092,38 @@ class _AccountScreenState extends State<AccountScreen>
                   Navigator.of(context).popUntil((route) => route.isFirst);
                 }
               },
-              child: const Text('退出并更换 API Key'),
+              child: const Text('退出并更换访问密钥'),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AdvancedConnectionScreen extends StatelessWidget {
+  const _AdvancedConnectionScreen({
+    required this.maskedApiKey,
+    required this.baseUrl,
+  });
+
+  final String maskedApiKey;
+  final String baseUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Scaffold(
+      appBar: AppBar(title: const Text('高级与连接')),
+      body: SafeArea(
+        top: false,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+          children: [
+            _SettingsRow(title: '当前访问密钥', value: maskedApiKey),
+            Divider(height: 1, color: c.line),
+            _SettingsRow(title: '服务端地址', subtitle: baseUrl),
+            Divider(height: 1, color: c.line),
           ],
         ),
       ),

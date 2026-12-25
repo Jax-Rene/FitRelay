@@ -44,11 +44,11 @@ class ParsedCheckIn {
       .where((area) => area.isNotEmpty)
       .toList();
 
-  Map<String, dynamic> toCheckInJson(int daysSinceLastWorkout) => {
+  Map<String, dynamic> toCheckInJson(int? daysSinceLastWorkout) => {
     'raw_text': rawText,
     'available_minutes': availableMinutes,
     'energy_level': energyLevel,
-    'days_since_last_workout': daysSinceLastWorkout,
+    'days_since_last_workout': ?daysSinceLastWorkout,
     'pain': pain,
     'wanted_focus': wantedFocus,
     'avoided_focus': avoidedFocus,

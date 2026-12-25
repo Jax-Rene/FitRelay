@@ -25,15 +25,14 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('第 1 组，共 3 组'), findsOneWidget);
+    expect(find.text('第 1 组 / 共 3 组'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('调整本动作'));
-    await tester.tap(find.text('调整本动作'));
+    await tester.tap(find.text('调整'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('减少一组'));
+    await tester.tap(find.text('− 减一组'));
     await tester.pumpAndSettle();
 
-    expect(find.text('第 1 组，共 2 组'), findsOneWidget);
+    expect(find.text('第 1 组 / 共 2 组'), findsOneWidget);
     final saved = await FitRelayStore().loadActiveSession();
     expect(saved?.completedSets, 0);
   });
@@ -79,7 +78,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('继续未完成训练'), findsOneWidget);
+    expect(find.textContaining('还在进行中'), findsOneWidget);
     expect(find.textContaining('已完成 1 组'), findsOneWidget);
     expect(find.text('继续训练  →'), findsOneWidget);
   });
@@ -97,26 +96,25 @@ void main() {
       ),
     );
     await tester.pump();
-    // Complete 1 set of exercise 1 (leg_press), dismiss rest sheet.
-    await tester.ensureVisible(find.text('完成本组'));
-    await tester.tap(find.text('完成本组'));
+    // Complete 1 set of exercise 1 (leg_press), dismiss rest overlay.
+    await tester.tap(find.byKey(const ValueKey('complete_set_button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('跳过休息'));
+    await tester.tap(find.text('休息 · 点击任意处跳过'));
     await tester.pumpAndSettle();
-    expect(find.text('第 2 组，共 3 组'), findsOneWidget);
+    expect(find.text('第 2 组 / 共 3 组'), findsOneWidget);
 
     // Switch to exercise 2 and back to exercise 1.
-    await tester.tap(find.text('全部动作 ≡'));
+    await tester.tap(find.text('全部'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('器械推胸'));
     await tester.pumpAndSettle();
-    expect(find.text('第 1 组，共 3 组'), findsOneWidget);
+    expect(find.text('第 1 组 / 共 3 组'), findsOneWidget);
 
-    await tester.tap(find.text('全部动作 ≡'));
+    await tester.tap(find.text('全部'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('腿举'));
     await tester.pumpAndSettle();
-    expect(find.text('第 2 组，共 3 组'), findsOneWidget);
+    expect(find.text('第 2 组 / 共 3 组'), findsOneWidget);
   });
 }
 

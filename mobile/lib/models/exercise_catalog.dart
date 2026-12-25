@@ -449,8 +449,83 @@ String exerciseImageAsset(String slug) =>
     catalogEntryForSlug(slug)?.images.first ??
     exerciseAssets['leg_press']!;
 
+const _commonChineseNameByKeyword = <String, String>{
+  'dumbbell bench seated press': '坐姿哑铃推举',
+  'dumbbell seated shoulder press': '坐姿哑铃肩推',
+  'dumbbell lateral raise': '哑铃侧平举',
+  'cable seated row': '坐姿绳索划船',
+  'seated cable row': '坐姿绳索划船',
+  'stationary bike walk': '固定单车有氧',
+  'stationary bike': '固定单车有氧',
+  'dumbbell alternate biceps curl': '交替哑铃弯举',
+  'dumbbell bicep curl': '哑铃二头弯举',
+  'dumbbell hammer curl': '哑铃锤式弯举',
+  'cable pushdown': '绳索三头下压',
+  'cable triceps pushdown': '绳索三头下压',
+  'triceps pushdown': '绳索三头下压',
+  'cable lat pulldown': '高位下拉',
+  'lever seated leg curl': '坐姿腿弯举',
+  'lever leg extension': '器械腿屈伸',
+  'sled 45 leg press': '45° 倒蹬腿举',
+  'dumbbell goblet squat': '哑铃高脚杯深蹲',
+  'dumbbell romanian deadlift': '哑铃罗马尼亚硬拉',
+  'barbell bench press': '杠铃卧推',
+  'barbell curl': '杠铃弯举',
+  'cable face pull': '绳索面拉',
+  'incline dumbbell press': '上斜哑铃卧推',
+  'plank': '平板支撑',
+  'dead bug': '死虫核心稳定',
+  'glute bridge': '臀桥',
+  'lever chest press': '器械推胸',
+  'lever seated row': '坐姿器械划船',
+  'lever shoulder press': '器械坐姿肩推',
+  'lever pec deck fly': '蝴蝶机夹胸',
+  'walking on incline treadmill': '跑步机坡度快走',
+  'elliptical': '椭圆机有氧',
+};
+
+bool hasChineseCharacters(String text) =>
+    RegExp(r'[\u4e00-\u9fff]').hasMatch(text);
+
+bool isObscureExerciseName(String name) {
+  final lower = name.toLowerCase();
+  return lower.contains('spell caster') ||
+      lower.contains('zercher') ||
+      lower.contains('jefferson') ||
+      lower.contains('bradford') ||
+      lower.contains('arm blaster');
+}
+
+String? _localizedChineseName(String rawName) {
+  if (hasChineseCharacters(rawName)) return rawName;
+  final lower = rawName.trim().toLowerCase();
+  final exact = _commonChineseNameByKeyword[lower];
+  if (exact != null) return exact;
+  for (final entry in _commonChineseNameByKeyword.entries) {
+    if (lower.startsWith(entry.key)) return entry.value;
+  }
+  return null;
+}
+
+bool hasChineseDisplayName(ExerciseCatalogEntry entry) =>
+    _localizedChineseName(entry.name) != null;
+
+String exerciseDisplayNameForEntry(ExerciseCatalogEntry entry) =>
+    _localizedChineseName(entry.name) ?? entry.name;
+
+String exerciseDisplayName(String slug, {String? fallbackName}) {
+  final canonical = exerciseNames[slug];
+  if (canonical != null) return canonical;
+  final entry = catalogEntryForSlug(slug);
+  if (entry != null) return exerciseDisplayNameForEntry(entry);
+  if (fallbackName != null && fallbackName.trim().isNotEmpty) {
+    return _localizedChineseName(fallbackName) ?? fallbackName.trim();
+  }
+  return slug;
+}
+
 String exerciseNameForSlug(String slug) =>
-    catalogEntryForSlug(slug)?.name ?? exerciseNames[slug] ?? slug;
+    exerciseDisplayName(slug);
 
 bool isCardioExercise(String slug) {
   if (slug == 'incline_treadmill_walk' || slug == 'elliptical') return true;
@@ -642,7 +717,8 @@ List<String> selectCandidateExerciseSlugs({
   int score(ExerciseCatalogEntry entry) {
     var s = 0;
     if (frequentSlugs.contains(entry.slug)) s += 40;
-    if (curatedSlugs.contains(entry.slug)) s += 20;
+    if (curatedSlugs.contains(entry.slug)) s += 30;
+    if (hasChineseDisplayName(entry)) s += 22;
     if (preferMachine && entry.equipment == ExerciseEquipment.machine) s += 15;
     if (!preferMachine &&
         (entry.equipment == ExerciseEquipment.machine ||
@@ -652,6 +728,7 @@ List<String> selectCandidateExerciseSlugs({
     }
     if (entry.level.contains('入门') || entry.level.contains('新手')) s += 4;
     if (wantedMuscles.contains(entry.muscle)) s += 10;
+    if (isObscureExerciseName(entry.name)) s -= 50;
     return s;
   }
 

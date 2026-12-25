@@ -183,7 +183,10 @@ class _KimoBubbleWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.colors;
     return Semantics(
-      label: '打开 Kimo 教练对话',
+      container: true,
+      explicitChildNodes: false,
+      excludeSemantics: true,
+      label: memoryCount > 0 ? '打开 Kimo 教练对话，已记住 $memoryCount 条偏好' : '打开 Kimo 教练对话',
       button: true,
       child: Material(
         color: Colors.transparent,

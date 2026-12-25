@@ -105,7 +105,7 @@ void main() {
   });
 
   group('2. Linked Check-off in WorkoutScreen', () {
-    testWidgets('checking set pill updates ring percent, count, and header tint', (
+    testWidgets('completing a set advances segmented progress and enters full-screen rest', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(430, 900));
@@ -119,28 +119,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      Color headerColor() {
-        final container = tester.widget<AnimatedContainer>(
-          find.descendant(
-            of: find.byKey(const ValueKey('workout_linked_header')),
-            matching: find.byType(AnimatedContainer),
-          ),
-        );
-        return (container.decoration as BoxDecoration).color!;
-      }
+      expect(find.text('第 1 组 / 共 3 组'), findsOneWidget);
 
-      final initialColor = headerColor();
-      expect(find.text('0%'), findsOneWidget);
-      expect(find.text('第 1 组，共 3 组'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('check_set_pill_1')));
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('跳过休息'));
+      expect(find.text('休息 · 点击任意处跳过'), findsOneWidget);
+
+      await tester.tap(find.text('休息 · 点击任意处跳过'));
       await tester.pumpAndSettle();
 
-      expect(find.text('第 2 组，共 3 组'), findsOneWidget);
-      expect(find.text('0%'), findsNothing);
-      expect(headerColor(), isNot(equals(initialColor)));
+      expect(find.text('第 2 组 / 共 3 组'), findsOneWidget);
     });
   });
 
@@ -232,8 +220,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(SnapTimelineCards), findsOneWidget);
+      // HistoryScreen defaults to scannable List view and toggles cleanly into SnapTimelineCards.
       expect(find.text('圣诞推胸'), findsOneWidget);
+      await tester.tap(find.text('时间线'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnapTimelineCards), findsOneWidget);
       expect(find.text('1'), findsOneWidget);
 
       await tester.drag(
@@ -247,7 +239,7 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('2'), findsOneWidget);
 
-      // PlanScreen toggle into 节奏卡 mode.
+      // PlanScreen displays Direction B vertical timeline without redundant mode switch.
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light,
@@ -255,10 +247,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('节奏卡'));
-      await tester.pumpAndSettle();
-      expect(find.byType(SnapTimelineCards), findsOneWidget);
-      expect(find.text('列表'), findsOneWidget);
+      expect(find.text('为什么这样排'), findsOneWidget);
     });
   });
 
@@ -352,8 +341,8 @@ void main() {
         expect(tester.takeException(), isNull);
 
         await tester.tap(find.text('课程'));
-        await tester.pump(const Duration(milliseconds: 140));
-        expect(find.byType(ClipPath), findsWidgets);
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(find.byType(FadeTransition), findsWidgets);
         await tester.pumpAndSettle();
         expect(find.text('课程包'), findsWidgets);
         expect(tester.takeException(), isNull);
