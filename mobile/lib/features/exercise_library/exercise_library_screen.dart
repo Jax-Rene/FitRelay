@@ -434,23 +434,20 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                   itemCount: results.length,
                   separatorBuilder: (_, _) =>
                       Divider(height: 1, color: context.colors.line),
-                  itemBuilder: (context, index) => StaggeredEntrance(
-                    index: index,
-                    child: TactilePress(
-                      haptic: true,
-                      child: _ExerciseCard(
-                        entry: results[index],
-                        selected: results[index].slug == widget.currentSlug,
-                        isFrequent: _prefs.isFrequent(results[index].slug),
-                        usageCount: _prefs.usageCount(results[index].slug),
-                        isDisliked: _prefs.isDisliked(results[index].slug),
-                        preset: _presets[results[index].slug],
-                        capability: _capabilities[results[index].slug],
-                        onTap: () => _showDetails(results[index]),
-                        onSelect: widget.selectionMode
-                            ? () => Navigator.pop(context, results[index])
-                            : null,
-                      ),
+                  itemBuilder: (context, index) => TactilePress(
+                    haptic: true,
+                    child: _ExerciseCard(
+                      entry: results[index],
+                      selected: results[index].slug == widget.currentSlug,
+                      isFrequent: _prefs.isFrequent(results[index].slug),
+                      usageCount: _prefs.usageCount(results[index].slug),
+                      isDisliked: _prefs.isDisliked(results[index].slug),
+                      preset: _presets[results[index].slug],
+                      capability: _capabilities[results[index].slug],
+                      onTap: () => _showDetails(results[index]),
+                      onSelect: widget.selectionMode
+                          ? () => Navigator.pop(context, results[index])
+                          : null,
                     ),
                   ),
                 ),
@@ -1471,6 +1468,11 @@ class _ExerciseAssetImage extends StatelessWidget {
     semanticLabel: excludeFromSemantics ? null : semanticLabel,
     frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
       if (wasSynchronouslyLoaded) return child;
+      if (compact) {
+        return frame == null
+            ? _ExerciseImagePlaceholder(compact: compact)
+            : child;
+      }
       return AnimatedSwitcher(
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero

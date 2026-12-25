@@ -6,6 +6,7 @@ import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
+import '../exercise_library/exercise_library_screen.dart';
 import '../summary/summary_screen.dart';
 
 class HistoryScreen extends StatefulWidget {
@@ -22,7 +23,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late List<WorkoutRecord> _records = List.of(widget.records);
   Map<String, ExerciseCapability> _capabilities = const {};
-  bool _timelineView = true;
+  bool _timelineView = false;
   int _focusedIndex = 0;
 
   @override
@@ -268,51 +269,69 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           ? ' · ${cap.typicalEffort!.label}'
                           : '';
 
-                      return StaggeredEntrance(
-                        index: index,
+                      return InkWell(
+                        onTap: () {
+                          final entry = catalogEntryForSlug(cap.exerciseSlug);
+                          if (entry == null) return;
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => ExerciseDetailScreen(
+                                entry: entry,
+                                store: _store,
+                                closeLabel: '返回记录',
+                              ),
+                            ),
+                          );
+                        },
                         child: Container(
                           padding: const EdgeInsets.symmetric(vertical: 14),
-                        decoration: BoxDecoration(
-                          border: Border(
-                            bottom: BorderSide(color: context.colors.line),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(color: context.colors.line),
+                            ),
                           ),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    exerciseNameForSlug(cap.exerciseSlug),
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 15,
-                                      color: context.colors.text,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      exerciseNameForSlug(cap.exerciseSlug),
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 15,
+                                        color: context.colors.text,
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    '$loadLabel kg × ${cap.lastReps} 次$effortLabel · ${date.month}/${date.day}',
-                                    style: TextStyle(
-                                      color: context.colors.muted,
-                                      fontSize: 12,
-                                      fontFeatures: AppTextStyles.tabular,
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      '$loadLabel kg × ${cap.lastReps} 次$effortLabel · ${date.month}/${date.day}',
+                                      style: TextStyle(
+                                        color: context.colors.muted,
+                                        fontSize: 12,
+                                        fontFeatures: AppTextStyles.tabular,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                            Text(
-                              muscleForExercise(cap.exerciseSlug),
-                              style: TextStyle(
-                                color: context.colors.accent,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
+                              Text(
+                                muscleForExercise(cap.exerciseSlug),
+                                style: TextStyle(
+                                  color: context.colors.accent,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
+                              const SizedBox(width: 6),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: context.colors.muted,
+                              ),
+                            ],
+                          ),
                         ),
                       );
                     },
@@ -325,8 +344,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
 }
 
 String _durationLabel(int seconds) {
-  if (seconds < 60) return '不足 1 分钟';
-  return '${seconds ~/ 60} 分钟';
+  if (seconds < 60) return '$seconds 秒';
+  final m = seconds ~/ 60;
+  final s = seconds % 60;
+  if (m < 10 && s > 0) return '$m 分 $s 秒';
+  return '$m 分钟';
 }
 
 extension _HistoryScreenCards on _HistoryScreenState {

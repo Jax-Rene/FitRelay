@@ -231,6 +231,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('替换动作'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('浏览全部动作库  ›'));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilterChip, '哑铃'));
     await tester.pumpAndSettle();
     final selectDumbbellBenchPress = find.byTooltip('选择 哑铃卧推');
@@ -241,6 +243,6 @@ void main() {
 
     expect(find.text('器械推胸'), findsNothing);
     expect(find.text('哑铃卧推'), findsWidgets);
-    expect(find.text('已换成哑铃卧推'), findsOneWidget);
+    expect(find.text('已换成 哑铃卧推'), findsOneWidget);
   });
 }

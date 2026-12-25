@@ -342,7 +342,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('4 组 × 12 次 · 休 90 秒'), findsOneWidget);
+        expect(find.text('4 组 × 12 次 · 30 kg · 休 90 秒'), findsOneWidget);
 
         // Edit sets +1 and load +5 on machine_chest_press
         await tester.tap(find.byTooltip('调整器械推胸'));
@@ -365,6 +365,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('替换动作'));
         await tester.pumpAndSettle();
+        await tester.tap(find.text('浏览全部动作库  ›'));
+        await tester.pumpAndSettle();
         await tester.tap(find.widgetWithText(FilterChip, '哑铃'));
         await tester.pumpAndSettle();
         final selectDb = find.byTooltip('选择 哑铃卧推');
@@ -374,8 +376,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('哑铃卧推'), findsWidgets);
-        expect(find.text('5 组 × 12 次 · 休 90 秒'), findsOneWidget);
-        expect(find.text('当前设定 16 kg'), findsOneWidget);
+        expect(find.text('5 组 × 12 次 · 16 kg · 休 90 秒'), findsOneWidget);
       },
     );
 
@@ -416,22 +417,20 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('第 1 组，共 4 组'), findsOneWidget);
-        expect(find.text('目标 12 次'), findsOneWidget);
+        expect(find.text('第 1 组 / 共 4 组'), findsOneWidget);
         expect(find.text('12'), findsOneWidget);
 
         // Increase weight by +5 kg
-        await tester.tap(find.byIcon(Icons.add_rounded).first);
+        await tester.tap(find.byKey(const ValueKey('weight_plus_button')));
         await tester.pumpAndSettle();
         expect(find.text('35'), findsOneWidget);
 
-        // Increase set count via menu
-        await tester.ensureVisible(find.text('调整本动作'));
-        await tester.tap(find.text('调整本动作'));
+        // Increase set count via unified adjust sheet
+        await tester.tap(find.text('调整'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('增加一组'));
+        await tester.tap(find.text('＋ 加一组（现 4 组）'));
         await tester.pumpAndSettle();
-        expect(find.text('第 1 组，共 5 组'), findsOneWidget);
+        expect(find.text('第 1 组 / 共 5 组'), findsOneWidget);
 
         final presets = await store.loadExercisePresets();
         expect(presets['machine_chest_press']?.loadKg, 35);

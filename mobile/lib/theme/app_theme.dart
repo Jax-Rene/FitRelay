@@ -3,27 +3,78 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Unified 4pt spacing tokens for FitRelay Design System.
+abstract final class AppSpacing {
+  static const double xxs = 4;
+  static const double xs = 8;
+  static const double sm = 12;
+  static const double md = 16;
+  static const double lg = 20;
+  static const double xl = 24;
+  static const double xxl = 32;
+}
+
+/// Unified corner radius tokens.
+abstract final class AppRadius {
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 24;
+  static const double pill = 999;
+}
+
+/// Unified motion duration and curve tokens.
+abstract final class AppMotion {
+  static const Duration instant = Duration(milliseconds: 100);
+  static const Duration short = Duration(milliseconds: 200);
+  static const Duration medium = Duration(milliseconds: 300);
+  static const Duration long = Duration(milliseconds: 400);
+
+  static const Curve standard = Curves.easeOutCubic;
+  static const Curve emphasized = Curves.easeInOutCubicEmphasized;
+  static const Curve decelerate = Curves.easeOutQuart;
+}
+
+/// Semantic haptic feedback vocabulary.
+abstract final class AppHaptics {
+  static void selection() => HapticFeedback.selectionClick();
+  static void setComplete() => HapticFeedback.mediumImpact();
+  static void warning() => HapticFeedback.vibrate();
+
+  static Future<void> restDone() async {
+    await HapticFeedback.heavyImpact();
+    await Future<void>.delayed(const Duration(milliseconds: 130));
+    await HapticFeedback.heavyImpact();
+  }
+
+  static Future<void> personalRecord() async {
+    await HapticFeedback.mediumImpact();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await HapticFeedback.lightImpact();
+  }
+}
+
 /// Backward-compatible light palette constants (prefer `context.colors` in widgets).
 abstract final class AppColors {
   static const background = Color(0xFFFAF8F4);
-  static const backgroundRaised = Color(0xFFF1ECE3);
-  static const panel = Color(0xFFFFFDF9);
-  static const panelSoft = Color(0xFFF5F0E7);
+  static const backgroundRaised = Color(0xFFF3EFE8);
+  static const panel = Color(0xFFFFFFFF);
+  static const panelSoft = Color(0xFFF3EFE8);
   static const ink = Color(0xFF1F1C18);
   static const text = Color(0xFF1F1C18);
-  static const obsidian = Color(0xFF1F1C18);
-  static const obsidianSurface = Color(0xFF2B2621);
-  static const obsidianLine = Color(0xFF423B34);
-  static const line = Color(0xFFEAE3D7);
+  static const obsidian = Color(0xFF121110);
+  static const obsidianSurface = Color(0xFF1C1A18);
+  static const obsidianLine = Color(0xFF2F2B27);
+  static const line = Color(0xFFECE6DC);
   static const lineStrong = Color(0xFFD6CEC0);
-  static const muted = Color(0xFF756E64);
+  static const muted = Color(0xFF5E574E);
 
   // Purposeful athletic color semantics
-  static const accent = Color(0xFFE85028);
-  static const accentSoft = Color(0xFFFFF1EC);
+  static const accent = Color(0xFFE8542C);
+  static const accentSoft = Color(0xFFFDEDE6);
   static const accentBorder = Color(0xFFFCD5C8);
-  static const sage = Color(0xFF1E9E63);
-  static const sageSoft = Color(0xFFEAF8F1);
+  static const sage = Color(0xFF1F9D63);
+  static const sageSoft = Color(0xFFE7F6EE);
   static const sageBorder = Color(0xFFBDE8D3);
   static const indigo = Color(0xFF5B6EF5);
   static const indigoSoft = Color(0xFFEEF0FF);
@@ -49,6 +100,14 @@ abstract final class AppShadows {
   static const List<BoxShadow> soft = [];
   static const List<BoxShadow> darkCard = [];
   static const List<BoxShadow> darkSoft = [];
+  static const List<BoxShadow> floatingBar = [
+    BoxShadow(
+      color: Color(0x59000000),
+      blurRadius: 28,
+      spreadRadius: -6,
+      offset: Offset(0, 10),
+    ),
+  ];
 }
 
 abstract final class AppTextStyles {
@@ -59,11 +118,13 @@ abstract final class AppTextStyles {
 class AppPalette extends ThemeExtension<AppPalette> {
   const AppPalette({
     required this.background,
+    required this.focusBackground,
     required this.backgroundRaised,
     required this.panel,
     required this.panelSoft,
     required this.cardBorder,
     required this.text,
+    required this.textSecondary,
     required this.muted,
     required this.line,
     required this.lineStrong,
@@ -88,11 +149,13 @@ class AppPalette extends ThemeExtension<AppPalette> {
   });
 
   final Color background;
+  final Color focusBackground;
   final Color backgroundRaised;
   final Color panel;
   final Color panelSoft;
   final Color cardBorder;
   final Color text;
+  final Color textSecondary;
   final Color muted;
   final Color line;
   final Color lineStrong;
@@ -117,23 +180,25 @@ class AppPalette extends ThemeExtension<AppPalette> {
 
   Color get onText => isDark ? background : Colors.white;
   Color get barShadowColor =>
-      isDark ? const Color(0x55000000) : const Color(0x0F0F172A);
+      isDark ? const Color(0x66000000) : const Color(0x140F172A);
 
   static const light = AppPalette(
     background: Color(0xFFFAF8F4),
-    backgroundRaised: Color(0xFFF1ECE3),
-    panel: Color(0xFFFFFDF9),
-    panelSoft: Color(0xFFF5F0E7),
-    cardBorder: Color(0xFFE6DFD3),
+    focusBackground: Color(0xFFFAF8F4),
+    backgroundRaised: Color(0xFFF3EFE8),
+    panel: Color(0xFFFFFFFF),
+    panelSoft: Color(0xFFF3EFE8),
+    cardBorder: Color(0xFFECE6DC),
     text: Color(0xFF1F1C18),
-    muted: Color(0xFF756E64),
-    line: Color(0xFFEAE3D7),
+    textSecondary: Color(0xFF5E574E),
+    muted: Color(0xFF7A7166),
+    line: Color(0xFFECE6DC),
     lineStrong: Color(0xFFD6CEC0),
-    accent: Color(0xFFE85028),
-    accentSoft: Color(0xFFFFF1EC),
+    accent: Color(0xFFE8542C),
+    accentSoft: Color(0xFFFDEDE6),
     accentBorder: Color(0xFFFCD5C8),
-    sage: Color(0xFF1E9E63),
-    sageSoft: Color(0xFFEAF8F1),
+    sage: Color(0xFF1F9D63),
+    sageSoft: Color(0xFFE7F6EE),
     sageBorder: Color(0xFFBDE8D3),
     indigo: Color(0xFF5B6EF5),
     indigoSoft: Color(0xFFEEF0FF),
@@ -149,22 +214,25 @@ class AppPalette extends ThemeExtension<AppPalette> {
     isDark: false,
   );
 
+  /// Direction B ("专注教练" Focus Coach) dark-first palette.
   static const dark = AppPalette(
     background: Color(0xFF121110),
-    backgroundRaised: Color(0xFF25211D),
-    panel: Color(0xFF171513),
-    panelSoft: Color(0xFF1E1B18),
-    cardBorder: Color(0xFF2E2924),
+    focusBackground: Color(0xFF0E0D0C),
+    backgroundRaised: Color(0xFF26231F),
+    panel: Color(0xFF1C1A18),
+    panelSoft: Color(0xFF26231F),
+    cardBorder: Color(0xFF2F2B27),
     text: Color(0xFFF5F1EA),
-    muted: Color(0xFFA39B90),
-    line: Color(0xFF2A2622),
-    lineStrong: Color(0xFF423B34),
-    accent: Color(0xFFF0643E),
-    accentSoft: Color(0xFF2E1B16),
-    accentBorder: Color(0xFF5B2E22),
-    sage: Color(0xFF34C782),
-    sageSoft: Color(0xFF122B21),
-    sageBorder: Color(0xFF1F4F3B),
+    textSecondary: Color(0xFFB5ADA2),
+    muted: Color(0xFF978E83),
+    line: Color(0xFF2F2B27),
+    lineStrong: Color(0xFF423C36),
+    accent: Color(0xFFFF6A3D),
+    accentSoft: Color(0xFF3A1F15),
+    accentBorder: Color(0xFF613121),
+    sage: Color(0xFF3DD68C),
+    sageSoft: Color(0xFF132C20),
+    sageBorder: Color(0xFF1F4F39),
     indigo: Color(0xFF7C8CFF),
     indigoSoft: Color(0xFF1A1E36),
     indigoBorder: Color(0xFF313966),
@@ -182,11 +250,13 @@ class AppPalette extends ThemeExtension<AppPalette> {
   @override
   AppPalette copyWith({
     Color? background,
+    Color? focusBackground,
     Color? backgroundRaised,
     Color? panel,
     Color? panelSoft,
     Color? cardBorder,
     Color? text,
+    Color? textSecondary,
     Color? muted,
     Color? line,
     Color? lineStrong,
@@ -210,11 +280,13 @@ class AppPalette extends ThemeExtension<AppPalette> {
     bool? isDark,
   }) => AppPalette(
     background: background ?? this.background,
+    focusBackground: focusBackground ?? this.focusBackground,
     backgroundRaised: backgroundRaised ?? this.backgroundRaised,
     panel: panel ?? this.panel,
     panelSoft: panelSoft ?? this.panelSoft,
     cardBorder: cardBorder ?? this.cardBorder,
     text: text ?? this.text,
+    textSecondary: textSecondary ?? this.textSecondary,
     muted: muted ?? this.muted,
     line: line ?? this.line,
     lineStrong: lineStrong ?? this.lineStrong,
@@ -243,12 +315,14 @@ class AppPalette extends ThemeExtension<AppPalette> {
     if (other is! AppPalette) return this;
     return AppPalette(
       background: Color.lerp(background, other.background, t)!,
+      focusBackground: Color.lerp(focusBackground, other.focusBackground, t)!,
       backgroundRaised:
           Color.lerp(backgroundRaised, other.backgroundRaised, t)!,
       panel: Color.lerp(panel, other.panel, t)!,
       panelSoft: Color.lerp(panelSoft, other.panelSoft, t)!,
       cardBorder: Color.lerp(cardBorder, other.cardBorder, t)!,
       text: Color.lerp(text, other.text, t)!,
+      textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
       muted: Color.lerp(muted, other.muted, t)!,
       line: Color.lerp(line, other.line, t)!,
       lineStrong: Color.lerp(lineStrong, other.lineStrong, t)!,
@@ -287,7 +361,7 @@ extension AppPaletteContext on BuildContext {
 abstract final class AppThemeController {
   static const _prefsKey = 'app_theme_mode_v1';
   static final ValueNotifier<ThemeMode> mode = ValueNotifier<ThemeMode>(
-    ThemeMode.system,
+    ThemeMode.dark,
   );
 
   static Future<void> load() async {
@@ -295,8 +369,9 @@ abstract final class AppThemeController {
     final raw = prefs.getString(_prefsKey);
     mode.value = switch (raw) {
       'light' => ThemeMode.light,
+      'system' => ThemeMode.system,
       'dark' => ThemeMode.dark,
-      _ => ThemeMode.system,
+      _ => ThemeMode.dark,
     };
   }
 
@@ -353,16 +428,20 @@ abstract final class AppTheme {
           ),
           titleMedium: TextStyle(
             color: p.text,
-            fontSize: 16,
+            fontSize: 17,
             height: 1.35,
             fontWeight: FontWeight.w700,
             letterSpacing: -0.2,
           ),
           bodyLarge: TextStyle(color: p.text, fontSize: 15, height: 1.5),
-          bodyMedium: TextStyle(color: p.muted, fontSize: 14, height: 1.5),
+          bodyMedium: TextStyle(
+            color: p.textSecondary,
+            fontSize: 14,
+            height: 1.5,
+          ),
           bodySmall: TextStyle(color: p.muted, fontSize: 12, height: 1.4),
           labelLarge: const TextStyle(
-            fontSize: 15,
+            fontSize: 16,
             fontWeight: FontWeight.w700,
             letterSpacing: -0.1,
           ),
@@ -393,58 +472,60 @@ abstract final class AppTheme {
             vertical: 14,
           ),
           border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(AppRadius.md),
             borderSide: BorderSide(color: p.line),
           ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(AppRadius.md),
             borderSide: BorderSide(color: p.line),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: p.accent, width: 1.5),
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            borderSide: BorderSide(color: p.accent, width: 1.8),
           ),
           errorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(AppRadius.md),
             borderSide: BorderSide(color: p.danger),
           ),
           focusedErrorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: p.danger, width: 1.5),
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            borderSide: BorderSide(color: p.danger, width: 1.8),
           ),
         ),
         chipTheme: ChipThemeData(
-          backgroundColor: p.panel,
+          backgroundColor: p.panelSoft,
           selectedColor: p.text,
-          disabledColor: p.panelSoft,
+          disabledColor: p.panelSoft.withValues(alpha: 0.4),
           side: BorderSide(color: p.line),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
           ),
           labelStyle: TextStyle(
             color: WidgetStateColor.resolveWith(
               (states) => states.contains(WidgetState.selected)
                   ? p.onText
-                  : p.text,
+                  : p.textSecondary,
             ),
             fontWeight: FontWeight.w600,
-            fontSize: 13,
+            fontSize: 13.5,
           ),
           secondaryLabelStyle: TextStyle(
             color: p.onText,
             fontWeight: FontWeight.w600,
-            fontSize: 13,
+            fontSize: 13.5,
           ),
           checkmarkColor: p.onText,
-          iconTheme: IconThemeData(size: 15, color: p.muted),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          iconTheme: IconThemeData(size: 16, color: p.muted),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         ),
         bottomSheetTheme: BottomSheetThemeData(
           backgroundColor: p.panel,
           modalBackgroundColor: p.panel,
           surfaceTintColor: Colors.transparent,
           shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(AppRadius.xl),
+            ),
           ),
           showDragHandle: true,
           dragHandleColor: p.lineStrong,
@@ -453,29 +534,33 @@ abstract final class AppTheme {
           backgroundColor: p.panel,
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(AppRadius.lg),
           ),
           titleTextStyle: TextStyle(
             color: p.text,
             fontSize: 18,
             fontWeight: FontWeight.w700,
           ),
-          contentTextStyle: TextStyle(color: p.muted, fontSize: 14, height: 1.5),
+          contentTextStyle: TextStyle(
+            color: p.textSecondary,
+            fontSize: 14,
+            height: 1.5,
+          ),
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
-            backgroundColor: p.text,
-            foregroundColor: p.onText,
-            disabledBackgroundColor: p.lineStrong,
-            disabledForegroundColor: p.muted,
+            backgroundColor: p.accent,
+            foregroundColor: Colors.white,
+            disabledBackgroundColor: p.accent.withValues(alpha: 0.38),
+            disabledForegroundColor: Colors.white.withValues(alpha: 0.72),
             elevation: 0,
-            minimumSize: const Size.fromHeight(52),
+            minimumSize: const Size.fromHeight(54),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppRadius.md),
             ),
             textStyle: const TextStyle(
               fontWeight: FontWeight.w700,
-              fontSize: 15,
+              fontSize: 16,
             ),
           ),
         ),
@@ -486,7 +571,7 @@ abstract final class AppTheme {
             minimumSize: const Size(48, 48),
             side: BorderSide(color: p.line),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppRadius.md),
             ),
             textStyle: const TextStyle(
               fontWeight: FontWeight.w600,
@@ -497,7 +582,7 @@ abstract final class AppTheme {
         textButtonTheme: TextButtonThemeData(
           style: TextButton.styleFrom(
             foregroundColor: p.text,
-            minimumSize: const Size(44, 44),
+            minimumSize: const Size(48, 48),
             textStyle: const TextStyle(
               fontWeight: FontWeight.w600,
               fontSize: 14,
@@ -507,14 +592,14 @@ abstract final class AppTheme {
         iconButtonTheme: IconButtonThemeData(
           style: IconButton.styleFrom(
             foregroundColor: p.text,
-            minimumSize: const Size(44, 44),
+            minimumSize: const Size(48, 48),
           ),
         ),
         snackBarTheme: SnackBarThemeData(
-          backgroundColor: p.isDark ? const Color(0xFF232836) : p.text,
+          backgroundColor: p.isDark ? const Color(0xFF2B2723) : p.text,
           contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(AppRadius.md),
           ),
           behavior: SnackBarBehavior.floating,
         ),

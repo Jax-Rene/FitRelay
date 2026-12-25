@@ -10,7 +10,7 @@ class WorkoutPlanningContext {
   const WorkoutPlanningContext({
     required this.profile,
     required this.parsedCheckIn,
-    required this.daysSinceLastWorkout,
+    this.daysSinceLastWorkout,
     required this.memories,
     required this.capabilities,
     required this.muscleStates,
@@ -22,7 +22,7 @@ class WorkoutPlanningContext {
 
   final UserProfile profile;
   final ParsedCheckIn parsedCheckIn;
-  final int daysSinceLastWorkout;
+  final int? daysSinceLastWorkout;
   final List<CoachMemory> memories;
   final Map<String, ExerciseCapability> capabilities;
   final List<MuscleState> muscleStates;
@@ -77,7 +77,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     }
 
     final minutes = checkin.availableMinutes;
-    final detrained = context.daysSinceLastWorkout >= 7;
+    final detrained = (context.daysSinceLastWorkout ?? 0) >= 7;
     final lowEnergy = checkin.energyLevel <= 2;
 
     final constraints = <String>{
@@ -627,6 +627,74 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     );
   }
 
+  /// Returns up to [limit] ranked safe same-muscle replacement candidates
+  /// for instant 1-tap swap inside a bottom sheet (avoiding full-library search).
+  List<QuickSwapCandidate> pickQuickSwapCandidates({
+    required WorkoutExercise current,
+    required Set<String> excludeSlugs,
+    Set<String> frequentSlugs = const {},
+    Set<String> constraints = const {},
+    int limit = 3,
+  }) {
+    final targetMuscle = current.isCardio
+        ? '有氧'
+        : muscleForExercise(current.slug);
+    final blockedTags = normalizeAreaToRiskTags(constraints);
+    final currentEntry = catalogEntryForSlug(current.slug);
+
+    final pool = exerciseCatalog
+        .where((entry) {
+          if (excludeSlugs.contains(entry.slug) || entry.slug == current.slug) {
+            return false;
+          }
+          if (current.isCardio) {
+            if (entry.category != ExerciseCategory.cardio) return false;
+          } else {
+            if (entry.muscle != targetMuscle ||
+                entry.category != ExerciseCategory.strength) {
+              return false;
+            }
+          }
+          if (blockedTags.intersection(riskTagsForEntry(entry)).isNotEmpty) {
+            return false;
+          }
+          return true;
+        })
+        .toList();
+
+    final curatedSlugs = curatedExerciseCatalog.map((e) => e.slug).toSet();
+    int rank(ExerciseCatalogEntry e) {
+      var s = 0;
+      if (frequentSlugs.contains(e.slug)) s += 50;
+      if (curatedSlugs.contains(e.slug)) s += 35;
+      if (hasChineseDisplayName(e)) s += 25;
+      if (currentEntry != null && e.equipment == currentEntry.equipment) {
+        s += 12;
+      }
+      if (e.equipment == ExerciseEquipment.machine ||
+          e.equipment == ExerciseEquipment.dumbbell ||
+          e.equipment == ExerciseEquipment.cable) {
+        s += 10;
+      }
+      if (isObscureExerciseName(e.name)) s -= 40;
+      return s;
+    }
+
+    pool.sort((a, b) => rank(b).compareTo(rank(a)));
+    final top = pool.take(limit).toList();
+    return [
+      for (var i = 0; i < top.length; i++)
+        QuickSwapCandidate(
+          entry: top[i],
+          badge: frequentSlugs.contains(top[i].slug)
+              ? '常做'
+              : i == 0
+              ? '最贴合'
+              : top[i].equipment.label,
+        ),
+    ];
+  }
+
   WorkoutExercise? _pickSafeExercise({
     required String muscle,
     required Set<String> blockedTags,
@@ -744,13 +812,15 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       int score(ExerciseCatalogEntry e) {
         var s = 0;
         if (frequentSlugs.contains(e.slug)) s += 40;
-        if (curatedSlugs.contains(e.slug)) s += 20;
+        if (curatedSlugs.contains(e.slug)) s += 30;
+        if (hasChineseDisplayName(e)) s += 24;
         if (preferMachine && e.equipment == ExerciseEquipment.machine) s += 15;
         if (e.equipment == ExerciseEquipment.machine ||
             e.equipment == ExerciseEquipment.dumbbell ||
             e.equipment == ExerciseEquipment.cable) {
           s += 8;
         }
+        if (isObscureExerciseName(e.name)) s -= 50;
         return s;
       }
 
@@ -759,7 +829,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final chosen = candidates.first;
     return WorkoutExercise(
       slug: chosen.slug,
-      name: chosen.name,
+      name: exerciseDisplayNameForEntry(chosen),
       sets: defaultStrengthSets,
       repsMin: defaultStrengthReps,
       repsMax: defaultStrengthReps,
@@ -768,4 +838,11 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       cue: chosen.cue,
     );
   }
+}
+
+class QuickSwapCandidate {
+  const QuickSwapCandidate({required this.entry, required this.badge});
+
+  final ExerciseCatalogEntry entry;
+  final String badge;
 }

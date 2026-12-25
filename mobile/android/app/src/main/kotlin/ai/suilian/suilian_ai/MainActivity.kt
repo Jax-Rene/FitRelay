@@ -70,6 +70,8 @@ class MainActivity : FlutterActivity() {
     private var finalTickTrack: AudioTrack? = null
 
     private var voiceEventSink: EventChannel.EventSink? = null
+    private var workoutNotifEventSink: EventChannel.EventSink? = null
+    private var restDoneRunnable: Runnable? = null
     private var audioRecord: AudioRecord? = null
     private var recordingThread: Thread? = null
     @Volatile private var isRecording = false
@@ -116,6 +118,95 @@ class MainActivity : FlutterActivity() {
                     soundExecutor.execute {
                         playRestTick(isTock = isTock, isFinalCountdown = isFinalCountdown)
                     }
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        EventChannel(
+            messenger,
+            "ai.suilian.suilian_ai/workout_notif_events",
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                workoutNotifEventSink = events
+                WorkoutNotificationManager.onAction = { action ->
+                    mainHandler.post {
+                        workoutNotifEventSink?.success(action)
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                workoutNotifEventSink = null
+                WorkoutNotificationManager.onAction = null
+            }
+        })
+
+        MethodChannel(
+            messenger,
+            "ai.suilian.suilian_ai/workout_notification",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            REQUEST_POST_NOTIFICATIONS,
+                        )
+                    }
+                    result.success(null)
+                }
+                "updateWorkoutNotification" -> {
+                    val exerciseName = call.argument<String>("exercise_name") ?: "训练中"
+                    val currentSet = call.argument<Int>("current_set") ?: 1
+                    val totalSets = call.argument<Int>("total_sets") ?: 1
+                    val loadKg = (call.argument<Number>("load_kg") ?: 0).toDouble()
+                    val reps = call.argument<Int>("reps") ?: 12
+                    val startedAtMs = (call.argument<Number>("started_at_ms") ?: System.currentTimeMillis()).toLong()
+                    val restEndsAtMs = call.argument<Number>("rest_ends_at_ms")?.toLong()
+
+                    restDoneRunnable?.let { mainHandler.removeCallbacks(it) }
+                    restDoneRunnable = null
+
+                    WorkoutNotificationManager.updateLive(
+                        context = this,
+                        exerciseName = exerciseName,
+                        currentSet = currentSet,
+                        totalSets = totalSets,
+                        loadKg = loadKg,
+                        reps = reps,
+                        startedAtMs = startedAtMs,
+                        restEndsAtMs = restEndsAtMs,
+                    )
+
+                    if (restEndsAtMs != null) {
+                        val delay = restEndsAtMs - System.currentTimeMillis()
+                        if (delay > 500) {
+                            val runnable = Runnable {
+                                if (!isInForeground) {
+                                    WorkoutNotificationManager.showRestCompleteAlert(
+                                        this@MainActivity,
+                                        exerciseName = "$exerciseName · 第 $currentSet/$totalSets 组",
+                                    )
+                                }
+                            }
+                            restDoneRunnable = runnable
+                            mainHandler.postDelayed(runnable, delay)
+                        }
+                    }
+                    result.success(null)
+                }
+                "stopWorkoutNotification" -> {
+                    restDoneRunnable?.let { mainHandler.removeCallbacks(it) }
+                    restDoneRunnable = null
+                    WorkoutNotificationManager.cancelAll(this)
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -891,6 +982,12 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                WorkoutNotificationManager.repostLastIfAny(this)
+            }
+            return
+        }
         if (requestCode == REQUEST_HEALTH_CONNECT_PERMISSIONS) {
             val callback = pendingHealthPermissionResult ?: return
             val elapsedMs = SystemClock.elapsedRealtime() - healthPermissionRequestStartedAtMs
@@ -1046,7 +1143,23 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var isInForeground = true
+
+    override fun onResume() {
+        super.onResume()
+        isInForeground = true
+    }
+
+    override fun onPause() {
+        isInForeground = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        restDoneRunnable?.let { mainHandler.removeCallbacks(it) }
+        restDoneRunnable = null
+        WorkoutNotificationManager.onAction = null
+        WorkoutNotificationManager.cancelAll(this)
         releaseTickTracks()
         soundExecutor.shutdownNow()
         cleanupRecorder()
@@ -1059,6 +1172,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_HEALTH_CONNECT = 4203
         private const val REQUEST_HEALTH_CONNECT_PERMISSIONS = 4204
         private const val REQUEST_HEALTH_CONNECT_SETTINGS = 4205
+        private const val REQUEST_POST_NOTIFICATIONS = 4206
         private const val HEALTH_DIALOG_FAST_DISMISS_MS = 1200L
     }
 }

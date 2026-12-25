@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/app.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
+import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/services/update_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
@@ -49,7 +50,10 @@ class _NoopEnvironmentService implements EnvironmentService {
 }
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    ActiveWorkoutCoordinator.instance.dismissPendingUpdate();
+  });
 
   http.Client mockVersionClient(int remoteCode) => MockClient((request) async {
     expect(request.url.path, '/v1/app/version');
@@ -164,7 +168,7 @@ void main() {
     expect((await newerCrossAbi.checkForUpdate())!.hasUpdate, isTrue);
   });
 
-  testWidgets('SuilianApp prompts update dialog on launch even before login', (
+  testWidgets('SuilianApp does not interrupt unauthenticated login with update dialog', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -179,12 +183,12 @@ void main() {
     await tester.pumpWidget(SuilianApp(updateService: updateService));
     await tester.pumpAndSettle();
 
-    expect(find.text('发现新版本'), findsOneWidget);
-    expect(find.text('立即更新'), findsOneWidget);
+    expect(find.text('发现新版本'), findsNothing);
+    expect(find.byKey(const Key('api_key_input')), findsOneWidget);
   });
 
   testWidgets(
-    'HomeScreen checks updates on launch and resume without stacking dialogs',
+    'HomeScreen checks updates silently into a non-modal banner without stacking dialogs',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       var checks = 0;
@@ -225,7 +229,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(checks, 1);
+      // Non-modal banner appears instead of blocking dialog.
+      expect(find.textContaining('发现新版本 v1.0.25'), findsOneWidget);
+      expect(find.text('立即更新'), findsNothing);
+
+      // Tapping the banner opens the update dialog cleanly.
+      await tester.tap(find.textContaining('发现新版本 v1.0.25'));
+      await tester.pumpAndSettle();
       expect(find.text('发现新版本'), findsOneWidget);
+      expect(find.text('立即更新'), findsOneWidget);
 
       // Resume while dialog is already visible should not stack another dialog.
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -234,16 +246,11 @@ void main() {
       expect(checks, 1);
       expect(find.text('发现新版本'), findsOneWidget);
 
-      // Dismiss and resume again -> re-checks and prompts again.
+      // Dismissing dialog marks version prompted; banner is gone cleanly.
       await tester.tap(find.text('暂不更新'));
       await tester.pumpAndSettle();
       expect(find.text('发现新版本'), findsNothing);
-
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      expect(checks, 2);
-      expect(find.text('发现新版本'), findsOneWidget);
+      expect(find.textContaining('发现新版本 v1.0.25'), findsNothing);
     },
   );
 }

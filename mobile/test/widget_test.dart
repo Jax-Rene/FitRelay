@@ -102,11 +102,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('今日训练已完成'), findsOneWidget);
+    expect(find.textContaining('练完了'), findsOneWidget);
     expect(find.text('重新开练'), findsOneWidget);
     expect(find.text('沿用上次'), findsNothing);
-    expect(find.text('上海市 · 徐汇区'), findsOneWidget);
-    expect(find.text('湿度 68%'), findsOneWidget);
+    expect(find.textContaining('上海市 · 徐汇区'), findsOneWidget);
+    expect(find.textContaining('湿度 68%'), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(const Key('today_record')));
     await tester.tap(find.byKey(const Key('today_record')));
@@ -141,8 +141,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('今日训练已完成'), findsNothing);
-    expect(find.text('今天怎么练？'), findsOneWidget);
+    expect(find.textContaining('练完了'), findsNothing);
+    expect(find.textContaining('正合适'), findsOneWidget);
     expect(find.text('重新开练'), findsNothing);
   });
 
@@ -181,16 +181,16 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: WorkoutScreen(plan: fallbackPlan(60))),
     );
-    await tester.tap(find.text('完成本组'));
+    await tester.tap(find.byKey(const ValueKey('complete_set_button')));
     await tester.pump();
-    expect(find.text('90 秒'), findsWidgets);
+    expect(find.text('1:30'), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('89 秒'), findsOneWidget);
+    expect(find.text('1:29'), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 89));
-    expect(find.text('0 秒'), findsOneWidget);
-    expect(find.text('休息完成'), findsOneWidget);
+    expect(find.text('0:00'), findsOneWidget);
+    expect(find.text('休息完成 · 点击继续'), findsOneWidget);
     expect(find.text('提示音已响，可以开始下一组'), findsOneWidget);
     expect(soundCalls, 1);
 

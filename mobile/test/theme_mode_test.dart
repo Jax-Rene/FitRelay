@@ -15,30 +15,31 @@ void main() {
     AppThemeController.mode.value = ThemeMode.system;
   });
 
-  test('AppThemeController defaults to system and persists mode', () async {
-    await AppThemeController.load();
-    expect(AppThemeController.mode.value, ThemeMode.system);
-
-    await AppThemeController.setMode(ThemeMode.dark);
-    expect(AppThemeController.mode.value, ThemeMode.dark);
-    AppThemeController.mode.value = ThemeMode.system;
+  test('AppThemeController defaults to dark (Focus Coach) and persists mode', () async {
     await AppThemeController.load();
     expect(AppThemeController.mode.value, ThemeMode.dark);
 
     await AppThemeController.setMode(ThemeMode.light);
+    expect(AppThemeController.mode.value, ThemeMode.light);
+    AppThemeController.mode.value = ThemeMode.dark;
     await AppThemeController.load();
     expect(AppThemeController.mode.value, ThemeMode.light);
 
     await AppThemeController.setMode(ThemeMode.system);
     await AppThemeController.load();
     expect(AppThemeController.mode.value, ThemeMode.system);
+
+    await AppThemeController.setMode(ThemeMode.dark);
+    await AppThemeController.load();
+    expect(AppThemeController.mode.value, ThemeMode.dark);
   });
 
-  testWidgets('SuilianApp follows system brightness automatically', (
+  testWidgets('SuilianApp follows system brightness when set to system mode', (
     tester,
   ) async {
     final dispatcher = tester.platformDispatcher;
     addTearDown(dispatcher.clearPlatformBrightnessTestValue);
+    await AppThemeController.setMode(ThemeMode.system);
 
     dispatcher.platformBrightnessTestValue = Brightness.light;
     await tester.pumpWidget(const SuilianApp());

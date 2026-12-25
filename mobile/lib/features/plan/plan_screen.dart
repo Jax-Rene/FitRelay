@@ -10,13 +10,17 @@ import '../../services/api_client.dart';
 import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/editorial_widgets.dart';
-import '../../widgets/interaction_widgets.dart';
-import '../../widgets/motion_widgets.dart';
 import '../course_packs/course_packs_screen.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../workout/workout_screen.dart';
 
+/// Direction B ("专注教练" Focus Coach) Plan Screen:
+/// - Vertical timeline with per-exercise estimated minutes
+/// - "为什么这样排" rationale card
+/// - In-place quick-adjustment pills (no hunting in nested menus)
+/// - Swipe left or tap swap -> 3-candidate Quick Swap bottom sheet
+/// - Swipe-or-tap "滑动开始 →" primary CTA
+/// - Auto-caches today's plan so pressing Back never loses it
 class PlanScreen extends StatefulWidget {
   const PlanScreen({super.key, required this.plan, this.store});
   final WorkoutPlan plan;
@@ -30,12 +34,27 @@ class _PlanScreenState extends State<PlanScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late WorkoutPlan _plan;
   bool _adjusting = false;
-  bool _timelineMode = false;
+  String? _activeConstraint;
 
   @override
   void initState() {
     super.initState();
     _plan = widget.plan;
+    unawaited(_store.saveTodayCachedPlan(_plan));
+    unawaited(_loadConstraintLabel());
+  }
+
+  Future<void> _loadConstraintLabel() async {
+    final profile = await _store.loadProfile();
+    if (!mounted) return;
+    if (profile.limitation != '暂无' && profile.limitation.isNotEmpty) {
+      setState(() => _activeConstraint = profile.limitation);
+    }
+  }
+
+  void _updatePlan(WorkoutPlan next) {
+    setState(() => _plan = next);
+    unawaited(_store.saveTodayCachedPlan(next));
   }
 
   Future<void> _adjust({
@@ -43,27 +62,30 @@ class _PlanScreenState extends State<PlanScreen> {
     int? remainingMinutes,
     String? rawText,
   }) async {
+    AppHaptics.selection();
     setState(() => _adjusting = true);
-    final adjusted = await ApiClient(store: _store).adjustPlan(
-      _plan,
-      type: type,
-      remainingMinutes: remainingMinutes,
-      rawText: rawText,
-    );
-    if (!mounted) return;
-    setState(() {
-      _plan = adjusted;
-      _adjusting = false;
-    });
-  }
-
-  Future<void> _shorten(int minutes) async {
-    Navigator.pop(context);
-    await _adjust(
-      type: 'shorten',
-      remainingMinutes: minutes,
-      rawText: '临时只剩 $minutes 分钟。',
-    );
+    try {
+      final adjusted = await ApiClient(store: _store).adjustPlan(
+        _plan,
+        type: type,
+        remainingMinutes: remainingMinutes,
+        rawText: rawText,
+      );
+      if (!mounted) return;
+      _updatePlan(adjusted);
+      setState(() => _adjusting = false);
+      if (adjusted.coachMessage.trim().isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(adjusted.coachMessage)),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _adjusting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('调整失败，请稍后重试')),
+      );
+    }
   }
 
   Future<void> _addExerciseFromLibrary() async {
@@ -87,21 +109,23 @@ class _PlanScreenState extends State<PlanScreen> {
     );
     unawaited(_store.recordExerciseChoice(selected.slug));
     final exercises = [..._plan.exercises, added];
-    setState(
-      () => _plan = _plan.copyWith(
+    _updatePlan(
+      _plan.copyWith(
         exercises: exercises,
         estimatedMinutes: estimatePlanMinutes(exercises),
       ),
     );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已添加${added.name}'),
-        behavior: SnackBarBehavior.floating,
+        content: Text(
+          '已添加 ${exerciseDisplayName(added.slug, fallbackName: added.name)}',
+        ),
       ),
     );
   }
 
   void _toggleCardio() {
+    AppHaptics.selection();
     final hasCardio = _plan.exercises.any((item) => item.isCardio);
     final exercises = [..._plan.exercises];
     if (hasCardio) {
@@ -115,9 +139,9 @@ class _PlanScreenState extends State<PlanScreen> {
           name: '跑步机快走',
           blockType: 'cardio',
           sets: 1,
-          repsMin: 15,
-          repsMax: 15,
-          targetDurationSeconds: 900,
+          repsMin: 10,
+          repsMax: 10,
+          targetDurationSeconds: 600,
           restSeconds: 0,
           loadKg: 0,
           loadBasis: 'explore',
@@ -125,8 +149,8 @@ class _PlanScreenState extends State<PlanScreen> {
         ),
       );
     }
-    setState(
-      () => _plan = _plan.copyWith(
+    _updatePlan(
+      _plan.copyWith(
         exercises: exercises,
         estimatedMinutes: estimatePlanMinutes(exercises),
       ),
@@ -134,171 +158,259 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _showFreeTextAdjust() async {
-    final controller = TextEditingController();
-    final text = await showDialog<String>(
+    final text = await showModalBottomSheet<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('一句话调整计划'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLines: 2,
-          decoration: const InputDecoration(
-            hintText: '例如：今天太累轻松一点 / 腿举被占了 / 只剩25分钟',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
-            child: const Text('应用'),
-          ),
-        ],
-      ),
+      isScrollControlled: true,
+      builder: (_) => const _FreeTextAdjustSheet(),
     );
-    controller.dispose();
     if (text == null || text.isEmpty || !mounted) return;
     await _adjust(type: 'free_text', rawText: text);
   }
 
-  void _showAdjustments() {
-    final hasCardio = _plan.exercises.any((item) => item.isCardio);
-    showModalBottomSheet<void>(
+  Future<void> _saveAsCoursePack() async {
+    final saved = await showSaveCoursePackSheet(
+      context,
+      store: _store,
+      exercises: _plan.exercises,
+      suggestedName: _plan.title,
+    );
+    if (saved != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _store.lastMutationSynced
+                ? '已保存课程包「${saved.name}」并同步云端'
+                : '已保存课程包「${saved.name}」',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Instant 3-candidate Quick Swap Bottom Sheet (P1 #15).
+  Future<void> _openQuickSwapSheet(int index) async {
+    AppHaptics.selection();
+    final target = _plan.exercises[index];
+    final prefs = await _store.loadExercisePreferences();
+    final profile = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    if (!mounted) return;
+    final constraints = <String>{
+      if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
+        profile.limitation,
+      ...memories
+          .where((m) => m.type == MemoryType.constraint)
+          .map((m) => m.content),
+    };
+    final exclude = {
+      ..._plan.exercises.map((e) => e.slug),
+      ...prefs.dislikedSlugs,
+    };
+    final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
+      current: target,
+      excludeSlugs: exclude,
+      frequentSlugs: prefs.frequentSlugs,
+      constraints: constraints,
+      limit: 3,
+    );
+
+    final selected = await showModalBottomSheet<ExerciseCatalogEntry>(
       context: context,
-      backgroundColor: context.colors.panel,
-      builder: (sheetContext) => SafeArea(
-        child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(22),
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final c = sheetContext.colors;
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  '调整今天的计划',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 6),
                 Text(
-                  '会保留核心动作并重新估算预计时长。',
-                  style: TextStyle(color: context.colors.muted, fontSize: 13),
+                  '替换「${exerciseDisplayName(target.slug, fallbackName: target.name)}」',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: c.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '同肌群安全候选，点一下直接换',
+                  style: TextStyle(color: c.muted, fontSize: 12.5),
                 ),
                 const SizedBox(height: 14),
-                ListTile(
-                  leading: Icon(
-                    Icons.edit_note_rounded,
-                    color: context.colors.text,
-                  ),
-                  title: const Text('一句话调整'),
-                  subtitle: const Text('例如：今天累了、换掉某动作或缩短时间'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    _showFreeTextAdjust();
-                  },
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.spa_outlined,
-                    color: context.colors.sage,
-                  ),
-                  title: const Text('轻松一点'),
-                  subtitle: const Text('减少组数并小幅下调参考重量'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    _adjust(type: 'reduce_intensity', rawText: '今天轻松一点');
-                  },
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.directions_run_rounded,
-                    color: context.colors.accent,
-                  ),
-                  title: Text(hasCardio ? '取消有氧部分' : '添加 15 分钟有氧'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    _toggleCardio();
-                  },
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.add_circle_outline_rounded,
-                    color: context.colors.indigo,
-                  ),
-                  title: const Text('从动作库添加动作'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    _addExerciseFromLibrary();
-                  },
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.bookmark_add_outlined,
-                    color: context.colors.accent,
-                  ),
-                  title: const Text('保存为课程包'),
-                  subtitle: const Text('自定义命名，下次直接启动这套动作'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () async {
-                    Navigator.pop(sheetContext);
-                    final saved = await showSaveCoursePackSheet(
-                      context,
-                      store: _store,
-                      exercises: _plan.exercises,
-                      suggestedName: _plan.title,
-                    );
-                    if (saved != null && mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            _store.lastMutationSynced
-                                ? '已保存课程包「${saved.name}」并同步云端'
-                                : '已保存课程包「${saved.name}」',
-                          ),
-                          behavior: SnackBarBehavior.floating,
+                for (final cand in candidates) ...[
+                  Material(
+                    color: c.panelSoft,
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    child: InkWell(
+                      onTap: () => Navigator.pop(sheetContext, cand.entry),
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: ColoredBox(
+                                color: Colors.white,
+                                child: Image.asset(
+                                  cand.entry.thumbnailAsset,
+                                  width: 44,
+                                  height: 44,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    exerciseDisplayNameForEntry(cand.entry),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: c.text,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${cand.entry.equipment.label} · ${cand.entry.muscle}',
+                                    style: TextStyle(
+                                      color: c.muted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cand.badge == '最贴合'
+                                    ? c.accentSoft
+                                    : c.panel,
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.pill,
+                                ),
+                              ),
+                              child: Text(
+                                cand.badge,
+                                style: TextStyle(
+                                  color: cand.badge == '最贴合'
+                                      ? c.accent
+                                      : c.textSecondary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      );
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                const SizedBox(height: 4),
+                OutlinedButton(
+                  onPressed: () async {
+                    Navigator.pop(sheetContext);
+                    final picked = await Navigator.of(context)
+                        .push<ExerciseCatalogEntry>(
+                          MaterialPageRoute(
+                            builder: (_) => ExerciseLibraryScreen(
+                              initialMuscle: muscleForExercise(target.slug),
+                              currentSlug: target.slug,
+                              selectionMode: true,
+                              store: _store,
+                            ),
+                          ),
+                        );
+                    if (picked != null && mounted) {
+                      await _replaceExerciseFromCatalog(index, picked);
                     }
                   },
-                ),
-                ListTile(
-                  leading: Icon(Icons.timer_outlined, color: context.colors.muted),
-                  title: const Text('缩短到 30 分钟'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _shorten(30),
-                ),
-                ListTile(
-                  leading: Icon(Icons.bolt_rounded, color: context.colors.muted),
-                  title: const Text('临时只剩 15 分钟'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _shorten(15),
+                  child: const Text('浏览全部动作库  ›'),
                 ),
               ],
             ),
           ),
-        ),
+        );
+      },
+    );
+
+    if (selected != null && mounted) {
+      await _replaceExerciseFromCatalog(index, selected);
+    }
+  }
+
+  void _startWorkout() {
+    AppHaptics.setComplete();
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder<void>(
+        transitionDuration: AppMotion.medium,
+        reverseTransitionDuration: AppMotion.short,
+        pageBuilder: (_, _, _) => WorkoutScreen(plan: _plan, store: _store),
+        transitionsBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.05),
+                end: Offset.zero,
+              ).animate(curved),
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }
 
+  int _exerciseMinutes(WorkoutExercise ex) {
+    if (ex.isCardio) return ex.cardioMinutes;
+    return ((ex.sets * (45 + ex.restSeconds)) / 60).round().clamp(3, 45);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final strengthExercises = _plan.exercises.where((item) => !item.isCardio);
-    final sets = strengthExercises.fold<int>(0, (sum, item) => sum + item.sets);
-    final cardioMinutes = _plan.exercises
-        .where((item) => item.isCardio)
-        .fold<int>(0, (sum, item) => sum + item.cardioMinutes);
+    final c = context.colors;
+    final strengthSets = _plan.exercises
+        .where((item) => !item.isCardio)
+        .fold<int>(0, (sum, item) => sum + item.sets);
+    final hasCardio = _plan.exercises.any((item) => item.isCardio);
+
+    final metaParts = <String>[
+      '${_plan.estimatedMinutes} 分钟',
+      '${_plan.exercises.length} 个动作',
+      if (strengthSets > 0) '$strengthSets 组',
+      if (_activeConstraint != null) '已避开$_activeConstraint',
+      if (_plan.source == 'course_pack') '课程包',
+      if (_plan.source == 'local_fallback') '离线方案',
+    ];
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('今日计划'),
-        backgroundColor: context.colors.background,
+        backgroundColor: c.background,
+        actions: [
+          IconButton(
+            tooltip: '保存为课程包',
+            onPressed: _adjusting ? null : _saveAsCoursePack,
+            icon: const Icon(Icons.bookmark_add_outlined, size: 22),
+          ),
+        ],
       ),
       body: SafeArea(
         top: false,
@@ -306,353 +418,180 @@ class _PlanScreenState extends State<PlanScreen> {
           children: [
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
                 children: [
-                  // Flat Editorial Overview
-                  StaggeredEntrance(
-                    index: 0,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                color: _plan.source == 'local_fallback'
-                                    ? context.colors.amber
-                                    : context.colors.accent,
-                                shape: BoxShape.circle,
+                  // Direction B2 Header
+                  Text(
+                    _plan.title,
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 26,
+                      height: 1.2,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    metaParts.join(' · '),
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+
+                  if (_adjusting) ...[
+                    const SizedBox(height: 12),
+                    LinearProgressIndicator(
+                      minHeight: 2.5,
+                      color: c.accent,
+                      backgroundColor: c.panelSoft,
+                    ),
+                  ],
+
+                  const SizedBox(height: 22),
+
+                  // Vertical Timeline of Exercises (Direction B2 signature)
+                  Stack(
+                    children: [
+                      if (_plan.exercises.length > 1)
+                        Positioned(
+                          left: 23,
+                          top: 24,
+                          bottom: 24,
+                          child: Container(width: 2, color: c.line),
+                        ),
+                      Column(
+                        children: [
+                          for (var i = 0; i < _plan.exercises.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 14),
+                            _TimelineExerciseRow(
+                              key: ValueKey(
+                                '${_plan.exercises[i].slug}_${_plan.exercises[i].sets}_${_plan.exercises[i].loadKg}_$i',
+                              ),
+                              index: i,
+                              exercise: _plan.exercises[i],
+                              estimatedMinutes: _exerciseMinutes(
+                                _plan.exercises[i],
+                              ),
+                              store: _store,
+                              onQuickSwap: () => _openQuickSwapSheet(i),
+                              onReplaceWithCatalog: (selected) =>
+                                  _replaceExerciseFromCatalog(i, selected),
+                              onChange: (updated) =>
+                                  _replaceExercise(i, updated, announce: false),
+                              onDislike: () => _dislikeExercise(i),
+                              onRemove: () => _removeExercise(i),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+
+                  // "为什么这样排" Rationale Card
+                  if (_plan.coachMessage.trim().isNotEmpty ||
+                      _plan.fallbackNotice != null) ...[
+                    const SizedBox(height: 22),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: c.panel,
+                        borderRadius: BorderRadius.circular(AppRadius.lg),
+                        border: Border.all(color: c.line),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '为什么这样排',
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          if (_plan.coachMessage.trim().isNotEmpty)
+                            Text(
+                              _plan.coachMessage,
+                              style: TextStyle(
+                                color: c.textSecondary,
+                                fontSize: 13.5,
+                                height: 1.55,
                               ),
                             ),
-                            const SizedBox(width: 6),
+                          if (_plan.source == 'local_fallback' &&
+                              _plan.fallbackNotice != null) ...[
+                            const SizedBox(height: 6),
                             Text(
-                              _adjusting
-                                  ? '正在重新编排'
-                                  : _plan.source == 'course_pack'
-                                  ? '课程包'
-                                  : _plan.source == 'local_fallback'
-                                  ? '离线安排'
-                                  : '今日推荐',
+                              _plan.fallbackNotice!,
                               style: TextStyle(
-                                color: _plan.source == 'local_fallback'
-                                    ? context.colors.amber
-                                    : context.colors.accent,
+                                color: c.amber,
                                 fontSize: 12,
-                                fontWeight: FontWeight.w700,
+                                height: 1.4,
                               ),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          _plan.title,
-                          style: TextStyle(
-                            color: context.colors.text,
-                            fontSize: 24,
-                            height: 1.2,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.5,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _plan.goalSummary,
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 13,
-                            height: 1.4,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  StaggeredEntrance(
-                    index: 1,
-                    child: HairlineMetricStrip(
-                      items: [
-                        (value: '${_plan.estimatedMinutes}', label: '预计分钟'),
-                        (value: '$sets', label: '力量组'),
-                        (value: '$cardioMinutes', label: '有氧分钟'),
-                      ],
-                      accentFirst: context.colors.accent,
-                      valueFontSize: 22,
-                      verticalPadding: 10,
-                      animateValues: true,
-                    ),
-                  ),
-                  SmoothReveal(
-                    child: _plan.coachMessage.trim().isNotEmpty
-                        ? Padding(
-                            key: ValueKey(_plan.coachMessage),
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Container(
-                              padding: const EdgeInsets.only(
-                                left: 12,
-                                top: 2,
-                                bottom: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                border: Border(
-                                  left: BorderSide(
-                                    color: context.colors.accent,
-                                    width: 2.5,
-                                  ),
-                                ),
-                              ),
-                              child: Text(
-                                _plan.coachMessage,
-                                style: TextStyle(
-                                  color: context.colors.text,
-                                  fontSize: 13,
-                                  height: 1.45,
-                                ),
-                              ),
-                            ),
-                          )
-                        : const SizedBox.shrink(key: ValueKey('no_coach_msg')),
-                  ),
-                  if (_plan.source == 'local_fallback' &&
-                      _plan.fallbackNotice != null) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
-                      decoration: BoxDecoration(
-                        border: Border(
-                          left: BorderSide(
-                            color: context.colors.amber,
-                            width: 2.5,
-                          ),
-                        ),
-                      ),
-                      child: Text(
-                        _plan.fallbackNotice!,
-                        style: TextStyle(
-                          color: context.colors.amber,
-                          fontSize: 12,
-                          height: 1.4,
-                        ),
+                        ],
                       ),
                     ),
                   ],
-                  const SizedBox(height: 20),
-                  StaggeredEntrance(
-                    index: 2,
-                    child: EditorialSectionHeader(
-                      title: '动作安排',
-                      meta: '${_plan.exercises.length} 个动作',
-                      trailing: ActionChip(
-                        avatar: Icon(
-                          _timelineMode
-                              ? Icons.view_list_rounded
-                              : Icons.timeline_rounded,
-                          size: 15,
-                          color: context.colors.accent,
+
+                  // In-Place Quick Adjustment Chips (matching Direction B2!)
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _QuickPlanChip(
+                        label: '轻一点',
+                        enabled: !_adjusting,
+                        onTap: () => _adjust(
+                          type: 'reduce_intensity',
+                          rawText: '今天轻松一点',
                         ),
-                        label: Text(
-                          _timelineMode ? '列表' : '节奏卡',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onPressed: () =>
-                            setState(() => _timelineMode = !_timelineMode),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (_timelineMode)
-                    SizedBox(
-                      height: 360,
-                      child: SnapTimelineCards(
-                        itemCount: _plan.exercises.length,
-                        cardHeight: 150,
-                        nodePrimaryLabel: (i) => '${i + 1}'.padLeft(2, '0'),
-                        nodeSecondaryLabel: (i) =>
-                            _plan.exercises[i].isCardio ? '有氧' : '力量',
-                        cardBuilder: (context, i, isCentered) {
-                          final ex = _plan.exercises[i];
-                          final c = context.colors;
-                          return DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: c.panel,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: isCentered
-                                    ? c.accent.withValues(alpha: 0.65)
-                                    : c.line,
-                                width: isCentered ? 1.3 : 0.9,
-                              ),
-                            ),
-                            child: Material(
-                              color: Colors.transparent,
-                              borderRadius: BorderRadius.circular(12),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(12),
-                                onTap: () => Navigator.of(context).push<void>(
-                                  MaterialPageRoute(
-                                    builder: (_) => ExerciseDetailScreen(
-                                      entry: resolveExerciseDetailEntry(ex),
-                                      store: _store,
-                                      closeLabel: '返回计划',
-                                    ),
-                                  ),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(14),
-                                  child: Row(
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(8),
-                                        child: ColoredBox(
-                                          color: Colors.white,
-                                          child: Image.asset(
-                                            exerciseImageAsset(ex.slug),
-                                            width: 60,
-                                            height: 60,
-                                            fit: BoxFit.cover,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            Text(
-                                              ex.name,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: c.text,
-                                                fontSize: 16,
-                                                fontWeight: FontWeight.w800,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              ex.isCardio
-                                                  ? '${ex.cardioMinutes} 分钟 · 稳态有氧'
-                                                  : '${ex.sets} 组 × ${ex.repsLabel} · 休 ${ex.restSeconds} 秒',
-                                              style: TextStyle(
-                                                color: c.muted,
-                                                fontSize: 12,
-                                                fontFeatures:
-                                                    AppTextStyles.tabular,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              ex.isCardio
-                                                  ? '控制呼吸节奏'
-                                                  : ex.loadKg > 0
-                                                  ? '${_loadPrefix(ex.loadBasis)} ${_formatWeight(ex.loadKg)} kg'
-                                                  : '轻重量探索起点',
-                                              style: TextStyle(
-                                                color: ex.isCardio
-                                                    ? c.sage
-                                                    : c.accent,
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w700,
-                                                fontFeatures:
-                                                    AppTextStyles.tabular,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    )
-                  else ...[
-                    Divider(height: 1, color: context.colors.line),
-                    for (var i = 0; i < _plan.exercises.length; i++) ...[
-                      if (i > 0) Divider(height: 1, color: context.colors.line),
-                      StaggeredEntrance(
-                        index: i + 3,
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 240),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          child: _ExerciseCard(
-                            key: ValueKey(
-                              '${_plan.exercises[i].slug}_${_plan.exercises[i].sets}_${_plan.exercises[i].loadKg}_${_plan.exercises[i].cardioMinutes}',
-                            ),
-                            index: i,
-                            exercise: _plan.exercises[i],
-                            store: _store,
-                            onReplaceWithCatalog: (selected) =>
-                                _replaceExerciseFromCatalog(i, selected),
-                            onChange: (updated) =>
-                                _replaceExercise(i, updated, announce: false),
-                            onDislike: () => _dislikeExercise(i),
-                            onRemove: () => _removeExercise(i),
-                          ),
+                      _QuickPlanChip(
+                        label: '只有 25 分钟',
+                        enabled: !_adjusting,
+                        onTap: () => _adjust(
+                          type: 'shorten',
+                          remainingMinutes: 25,
+                          rawText: '临时只剩 25 分钟。',
                         ),
+                      ),
+                      _QuickPlanChip(
+                        label: hasCardio ? '取消有氧' : '＋ 有氧',
+                        enabled: !_adjusting,
+                        onTap: _toggleCardio,
+                      ),
+                      _QuickPlanChip(
+                        label: '＋ 加动作',
+                        enabled: !_adjusting,
+                        onTap: _addExerciseFromLibrary,
+                      ),
+                      _QuickPlanChip(
+                        label: '一句话调整',
+                        enabled: !_adjusting,
+                        onTap: _showFreeTextAdjust,
                       ),
                     ],
-                    Divider(height: 1, color: context.colors.line),
-                  ],
+                  ),
                 ],
               ),
             ),
-            Container(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-              decoration: BoxDecoration(
-                color: context.colors.background,
-                border: Border(top: BorderSide(color: context.colors.line)),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: 2,
-                    child: TactilePress(
-                      haptic: true,
-                      enabled: !_adjusting,
-                      child: OutlinedButton(
-                        onPressed: _adjusting ? null : _showAdjustments,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size.fromHeight(52),
-                        ),
-                        child: Text(_adjusting ? '调整中…' : '调整计划'),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    flex: 3,
-                    child: TactilePress(
-                      haptic: true,
-                      enabled: !_adjusting,
-                      child: FilledButton(
-                        onPressed: _adjusting
-                            ? null
-                            : () => Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) =>
-                                      WorkoutScreen(plan: _plan, store: _store),
-                                ),
-                              ),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: context.colors.accent,
-                          foregroundColor: Colors.white,
-                        ),
-                        child: const Text('开始训练  →'),
-                      ),
-                    ),
-                  ),
-                ],
+
+            // Bottom Primary CTA: Swipe OR Tap "滑动开始 →"
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
+              child: _SlideToStartButton(
+                label: '开始训练  →',
+                hint: '滑动或点击开始  →',
+                enabled: !_adjusting,
+                onTrigger: _startWorkout,
               ),
             ),
           ],
@@ -686,8 +625,8 @@ class _PlanScreenState extends State<PlanScreen> {
   }) {
     final exercises = [..._plan.exercises];
     exercises[index] = replacement;
-    setState(
-      () => _plan = _plan.copyWith(
+    _updatePlan(
+      _plan.copyWith(
         exercises: exercises,
         estimatedMinutes: estimatePlanMinutes(exercises),
       ),
@@ -707,8 +646,9 @@ class _PlanScreenState extends State<PlanScreen> {
     if (!announce) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已换成${replacement.name}'),
-        behavior: SnackBarBehavior.floating,
+        content: Text(
+          '已换成 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
+        ),
       ),
     );
   }
@@ -744,31 +684,29 @@ class _PlanScreenState extends State<PlanScreen> {
     String message;
     if (replacement != null) {
       exercises[index] = replacement;
-      setState(
-        () => _plan = _plan.copyWith(
+      _updatePlan(
+        _plan.copyWith(
           exercises: exercises,
           estimatedMinutes: estimatePlanMinutes(exercises),
         ),
       );
-      message = '已屏蔽${target.name}，后续不再规划，已换为${replacement.name}';
+      message =
+          '已屏蔽 ${exerciseDisplayName(target.slug, fallbackName: target.name)}，已换为 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}';
     } else if (exercises.length > 1) {
       exercises.removeAt(index);
-      setState(
-        () => _plan = _plan.copyWith(
+      _updatePlan(
+        _plan.copyWith(
           exercises: exercises,
           estimatedMinutes: estimatePlanMinutes(exercises),
         ),
       );
-      message = '已屏蔽${target.name}，后续不再规划，已从今日计划移除';
+      message =
+          '已屏蔽 ${exerciseDisplayName(target.slug, fallbackName: target.name)}，已从今日计划移除';
     } else {
-      message = '已屏蔽${target.name}，后续不再为你规划';
+      message =
+          '已屏蔽 ${exerciseDisplayName(target.slug, fallbackName: target.name)}，后续不再为你规划';
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _removeExercise(int index) {
@@ -780,35 +718,78 @@ class _PlanScreenState extends State<PlanScreen> {
     }
     final removed = _plan.exercises[index];
     final exercises = [..._plan.exercises]..removeAt(index);
-    setState(
-      () => _plan = _plan.copyWith(
+    _updatePlan(
+      _plan.copyWith(
         exercises: exercises,
         estimatedMinutes: estimatePlanMinutes(exercises),
       ),
     );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已从计划中移除${removed.name}'),
-        behavior: SnackBarBehavior.floating,
+        content: Text(
+          '已从计划中移除 ${exerciseDisplayName(removed.slug, fallbackName: removed.name)}',
+        ),
       ),
     );
   }
 }
 
-class _ExerciseCard extends StatelessWidget {
-  const _ExerciseCard({
+class _QuickPlanChip extends StatelessWidget {
+  const _QuickPlanChip({
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: c.panelSoft,
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: enabled ? c.textSecondary : c.muted,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TimelineExerciseRow extends StatelessWidget {
+  const _TimelineExerciseRow({
     super.key,
     required this.index,
     required this.exercise,
+    required this.estimatedMinutes,
     required this.store,
+    required this.onQuickSwap,
     required this.onReplaceWithCatalog,
     required this.onChange,
     required this.onDislike,
     required this.onRemove,
   });
+
   final int index;
   final WorkoutExercise exercise;
+  final int estimatedMinutes;
   final FitRelayStore store;
+  final VoidCallback onQuickSwap;
   final ValueChanged<ExerciseCatalogEntry> onReplaceWithCatalog;
   final ValueChanged<WorkoutExercise> onChange;
   final VoidCallback onDislike;
@@ -827,37 +808,114 @@ class _ExerciseCard extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 12),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Semantics(
-          button: true,
-          label: '查看${exercise.name}动作详情',
-          child: Tooltip(
-            message: '查看${exercise.name}动作详情',
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: SizedBox(
-                width: 64,
-                height: 64,
-                child: Stack(
-                  fit: StackFit.expand,
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final displayName = exerciseDisplayName(
+      exercise.slug,
+      fallbackName: exercise.name,
+    );
+    final subtitle = exercise.isCardio
+        ? '${exercise.cardioMinutes} 分钟 · 稳态有氧'
+        : exercise.loadKg > 0
+        ? '${exercise.sets} 组 × ${exercise.repsLabel} · ${_formatWeight(exercise.loadKg)} kg · 休 ${exercise.restSeconds} 秒'
+        : '${exercise.sets} 组 × ${exercise.repsLabel} · 休 ${exercise.restSeconds} 秒';
+
+    return Dismissible(
+      key: ValueKey('swipe_${exercise.slug}_$index'),
+      direction: DismissDirection.endToStart,
+      confirmDismiss: (_) async {
+        onQuickSwap();
+        return false;
+      },
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 18),
+        decoration: BoxDecoration(
+          color: c.accentSoft,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.swap_horiz_rounded, color: c.accent, size: 18),
+            const SizedBox(width: 4),
+            Text(
+              '换动作',
+              style: TextStyle(
+                color: c.accent,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Semantics(
+            button: true,
+            label: '查看$displayName动作详情',
+            child: Tooltip(
+              message: '查看$displayName动作详情',
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                child: SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(
+                        color: Colors.white,
+                        child: Image.asset(
+                          exerciseImageAsset(exercise.slug),
+                          width: 48,
+                          height: 48,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: InkWell(onTap: () => _openDetail(context)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: InkWell(
+              onTap: () => _showExerciseMenu(context),
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    ColoredBox(
-                      color: Colors.white,
-                      child: Image.asset(
-                        exerciseImageAsset(exercise.slug),
-                        width: 64,
-                        height: 64,
-                        fit: BoxFit.cover,
+                    Text(
+                      displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.text,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    Positioned.fill(
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: InkWell(onTap: () => _openDetail(context)),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 12.5,
+                        fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
                   ],
@@ -865,198 +923,161 @@ class _ExerciseCard extends StatelessWidget {
               ),
             ),
           ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                exercise.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 16,
-                  color: context.colors.text,
-                  letterSpacing: -0.2,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                exercise.isCardio
-                    ? '${exercise.cardioMinutes} 分钟 · 可以说完整句子的强度'
-                    : '${exercise.sets} 组 × ${exercise.repsLabel} · 休 ${exercise.restSeconds} 秒',
-                style: TextStyle(
-                  color: context.colors.muted,
-                  fontSize: 12,
-                  fontFeatures: AppTextStyles.tabular,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                exercise.isCardio
-                    ? '有氧阶段 · 稳定呼吸'
-                    : exercise.loadKg > 0
-                    ? '${_loadPrefix(exercise.loadBasis)} ${_formatWeight(exercise.loadKg)} kg'
-                    : '从轻重量开始探索',
-                style: TextStyle(
-                  color: exercise.isCardio
-                      ? context.colors.sage
-                      : context.colors.accent,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: AppTextStyles.tabular,
-                ),
-              ),
-            ],
+          const SizedBox(width: 8),
+          Text(
+            '$estimatedMinutes′',
+            style: TextStyle(
+              color: c.muted,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              fontFeatures: AppTextStyles.tabular,
+            ),
           ),
-        ),
-        IconButton(
-          tooltip: '调整${exercise.name}',
-          onPressed: () => _showExerciseMenu(context),
-          icon: Icon(Icons.more_horiz_rounded, color: context.colors.muted),
-        ),
-      ],
-    ),
-  );
+          IconButton(
+            tooltip: '调整${exercise.name}',
+            onPressed: () => _showExerciseMenu(context),
+            icon: Icon(Icons.more_horiz_rounded, color: c.muted, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
 
   void _showExerciseMenu(BuildContext context) {
+    final c = context.colors;
+    final displayName = exerciseDisplayName(
+      exercise.slug,
+      fallbackName: exercise.name,
+    );
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: context.colors.panel,
+      isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
         child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Semantics(
-                      button: true,
-                      label: '查看${exercise.name}动作详情',
-                      child: Tooltip(
-                        message: '查看${exercise.name}动作详情',
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: SizedBox(
-                            width: 52,
-                            height: 52,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                ColoredBox(
-                                  color: Colors.white,
-                                  child: Image.asset(
-                                    exerciseImageAsset(exercise.slug),
-                                    width: 52,
-                                    height: 52,
-                                    fit: BoxFit.cover,
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Semantics(
+                    button: true,
+                    label: '查看$displayName动作详情',
+                    child: Tooltip(
+                      message: '查看$displayName动作详情',
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              ColoredBox(
+                                color: Colors.white,
+                                child: Image.asset(
+                                  exerciseImageAsset(exercise.slug),
+                                  width: 48,
+                                  height: 48,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                              Positioned.fill(
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: InkWell(
+                                    onTap: () {
+                                      Navigator.pop(sheetContext);
+                                      _openDetail(context);
+                                    },
                                   ),
                                 ),
-                                Positioned.fill(
-                                  child: Material(
-                                    type: MaterialType.transparency,
-                                    child: InkWell(
-                                      onTap: () {
-                                        Navigator.pop(sheetContext);
-                                        _openDetail(context);
-                                      },
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Column(
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           '第 ${index + 1} 个动作',
                           style: TextStyle(
-                            color: context.colors.accent,
+                            color: c.accent,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                         Text(
-                          exercise.name,
-                          style: const TextStyle(
-                            fontSize: 20,
+                          displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 18,
                             fontWeight: FontWeight.w800,
+                            color: c.text,
                           ),
                         ),
                       ],
                     ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                ListTile(
-                  leading: Icon(
-                    Icons.swap_horiz_rounded,
-                    color: context.colors.sage,
                   ),
-                  title: const Text('替换动作'),
-                  subtitle: const Text('按肌群、器械筛选并查看演示'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _openLibrary(context, sheetContext),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ListTile(
+                leading: Icon(Icons.swap_horiz_rounded, color: c.textSecondary),
+                title: const Text('替换动作'),
+                subtitle: const Text('同肌群 3 个推荐候选，也可浏览全部'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  onQuickSwap();
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.tune_rounded, color: c.textSecondary),
+                title: const Text('调整重量或组数'),
+                subtitle: Text(
+                  exercise.isCardio ? '只修改这个动作' : '会记住重量、组数和组间休息',
                 ),
-                ListTile(
-                  leading: Icon(Icons.tune, color: context.colors.accent),
-                  title: const Text('调整重量或组数'),
-                  subtitle: Text(
-                    exercise.isCardio ? '只修改这个动作' : '调整后会记住该动作的重量、组数和组间休息',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _openAdjustment(context, sheetContext),
-                ),
-                ListTile(
-                  leading: Icon(Icons.block_rounded, color: context.colors.danger),
-                  title: const Text('不喜欢此动作'),
-                  subtitle: const Text('后续不再规划，并立即换掉'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    onDislike();
-                  },
-                ),
-                ListTile(
-                  leading: Icon(Icons.close, color: context.colors.muted),
-                  title: const Text('从计划中移除'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _confirmRemove(context, sheetContext),
-                ),
-              ],
-            ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _openAdjustment(context, sheetContext),
+              ),
+              ListTile(
+                leading: Icon(Icons.play_circle_outline_rounded, color: c.textSecondary),
+                title: const Text('查看动作演示'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _openDetail(context);
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.block_rounded, color: c.danger),
+                title: const Text('不喜欢此动作'),
+                subtitle: const Text('后续不再规划，并立即换掉'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  onDislike();
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.close_rounded, color: c.muted),
+                title: const Text('从计划中移除'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _confirmRemove(context, sheetContext),
+              ),
+            ],
           ),
         ),
       ),
     );
-  }
-
-  Future<void> _openLibrary(
-    BuildContext pageContext,
-    BuildContext sheetContext,
-  ) async {
-    Navigator.pop(sheetContext);
-    final selected = await Navigator.of(pageContext).push<ExerciseCatalogEntry>(
-      MaterialPageRoute(
-        builder: (_) => ExerciseLibraryScreen(
-          initialMuscle: muscleForExercise(exercise.slug),
-          currentSlug: exercise.slug,
-          selectionMode: true,
-          store: store,
-        ),
-      ),
-    );
-    if (selected != null) onReplaceWithCatalog(selected);
   }
 
   Future<void> _openAdjustment(
@@ -1072,33 +1093,29 @@ class _ExerciseCard extends StatelessWidget {
     final updated = await showModalBottomSheet<WorkoutExercise>(
       context: pageContext,
       isScrollControlled: true,
-      backgroundColor: pageContext.colors.panel,
       builder: (context) => StatefulBuilder(
         builder: (context, setSheetState) => SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(22),
+            padding: const EdgeInsets.fromLTRB(22, 6, 22, 22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '调整${exercise.name}',
+                  '调整${exerciseDisplayName(exercise.slug, fallbackName: exercise.name)}',
                   style: const TextStyle(
-                    fontSize: 20,
+                    fontSize: 19,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
                 if (!exercise.isCardio) ...[
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
                   Text(
-                    '保存后会记住此动作的重量、组数和组间休息，下次自动带出',
-                    style: TextStyle(
-                      color: context.colors.muted,
-                      fontSize: 12,
-                    ),
+                    '保存后会记住此动作的重量、组数和组间休息',
+                    style: TextStyle(color: context.colors.muted, fontSize: 12),
                   ),
                 ],
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 _AdjustmentRow(
                   label: '训练组数',
                   value: '$sets 组',
@@ -1181,7 +1198,9 @@ class _ExerciseCard extends StatelessWidget {
     final confirmed = await showDialog<bool>(
       context: pageContext,
       builder: (context) => AlertDialog(
-        title: Text('移除${exercise.name}？'),
+        title: Text(
+          '移除${exerciseDisplayName(exercise.slug, fallbackName: exercise.name)}？',
+        ),
         content: const Text('移除后，其余动作顺序会自动向前调整。'),
         actions: [
           TextButton(
@@ -1199,12 +1218,124 @@ class _ExerciseCard extends StatelessWidget {
   }
 }
 
-String _loadPrefix(String basis) => switch (basis) {
-  'previous_session' => '上次记录',
-  'conservative_adjustment' => '保守建议',
-  'user_input' => '当前设定',
-  _ => '参考重量',
-};
+/// Direction B tactile CTA: supports BOTH smooth horizontal slide-to-start
+/// with haptic threshold AND effortless direct tap.
+class _SlideToStartButton extends StatefulWidget {
+  const _SlideToStartButton({
+    required this.label,
+    required this.hint,
+    required this.enabled,
+    required this.onTrigger,
+  });
+
+  final String label;
+  final String hint;
+  final bool enabled;
+  final VoidCallback onTrigger;
+
+  @override
+  State<_SlideToStartButton> createState() => _SlideToStartButtonState();
+}
+
+class _SlideToStartButtonState extends State<_SlideToStartButton> {
+  double _dragFraction = 0.0;
+  bool _triggered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        const thumbSize = 48.0;
+        const pad = 4.0;
+        final maxTravel = (width - thumbSize - pad * 2).clamp(1.0, 1000.0);
+
+        return Semantics(
+          button: true,
+          excludeSemantics: true,
+          label: widget.label,
+          child: GestureDetector(
+            onTap: widget.enabled ? widget.onTrigger : null,
+            onHorizontalDragUpdate: widget.enabled
+                ? (details) {
+                    if (_triggered) return;
+                    final next = (_dragFraction + details.delta.dx / maxTravel)
+                        .clamp(0.0, 1.0);
+                    setState(() => _dragFraction = next);
+                    if (next >= 0.78) {
+                      _triggered = true;
+                      AppHaptics.setComplete();
+                      widget.onTrigger();
+                      Future<void>.delayed(
+                        const Duration(milliseconds: 350),
+                        () {
+                          if (mounted) {
+                            setState(() {
+                              _dragFraction = 0.0;
+                              _triggered = false;
+                            });
+                          }
+                        },
+                      );
+                    }
+                  }
+                : null,
+            onHorizontalDragEnd: (_) {
+              if (!_triggered && mounted) {
+                setState(() => _dragFraction = 0.0);
+              }
+            },
+            child: Container(
+              width: double.infinity,
+              height: 56,
+              decoration: BoxDecoration(
+                color: widget.enabled
+                    ? c.accent
+                    : c.accent.withValues(alpha: 0.38),
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Opacity(
+                    opacity: (1.0 - _dragFraction * 1.4).clamp(0.0, 1.0),
+                    child: Text(
+                      widget.label,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  if (_dragFraction > 0.02)
+                    Positioned(
+                      left: pad + _dragFraction * maxTravel,
+                      top: pad,
+                      child: Container(
+                        width: thumbSize,
+                        height: thumbSize,
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.arrow_forward_rounded,
+                          color: c.accent,
+                          size: 24,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
 
 String _formatWeight(double value) =>
     value % 1 == 0 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
@@ -1227,7 +1358,7 @@ class _AdjustmentRow extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
     decoration: BoxDecoration(
       color: context.colors.panelSoft,
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(AppRadius.md),
     ),
     child: Row(
       children: [
@@ -1251,6 +1382,59 @@ class _AdjustmentRow extends StatelessWidget {
         ),
         IconButton(onPressed: onPlus, icon: const Icon(Icons.add)),
       ],
+    ),
+  );
+}
+
+class _FreeTextAdjustSheet extends StatefulWidget {
+  const _FreeTextAdjustSheet();
+
+  @override
+  State<_FreeTextAdjustSheet> createState() => _FreeTextAdjustSheetState();
+}
+
+class _FreeTextAdjustSheetState extends State<_FreeTextAdjustSheet> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+    child: SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              '一句话调整计划',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              maxLines: 2,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (v) => Navigator.pop(context, v.trim()),
+              decoration: const InputDecoration(
+                hintText: '例如：今天太累轻一点 / 腿举被占了 / 只剩 25 分钟',
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, _controller.text.trim()),
+              child: const Text('应用调整'),
+            ),
+          ],
+        ),
+      ),
     ),
   );
 }

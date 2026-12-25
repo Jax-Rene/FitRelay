@@ -48,7 +48,10 @@ class WorkoutCoursePack {
     return result;
   }
 
-  String get exercisePreview => exercises.map((e) => e.name).take(4).join(' · ');
+  String get exercisePreview => exercises
+      .map((e) => exerciseDisplayName(e.slug, fallbackName: e.name))
+      .take(4)
+      .join(' · ');
 
   WorkoutCoursePack copyWith({
     String? id,

@@ -49,7 +49,7 @@ type planRequest struct {
 		RawText              string           `json:"raw_text"`
 		AvailableMinutes     int              `json:"available_minutes"`
 		EnergyLevel          int              `json:"energy_level"`
-		DaysSinceLastWorkout int              `json:"days_since_last_workout"`
+		DaysSinceLastWorkout *int             `json:"days_since_last_workout,omitempty"`
 		Pain                 []map[string]any `json:"pain"`
 		WantedFocus          []string         `json:"wanted_focus"`
 		AvoidedFocus         []string         `json:"avoided_focus"`

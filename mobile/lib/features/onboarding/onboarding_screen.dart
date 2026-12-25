@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/user_profile.dart';
@@ -69,6 +70,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
+  void _selectAndAdvance(VoidCallback update) {
+    AppHaptics.selection();
+    setState(update);
+    final delay = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 220);
+    Future<void>.delayed(delay, () {
+      if (mounted) _next();
+    });
+  }
+
   void _back() {
     if (_page == 0) return;
     _controller.previousPage(
@@ -101,47 +113,46 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           padding: const EdgeInsets.fromLTRB(24, 16, 24, 22),
           child: Column(
             children: [
-              _SegmentedStepBar(currentIndex: _page, totalSteps: _totalPages),
-              const SizedBox(height: 10),
+              if (_page > 0)
+                _SegmentedStepBar(currentIndex: _page - 1, totalSteps: 7),
+              if (_page > 0) const SizedBox(height: 10),
               SizedBox(
-                height: 38,
+                height: 44,
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      child: _page > 0
-                          ? Text(
-                              '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
-                              key: ValueKey('step_$_page'),
-                              style: TextStyle(
-                                color: context.colors.muted,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                fontFeatures: AppTextStyles.tabular,
-                              ),
-                            )
-                          : Text(
-                              '随练',
-                              key: const ValueKey('step_0'),
-                              style: TextStyle(
-                                color: context.colors.muted,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                    ),
                     if (_page > 0)
                       TextButton.icon(
                         onPressed: _back,
-                        icon: const Icon(Icons.chevron_left, size: 18),
+                        icon: const Icon(Icons.chevron_left_rounded, size: 22),
                         label: const Text('返回'),
                         style: TextButton.styleFrom(
                           foregroundColor: context.colors.muted,
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(44, 36),
+                          padding: const EdgeInsets.only(right: 8),
+                          minimumSize: const Size(48, 44),
+                        ),
+                      )
+                    else
+                      Text(
+                        '随练',
+                        style: TextStyle(
+                          color: context.colors.muted,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    if (_page > 0)
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 200),
+                        child: Text(
+                          '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
+                          key: ValueKey('step_$_page'),
+                          style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
                         ),
                       ),
                   ],
@@ -161,7 +172,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       child: _GenderSelector(
                         selected: _profile.sex,
                         onChanged: (value) =>
-                            setState(() => _profile.sex = value),
+                            _selectAndAdvance(() => _profile.sex = value),
                       ),
                     ),
                     _QuestionPage(
@@ -212,8 +223,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           '比较熟悉': '可以自主判断训练强度',
                         },
                         selected: _profile.experience,
-                        onChanged: (value) =>
-                            setState(() => _profile.experience = value),
+                        onChanged: (value) => _selectAndAdvance(
+                          () => _profile.experience = value,
+                        ),
                       ),
                     ),
                     _QuestionPage(
@@ -232,8 +244,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                               '肩颈': '控制过头推举角度与幅度',
                             },
                             selected: _profile.limitation,
-                            onChanged: (value) =>
-                                setState(() => _profile.limitation = value),
+                            onChanged: (value) => _selectAndAdvance(
+                              () => _profile.limitation = value,
+                            ),
                           ),
                           const SizedBox(height: 16),
                           Text(
@@ -812,65 +825,79 @@ class _BirthdayPicker extends StatelessWidget {
   final DateTime referenceDate;
   final VoidCallback onChanged;
 
+  static final List<int> _years = List.generate(73, (index) => 2008 - index);
+  static final List<int> _months = List.generate(12, (index) => index + 1);
+
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final birthday = profile.birthday;
     final daysInMonth = DateUtils.getDaysInMonth(birthday.year, birthday.month);
+    final days = List.generate(daysInMonth, (index) => index + 1);
+    final yearIndex = _years.indexOf(birthday.year).clamp(0, _years.length - 1);
+    final monthIndex = (birthday.month - 1).clamp(0, 11);
+    final dayIndex = (birthday.day - 1).clamp(0, daysInMonth - 1);
+
     return Column(
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              flex: 135,
-              child: _BirthdayField(
-                label: '年份',
-                value: birthday.year,
-                values: List.generate(73, (index) => 2008 - index),
-                onChanged: (year) => _updateDate(
-                  year ?? birthday.year,
-                  birthday.month,
-                  birthday.day,
+        Container(
+          height: 196,
+          decoration: BoxDecoration(
+            color: c.panel,
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: c.line),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                flex: 13,
+                child: _WheelColumn(
+                  key: const ValueKey('wheel_year'),
+                  values: _years,
+                  suffix: '年',
+                  initialIndex: yearIndex,
+                  onSelected: (idx) {
+                    AppHaptics.selection();
+                    _updateDate(_years[idx], birthday.month, birthday.day);
+                  },
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              flex: 80,
-              child: _BirthdayField(
-                label: '月份',
-                value: birthday.month,
-                values: List.generate(12, (index) => index + 1),
-                onChanged: (month) => _updateDate(
-                  birthday.year,
-                  month ?? birthday.month,
-                  birthday.day,
+              Expanded(
+                flex: 9,
+                child: _WheelColumn(
+                  key: const ValueKey('wheel_month'),
+                  values: _months,
+                  suffix: '月',
+                  initialIndex: monthIndex,
+                  onSelected: (idx) {
+                    AppHaptics.selection();
+                    _updateDate(birthday.year, _months[idx], birthday.day);
+                  },
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              flex: 80,
-              child: _BirthdayField(
-                label: '日期',
-                value: birthday.day.clamp(1, daysInMonth),
-                values: List.generate(daysInMonth, (index) => index + 1),
-                onChanged: (day) => _updateDate(
-                  birthday.year,
-                  birthday.month,
-                  day ?? birthday.day,
+              Expanded(
+                flex: 9,
+                child: _WheelColumn(
+                  key: ValueKey('wheel_day_$daysInMonth'),
+                  values: days,
+                  suffix: '日',
+                  initialIndex: dayIndex,
+                  onSelected: (idx) {
+                    AppHaptics.selection();
+                    _updateDate(birthday.year, birthday.month, days[idx]);
+                  },
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 18),
         Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 14),
           decoration: BoxDecoration(
             border: Border.symmetric(
-              horizontal: BorderSide(color: context.colors.line),
+              horizontal: BorderSide(color: c.line),
             ),
           ),
           child: Row(
@@ -880,12 +907,12 @@ class _BirthdayPicker extends StatelessWidget {
             children: [
               Text(
                 '当前年龄',
-                style: TextStyle(color: context.colors.muted, fontSize: 14),
+                style: TextStyle(color: c.muted, fontSize: 14),
               ),
               Text(
                 '${profile.ageAt(referenceDate)} 岁',
                 style: TextStyle(
-                  color: context.colors.text,
+                  color: c.text,
                   fontSize: 24,
                   fontWeight: FontWeight.w800,
                   letterSpacing: -0.4,
@@ -906,72 +933,64 @@ class _BirthdayPicker extends StatelessWidget {
   }
 }
 
-class _BirthdayField extends StatelessWidget {
-  const _BirthdayField({
-    required this.label,
-    required this.value,
+class _WheelColumn extends StatefulWidget {
+  const _WheelColumn({
+    super.key,
     required this.values,
-    required this.onChanged,
+    required this.suffix,
+    required this.initialIndex,
+    required this.onSelected,
   });
 
-  final String label;
-  final int value;
   final List<int> values;
-  final ValueChanged<int?> onChanged;
+  final String suffix;
+  final int initialIndex;
+  final ValueChanged<int> onSelected;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        label,
-        style: TextStyle(
-          color: context.colors.muted,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      const SizedBox(height: 6),
-      DropdownButtonFormField<int>(
-        initialValue: value,
-        isExpanded: true,
-        dropdownColor: context.colors.panel,
-        icon: Icon(
-          Icons.keyboard_arrow_down_rounded,
-          color: context.colors.muted,
-          size: 18,
-        ),
-        decoration: InputDecoration(
-          filled: true,
-          fillColor: context.colors.panelSoft,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: context.colors.line),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: context.colors.accent, width: 1.5),
+  State<_WheelColumn> createState() => _WheelColumnState();
+}
+
+class _WheelColumnState extends State<_WheelColumn> {
+  late final FixedExtentScrollController _controller =
+      FixedExtentScrollController(initialItem: widget.initialIndex);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return CupertinoPicker.builder(
+      scrollController: _controller,
+      itemExtent: 42,
+      magnification: 1.08,
+      useMagnifier: true,
+      selectionOverlay: Container(
+        decoration: BoxDecoration(
+          border: Border.symmetric(
+            horizontal: BorderSide(color: c.accent.withValues(alpha: 0.35)),
           ),
         ),
-        style: DefaultTextStyle.of(context).style.copyWith(
-          color: context.colors.text,
-          fontSize: 17,
-          fontWeight: FontWeight.w700,
-          fontFeatures: AppTextStyles.tabular,
-        ),
-        items: values
-            .map(
-              (item) => DropdownMenuItem<int>(
-                value: item,
-                child: Text('$item', textAlign: TextAlign.center),
-              ),
-            )
-            .toList(),
-        onChanged: onChanged,
       ),
-    ],
-  );
+      onSelectedItemChanged: widget.onSelected,
+      childCount: widget.values.length,
+      itemBuilder: (context, index) => Center(
+        child: Text(
+          '${widget.values[index]}${widget.suffix}',
+          style: TextStyle(
+            color: c.text,
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            fontFeatures: AppTextStyles.tabular,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _OptionalNotePage extends StatelessWidget {

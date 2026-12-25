@@ -215,7 +215,7 @@ class _UpdateDialogState extends State<_UpdateDialog>
             const SizedBox(height: 12),
             if (_phase == _UpdatePhase.idle) ...[
               Text(
-                _release.releaseNotes,
+                _release.userFacingNotes,
                 style: TextStyle(
                   color: c.text,
                   fontSize: 14,

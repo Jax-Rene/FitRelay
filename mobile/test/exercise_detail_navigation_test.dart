@@ -172,6 +172,6 @@ void main() {
     expect(find.byType(ExerciseDetailScreen), findsNothing);
     expect(find.byType(WorkoutScreen), findsOneWidget);
     expect(find.text('腿举'), findsOneWidget);
-    expect(find.text('完成本组'), findsOneWidget);
+    expect(find.byKey(const ValueKey('complete_set_button')), findsOneWidget);
   });
 }
