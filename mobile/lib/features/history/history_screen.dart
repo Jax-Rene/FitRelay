@@ -4,11 +4,12 @@ import '../../models/exercise_catalog.dart';
 import '../../models/workout_record.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../summary/summary_screen.dart';
 
 class HistoryScreen extends StatefulWidget {
-  const HistoryScreen({super.key, required this.records, this.store});
+  const HistoryScreen({super.key, this.records = const [], this.store});
 
   final List<WorkoutRecord> records;
   final FitRelayStore? store;
@@ -21,12 +22,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late List<WorkoutRecord> _records = List.of(widget.records);
   Map<String, ExerciseCapability> _capabilities = const {};
+  bool _timelineView = true;
+  int _focusedIndex = 0;
 
   @override
   void initState() {
     super.initState();
     FitRelayStore.revision.addListener(_onStoreChanged);
-    _loadCapabilities();
+    if (widget.records.isEmpty) {
+      _reloadFromStore();
+    } else {
+      _loadCapabilities();
+    }
   }
 
   @override
@@ -87,6 +94,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     if (!mounted) return;
     setState(() {
       _records = _records.where((item) => item.id != record.id).toList();
+      if (_focusedIndex >= _records.length) {
+        _focusedIndex = _records.isEmpty ? 0 : _records.length - 1;
+      }
     });
     await _loadCapabilities();
     if (!mounted) return;
@@ -133,145 +143,107 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       style: TextStyle(color: context.colors.muted),
                     ),
                   )
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-                    itemCount: _records.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
-                    itemBuilder: (context, index) {
-                      final record = _records[index];
-                      final muscles = record.completedSetsByExercise.keys
-                          .map(muscleForExercise)
-                          .where((m) => m != '有氧' && m != '全身')
-                          .toSet();
-                      final subtitleParts = [
-                        _durationLabel(record.durationSeconds),
-                        '${record.completedSets} 组',
-                        if (muscles.isNotEmpty) muscles.take(3).join('/'),
-                      ];
-
-                      return StaggeredEntrance(
-                        index: index,
-                        child: Dismissible(
-                          key: ValueKey(record.id),
-                          direction: DismissDirection.endToStart,
-                          background: Container(
-                            alignment: Alignment.centerRight,
-                            padding: const EdgeInsets.symmetric(horizontal: 22),
-                            color: context.colors.danger,
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.delete_outline_rounded,
-                                  color: Colors.white,
-                                  size: 20,
-                                ),
-                                SizedBox(width: 6),
-                                Text(
-                                  '删除',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          confirmDismiss: (_) => _showDeleteConfirmDialog(),
-                          onDismissed: (_) => _performDelete(record),
-                          child: TactilePress(
-                            haptic: true,
-                            child: InkWell(
-                              onTap: () => Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                  builder: (_) => SummaryScreen.fromRecord(
-                                    record,
-                                    store: _store,
-                                  ),
-                                ),
-                              ),
-                              child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            decoration: BoxDecoration(
-                              border: Border(
-                                bottom: BorderSide(color: context.colors.line),
+                : Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 10, 16, 4),
+                        child: Row(
+                          children: [
+                            RollingDigitText(
+                              '${_focusedIndex + 1}',
+                              style: TextStyle(
+                                color: context.colors.accent,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                fontFeatures: AppTextStyles.tabular,
                               ),
                             ),
-                            child: Row(
-                              children: [
-                                SizedBox(
-                                  width: 44,
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        '${record.completedAt.day}',
-                                        style: TextStyle(
-                                          color: context.colors.text,
-                                          fontSize: 20,
-                                          fontWeight: FontWeight.w800,
-                                          height: 1.05,
-                                          fontFeatures: AppTextStyles.tabular,
-                                        ),
-                                      ),
-                                      Text(
-                                        '${record.completedAt.month}月',
-                                        style: TextStyle(
-                                          color: context.colors.muted,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      record.planTitle?.trim().isNotEmpty ==
-                                              true
-                                          ? record.planTitle!
-                                          : '训练记录',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 15,
-                                        color: context.colors.text,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      subtitleParts.join(' · '),
-                                      style: TextStyle(
-                                        color: context.colors.muted,
-                                        fontSize: 12,
-                                        fontFeatures: AppTextStyles.tabular,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                            Text(
+                              ' / ${_records.length} 次 · ${_timelineView ? '上下滑动吸附' : '列表视图'}',
+                              style: TextStyle(
+                                color: context.colors.muted,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: AppTextStyles.tabular,
                               ),
-                              IconButton(
-                                tooltip: '删除记录',
-                                icon: Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 19,
-                                  color: context.colors.muted,
-                                ),
-                                  onPressed: () => _confirmAndDelete(record),
-                                ),
-                              ],
                             ),
-                          ),
+                            const Spacer(),
+                            TextButton.icon(
+                              onPressed: () => setState(
+                                () => _timelineView = !_timelineView,
+                              ),
+                              style: TextButton.styleFrom(
+                                foregroundColor: context.colors.text,
+                                minimumSize: const Size(0, 34),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              icon: Icon(
+                                _timelineView
+                                    ? Icons.view_list_rounded
+                                    : Icons.timeline_rounded,
+                                size: 17,
+                              ),
+                              label: Text(
+                                _timelineView ? '列表' : '时间线',
+                                style: const TextStyle(fontSize: 12.5),
+                              ),
                             ),
-                          ),
+                          ],
                         ),
-                      );
-                    },
+                      ),
+                      Expanded(
+                        child: _timelineView
+                            ? Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  10,
+                                  4,
+                                  20,
+                                  12,
+                                ),
+                                child: SnapTimelineCards(
+                                  itemCount: _records.length,
+                                  cardHeight: 154,
+                                  onSettledIndexChanged: (index) => setState(
+                                    () => _focusedIndex = index,
+                                  ),
+                                  nodePrimaryLabel: (index) =>
+                                      '${_records[index].completedAt.day}',
+                                  nodeSecondaryLabel: (index) =>
+                                      '${_records[index].completedAt.month}月',
+                                  cardBuilder: (context, index, isCentered) {
+                                    final record = _records[index];
+                                    return _buildTimelineRecordCard(
+                                      context,
+                                      record,
+                                      isCentered: isCentered,
+                                    );
+                                  },
+                                ),
+                              )
+                            : ListView.separated(
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  10,
+                                  20,
+                                  28,
+                                ),
+                                itemCount: _records.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: 10),
+                                itemBuilder: (context, index) {
+                                  final record = _records[index];
+                                  return _buildListRecordRow(
+                                    context,
+                                    record,
+                                    index,
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
                   ),
             sortedCaps.isEmpty
                 ? Center(
@@ -355,4 +327,287 @@ class _HistoryScreenState extends State<HistoryScreen> {
 String _durationLabel(int seconds) {
   if (seconds < 60) return '不足 1 分钟';
   return '${seconds ~/ 60} 分钟';
+}
+
+extension _HistoryScreenCards on _HistoryScreenState {
+  Widget _buildTimelineRecordCard(
+    BuildContext context,
+    WorkoutRecord record, {
+    required bool isCentered,
+  }) {
+    final c = context.colors;
+    final muscles = record.completedSetsByExercise.keys
+        .map(muscleForExercise)
+        .where((m) => m != '有氧' && m != '全身')
+        .toSet();
+    final noteSnippet = record.selfNote?.trim().isNotEmpty == true
+        ? record.selfNote!.trim()
+        : record.headline?.trim().isNotEmpty == true
+        ? record.headline!.trim()
+        : muscles.isNotEmpty
+        ? '覆盖：${muscles.take(4).join(' · ')}'
+        : '点击查看本次训练复盘';
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.panel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isCentered ? c.accent.withValues(alpha: 0.6) : c.line,
+          width: isCentered ? 1.3 : 0.9,
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => SummaryScreen.fromRecord(record, store: _store),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        record.planTitle?.trim().isNotEmpty == true
+                            ? record.planTitle!
+                            : '训练记录',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '删除记录',
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 18,
+                        color: c.muted,
+                      ),
+                      onPressed: () => _confirmAndDelete(record),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    _RecordChip(
+                      label: _durationLabel(record.durationSeconds),
+                      color: c.accent,
+                      bg: c.accentSoft,
+                    ),
+                    _RecordChip(
+                      label: '${record.completedSets} 组',
+                      color: c.text,
+                      bg: c.panelSoft,
+                    ),
+                    if (muscles.isNotEmpty)
+                      _RecordChip(
+                        label: muscles.take(2).join('/'),
+                        color: c.sage,
+                        bg: c.sageSoft,
+                      ),
+                  ],
+                ),
+                const Spacer(),
+                Text(
+                  noteSnippet,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.muted,
+                    fontSize: 12,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildListRecordRow(
+    BuildContext context,
+    WorkoutRecord record,
+    int index,
+  ) {
+    final muscles = record.completedSetsByExercise.keys
+        .map(muscleForExercise)
+        .where((m) => m != '有氧' && m != '全身')
+        .toSet();
+    final subtitleParts = [
+      _durationLabel(record.durationSeconds),
+      '${record.completedSets} 组',
+      if (muscles.isNotEmpty) muscles.take(3).join('/'),
+    ];
+
+    return StaggeredEntrance(
+      index: index,
+      child: Dismissible(
+        key: ValueKey(record.id),
+        direction: DismissDirection.endToStart,
+        background: Container(
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          color: context.colors.danger,
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.delete_outline_rounded,
+                color: Colors.white,
+                size: 20,
+              ),
+              SizedBox(width: 6),
+              Text(
+                '删除',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
+              ),
+            ],
+          ),
+        ),
+        confirmDismiss: (_) => _showDeleteConfirmDialog(),
+        onDismissed: (_) => _performDelete(record),
+        child: TactilePress(
+          haptic: true,
+          child: InkWell(
+            onTap: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => SummaryScreen.fromRecord(record, store: _store),
+              ),
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(color: context.colors.line),
+                ),
+              ),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 44,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          '${record.completedAt.day}',
+                          style: TextStyle(
+                            color: context.colors.text,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                            height: 1.05,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                        Text(
+                          '${record.completedAt.month}月',
+                          style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          record.planTitle?.trim().isNotEmpty == true
+                              ? record.planTitle!
+                              : '训练记录',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                            color: context.colors.text,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          subtitleParts.join(' · '),
+                          style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 12,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '删除记录',
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 19,
+                      color: context.colors.muted,
+                    ),
+                    onPressed: () => _confirmAndDelete(record),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RecordChip extends StatelessWidget {
+  const _RecordChip({
+    required this.label,
+    required this.color,
+    required this.bg,
+  });
+
+  final String label;
+  final Color color;
+  final Color bg;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+    decoration: BoxDecoration(
+      color: bg,
+      borderRadius: BorderRadius.circular(5),
+    ),
+    child: Text(
+      label,
+      style: TextStyle(
+        color: color,
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+        fontFeatures: AppTextStyles.tabular,
+      ),
+    ),
+  );
 }

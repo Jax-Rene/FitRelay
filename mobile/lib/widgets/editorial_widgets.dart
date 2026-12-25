@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
@@ -322,34 +323,131 @@ class TactileScaleRuler extends StatefulWidget {
   State<TactileScaleRuler> createState() => _TactileScaleRulerState();
 }
 
-class _TactileScaleRulerState extends State<TactileScaleRuler> {
-  double _accumulatedDx = 0;
+class _TactileScaleRulerState extends State<TactileScaleRuler>
+    with SingleTickerProviderStateMixin {
   static const double _pxPerUnit = 14.0;
+  static const double _maxOverscroll = 3.5;
+
+  late final AnimationController _controller = AnimationController.unbounded(
+    vsync: this,
+  );
+  late double _position = widget.value.toDouble();
+  int _lastReported = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastReported = widget.value;
+    _controller.addListener(_onTick);
+  }
+
+  @override
+  void didUpdateWidget(covariant TactileScaleRuler oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_controller.isAnimating && widget.value != _lastReported) {
+      _lastReported = widget.value;
+      _position = widget.value.toDouble();
+    }
+  }
+
+  void _onTick() {
+    if (!mounted) return;
+    setState(() => _position = _controller.value);
+    _emitIfChanged(_position);
+  }
+
+  void _emitIfChanged(double pos) {
+    final rounded = pos.round().clamp(widget.min, widget.max);
+    if (rounded != _lastReported) {
+      _lastReported = rounded;
+      HapticFeedback.selectionClick();
+      widget.onChanged(rounded);
+    }
+  }
+
+  void _handleDragStart(DragStartDetails _) {
+    _controller.stop();
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details) {
+    final deltaUnits = -details.delta.dx / _pxPerUnit;
+    double next;
+    if (_position < widget.min && deltaUnits < 0) {
+      final over = (widget.min - _position).abs();
+      next = _position + deltaUnits / (1.0 + over * 0.8);
+    } else if (_position > widget.max && deltaUnits > 0) {
+      final over = (_position - widget.max).abs();
+      next = _position + deltaUnits / (1.0 + over * 0.8);
+    } else {
+      next = _position + deltaUnits;
+    }
+    next = next.clamp(widget.min - _maxOverscroll, widget.max + _maxOverscroll);
+    setState(() => _position = next);
+    _emitIfChanged(next);
+  }
+
+  void _handleDragEnd(DragEndDetails details) {
+    final velUnits = -(details.primaryVelocity ?? 0.0) / _pxPerUnit;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      final snapped = _position.round().clamp(widget.min, widget.max).toDouble();
+      setState(() => _position = snapped);
+      _emitIfChanged(snapped);
+      return;
+    }
+
+    if (_position < widget.min || _position > widget.max) {
+      final bound = _position < widget.min
+          ? widget.min.toDouble()
+          : widget.max.toDouble();
+      _controller.animateWith(
+        SpringSimulation(
+          const SpringDescription(mass: 1.0, stiffness: 260, damping: 22),
+          _position,
+          bound,
+          velUnits * 0.25,
+        ),
+      );
+      return;
+    }
+
+    final projected = _position + velUnits * 0.22;
+    final target = projected.round().clamp(widget.min, widget.max).toDouble();
+    final isBoundaryBounce = projected < widget.min || projected > widget.max;
+    _controller.animateWith(
+      SpringSimulation(
+        SpringDescription(
+          mass: 1.0,
+          stiffness: isBoundaryBounce ? 260 : 210,
+          damping: isBoundaryBounce ? 20 : 24,
+        ),
+        _position,
+        target,
+        velUnits.clamp(-24.0, 24.0),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onTick);
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onHorizontalDragStart: (_) => _accumulatedDx = 0,
-      onHorizontalDragUpdate: (details) {
-        _accumulatedDx += details.delta.dx;
-        final steps = (_accumulatedDx / _pxPerUnit).truncate();
-        if (steps != 0) {
-          _accumulatedDx -= steps * _pxPerUnit;
-          final next = (widget.value - steps).clamp(widget.min, widget.max);
-          if (next != widget.value) {
-            HapticFeedback.selectionClick();
-            widget.onChanged(next);
-          }
-        }
-      },
+      onHorizontalDragStart: _handleDragStart,
+      onHorizontalDragUpdate: _handleDragUpdate,
+      onHorizontalDragEnd: _handleDragEnd,
       child: SizedBox(
         height: 68,
         width: double.infinity,
         child: CustomPaint(
           painter: _ScaleRulerPainter(
-            value: widget.value,
+            value: _position,
             min: widget.min,
             max: widget.max,
             pxPerUnit: _pxPerUnit,
@@ -372,7 +470,7 @@ class _ScaleRulerPainter extends CustomPainter {
     this.fontFamily,
   });
 
-  final int value;
+  final double value;
   final int min;
   final int max;
   final double pxPerUnit;
@@ -392,9 +490,9 @@ class _ScaleRulerPainter extends CustomPainter {
         ..strokeWidth = 1,
     );
 
-    final halfUnits = (centerX / pxPerUnit).ceil() + 1;
-    final startUnit = math.max(min, value - halfUnits);
-    final endUnit = math.min(max, value + halfUnits);
+    final halfUnits = (centerX / pxPerUnit).ceil() + 2;
+    final startUnit = math.max(min, value.floor() - halfUnits);
+    final endUnit = math.min(max, value.ceil() + halfUnits);
 
     for (var u = startUnit; u <= endUnit; u++) {
       final x = centerX + (u - value) * pxPerUnit;

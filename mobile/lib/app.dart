@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'features/auth/login_screen.dart';
-import 'features/home/home_screen.dart';
+import 'features/home/main_tab_shell.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'services/api_client.dart';
 import 'services/local_store.dart';
@@ -181,7 +181,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
             : !_loggedIn
             ? LoginScreen(onLogin: _loginWithKey)
             : _onboardingCompleted
-            ? HomeScreen(
+            ? MainTabShell(
                 onLogout: _logout,
                 apiClient: _apiClient,
                 updateService: _updateService,

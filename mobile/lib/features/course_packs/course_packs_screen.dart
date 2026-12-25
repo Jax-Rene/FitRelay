@@ -11,6 +11,7 @@ import '../../models/workout_record.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../plan/plan_screen.dart';
@@ -71,6 +72,16 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+
+  bool _validateBeforeSave() {
+    if (_saving) return false;
+    final name = _controller.text.trim();
+    if (name.isEmpty) {
+      setState(() => _errorText = '请输入课程包名称');
+      return false;
+    }
+    return true;
   }
 
   Future<void> _save() async {
@@ -183,14 +194,16 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
                 }).toList(),
               ),
               const SizedBox(height: 18),
-              FilledButton(
+              CompletionFeedbackButton(
+                key: const ValueKey('save_course_pack_button'),
+                label: '保存课程包',
+                onValidate: _validateBeforeSave,
                 onPressed: _saving ? null : _save,
-                style: FilledButton.styleFrom(
-                  backgroundColor: context.colors.accent,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size.fromHeight(50),
-                ),
-                child: const Text('保存课程包'),
+                resetAfterComplete: false,
+                delayCallbackUntilComplete: true,
+                height: 50,
+                borderRadius: 8,
+                duration: const Duration(milliseconds: 580),
               ),
             ],
           ),
