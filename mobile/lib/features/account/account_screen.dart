@@ -370,16 +370,19 @@ class _AccountScreenState extends State<AccountScreen>
         if (!mounted || stale()) return;
       }
 
-      final saved = await _store.saveWeatherSyncEnabled(
-        next,
-        expectedEpoch: epoch,
-      );
+      var saved = false;
+      try {
+        saved = await _store.saveWeatherSyncEnabled(next, expectedEpoch: epoch);
+      } catch (_) {}
       if (!mounted || stale()) return;
       if (saved) {
         setState(() => _weatherSyncEnabled = next);
         return;
       }
-      final persisted = await _store.loadWeatherSyncEnabled();
+      var persisted = _weatherSyncEnabled;
+      try {
+        persisted = await _store.loadWeatherSyncEnabled();
+      } catch (_) {}
       if (!mounted || stale()) return;
       setState(() => _weatherSyncEnabled = persisted);
       ScaffoldMessenger.of(context)
@@ -635,77 +638,10 @@ class _AccountScreenState extends State<AccountScreen>
   }
 
   Future<void> _addOrEditMemory([CoachMemory? existing]) async {
-    var type = existing?.type ?? MemoryType.preference;
-    final controller = TextEditingController(text: existing?.content ?? '');
-    final result = await showDialog<CoachMemory>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(existing == null ? '新增教练记忆' : '编辑教练记忆'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: MemoryType.values.map((candidate) {
-                  return ChoiceChip(
-                    label: Text(candidate.label),
-                    selected: type == candidate,
-                    onSelected: (_) => setDialogState(() => type = candidate),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                maxLines: 3,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  hintText: '例如：偏好器械、腰部不适避免高负重俯身',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final text = controller.text.trim();
-                if (text.isEmpty) return;
-                final now = DateTime.now().millisecondsSinceEpoch;
-                Navigator.pop(
-                  dialogContext,
-                  existing?.copyWith(
-                        type: type,
-                        content: text,
-                        updatedAtMs: now,
-                      ) ??
-                      CoachMemory(
-                        id: 'mem_$now',
-                        type: type,
-                        content: text,
-                        source: 'user',
-                        confidence: 1.0,
-                        status: 'confirmed',
-                        createdAtMs: now,
-                        updatedAtMs: now,
-                      ),
-                );
-              },
-              child: const Text('保存'),
-            ),
-          ],
-        ),
-      ),
-    );
-    controller.dispose();
+    final result = await showCoachMemoryDialog(context, existing: existing);
     if (result == null) return;
     await _store.saveMemory(result);
+    if (!mounted) return;
     await _load();
   }
 
@@ -844,6 +780,91 @@ class _AccountScreenState extends State<AccountScreen>
     return '已开启，暂未生效。$reason，暂不发送。生效后，$detail';
   }
 
+  Widget _healthActions() {
+    const padding = EdgeInsets.symmetric(horizontal: 12, vertical: 8);
+    const gap = 10.0;
+    final syncLabel = _syncingHealth ? '同步中…' : '立即同步';
+    final sync = _syncingHealth ? null : _syncHealthNow;
+    const settingsLabel = '健康管理设置';
+    Widget outlined(String label, VoidCallback? onPressed) => TactilePress(
+      haptic: true,
+      enabled: onPressed != null,
+      child: OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size.fromHeight(48),
+          padding: padding,
+        ),
+        child: Text(label, textAlign: TextAlign.center),
+      ),
+    );
+
+    final settings = outlined(settingsLabel, _healthService.openSettings);
+    if (!_healthStatus.isAvailable) return settings;
+
+    final primaryLabel = _isHealthFullyGranted
+        ? syncLabel
+        : _isHealthPartial
+        ? '补充授权'
+        : _isHealthPendingAccountConsent
+        ? '允许当前账号读取'
+        : '授权读取健康数据';
+    final primaryAction = _isHealthFullyGranted ? sync : _authorizeHealth;
+    final primary = TactilePress(
+      haptic: true,
+      enabled: primaryAction != null,
+      child: FilledButton(
+        onPressed: primaryAction,
+        style: FilledButton.styleFrom(
+          minimumSize: const Size.fromHeight(48),
+          padding: padding,
+        ),
+        child: Text(primaryLabel, textAlign: TextAlign.center),
+      ),
+    );
+    final secondary = _isHealthPartial ? outlined(syncLabel, sync) : settings;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final theme = Theme.of(context);
+        final available =
+            (constraints.maxWidth - gap) / 2 - padding.horizontal - 4;
+        bool fits(String label, ButtonStyle? style) =>
+            AppTextStyles.singleLineWidth(
+              context,
+              label,
+              style?.textStyle?.resolve({}) ?? const TextStyle(fontSize: 16),
+            ) <=
+            available;
+        final twoUp =
+            fits(primaryLabel, theme.filledButtonTheme.style) &&
+            fits(
+              _isHealthPartial ? syncLabel : settingsLabel,
+              theme.outlinedButtonTheme.style,
+            );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (twoUp)
+              Row(
+                children: [
+                  Expanded(child: primary),
+                  const SizedBox(width: gap),
+                  Expanded(child: secondary),
+                ],
+              )
+            else ...[
+              primary,
+              const SizedBox(height: gap),
+              secondary,
+            ],
+            if (_isHealthPartial) ...[const SizedBox(height: gap), settings],
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final profile = _profile;
@@ -860,45 +881,11 @@ class _AccountScreenState extends State<AccountScreen>
               index: 0,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    const BrandMark(
-                      size: 42,
-                      showTile: true,
-                      animateEntrance: true,
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '我的训练档案',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800,
-                              color: context.colors.text,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            profile == null
-                                ? '完善身高体重与训练偏好，推荐更贴合你'
-                                : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
-                            style: TextStyle(
-                              color: context.colors.muted,
-                              fontSize: 12,
-                              fontFeatures: AppTextStyles.tabular,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _editProfile,
-                      child: const Text('编辑'),
-                    ),
-                  ],
+                child: AccountProfileHeader(
+                  subtitle: profile == null
+                      ? '完善身高体重与训练偏好，推荐更贴合你'
+                      : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
+                  onEdit: _editProfile,
                 ),
               ),
             ),
@@ -992,110 +979,7 @@ class _AccountScreenState extends State<AccountScreen>
                           ],
                         ),
                         const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            if (_isHealthFullyGranted)
-                              Expanded(
-                                child: TactilePress(
-                                  haptic: true,
-                                  enabled: !_syncingHealth,
-                                  child: FilledButton(
-                                    onPressed: _syncingHealth
-                                        ? null
-                                        : _syncHealthNow,
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: context.colors.accent,
-                                      foregroundColor: AppColors.obsidian,
-                                      minimumSize: const Size.fromHeight(44),
-                                    ),
-                                    child: Text(
-                                      _syncingHealth ? '同步中…' : '立即同步',
-                                    ),
-                                  ),
-                                ),
-                              )
-                            else if (_isHealthPartial) ...[
-                              Expanded(
-                                child: TactilePress(
-                                  haptic: true,
-                                  child: FilledButton(
-                                    onPressed: _authorizeHealth,
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: context.colors.accent,
-                                      foregroundColor: AppColors.obsidian,
-                                      minimumSize: const Size.fromHeight(44),
-                                    ),
-                                    child: const Text('补充授权'),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: TactilePress(
-                                  haptic: true,
-                                  enabled: !_syncingHealth,
-                                  child: OutlinedButton(
-                                    onPressed: _syncingHealth
-                                        ? null
-                                        : _syncHealthNow,
-                                    style: OutlinedButton.styleFrom(
-                                      minimumSize: const Size.fromHeight(44),
-                                    ),
-                                    child: Text(
-                                      _syncingHealth ? '同步中…' : '立即同步',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ] else if (_healthStatus.isAvailable)
-                              Expanded(
-                                child: TactilePress(
-                                  haptic: true,
-                                  child: FilledButton(
-                                    onPressed: _authorizeHealth,
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: context.colors.accent,
-                                      foregroundColor: AppColors.obsidian,
-                                      minimumSize: const Size.fromHeight(44),
-                                    ),
-                                    child: Text(
-                                      _isHealthPendingAccountConsent
-                                          ? '允许当前账号读取'
-                                          : '授权读取健康数据',
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            if (_healthStatus.isAvailable && !_isHealthPartial)
-                              const SizedBox(width: 10),
-                            if (!_isHealthPartial)
-                              Expanded(
-                                child: TactilePress(
-                                  haptic: true,
-                                  child: OutlinedButton(
-                                    onPressed: _healthService.openSettings,
-                                    style: OutlinedButton.styleFrom(
-                                      minimumSize: const Size.fromHeight(44),
-                                    ),
-                                    child: const Text('健康管理设置'),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                        if (_isHealthPartial) ...[
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            width: double.infinity,
-                            child: OutlinedButton(
-                              onPressed: _healthService.openSettings,
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size.fromHeight(42),
-                              ),
-                              child: const Text('健康管理设置'),
-                            ),
-                          ),
-                        ],
+                        _healthActions(),
                         const SizedBox(height: 12),
                         Divider(height: 1, color: context.colors.line),
                         SwitchListTile(
@@ -1536,6 +1420,101 @@ class _AccountScreenState extends State<AccountScreen>
   }
 }
 
+class AccountProfileHeader extends StatelessWidget {
+  const AccountProfileHeader({
+    super.key,
+    required this.subtitle,
+    required this.onEdit,
+  });
+
+  final String subtitle;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final regularTitleStyle = TextStyle(
+      fontSize: 17,
+      fontWeight: FontWeight.w800,
+      color: c.text,
+    );
+    final subtitleStyle = TextStyle(
+      color: c.muted,
+      fontSize: 12,
+      fontFeatures: AppTextStyles.tabular,
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final editStyle =
+            Theme.of(context).textButtonTheme.style?.textStyle?.resolve({}) ??
+            const TextStyle(fontSize: 14, fontWeight: FontWeight.w600);
+        double width(String text, TextStyle style) =>
+            AppTextStyles.singleLineWidth(context, text, style);
+        const title = '我的训练档案';
+        final editWidth = (width('编辑', editStyle) + 24).clamp(
+          48.0,
+          double.infinity,
+        );
+        final available = constraints.maxWidth - 42 - 14 - 8 - editWidth;
+        final compact =
+            width(title, regularTitleStyle) > available ||
+            width(subtitle, subtitleStyle) > available;
+        final heading = Text(
+          title,
+          style: compact
+              ? regularTitleStyle.copyWith(fontSize: 15)
+              : regularTitleStyle,
+        );
+        final details = Text(
+          compact
+              ? AppTextStyles.groupedLines(
+                  context,
+                  subtitle.split(' · '),
+                  subtitleStyle,
+                  constraints.maxWidth,
+                )
+              : subtitle,
+          style: subtitleStyle,
+        );
+        final row = Row(
+          children: [
+            BrandMark(
+              size: compact ? 32 : 42,
+              showTile: true,
+              animateEntrance: true,
+            ),
+            SizedBox(width: compact ? 8 : 14),
+            Expanded(
+              child: compact
+                  ? heading
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [heading, const SizedBox(height: 3), details],
+                    ),
+            ),
+            TextButton(
+              onPressed: onEdit,
+              style: compact
+                  ? TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: const Size(48, 48),
+                    )
+                  : null,
+              child: const Text('编辑'),
+            ),
+          ],
+        );
+        if (!compact) return row;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [row, const SizedBox(height: 6), details],
+        );
+      },
+    );
+  }
+}
+
 class _AdvancedConnectionScreen extends StatelessWidget {
   const _AdvancedConnectionScreen({
     required this.maskedApiKey,
@@ -1632,5 +1611,348 @@ class _SettingsRow extends StatelessWidget {
     );
     if (onTap == null) return content;
     return InkWell(onTap: onTap, child: content);
+  }
+}
+
+Future<CoachMemory?> showCoachMemoryDialog(
+  BuildContext context, {
+  CoachMemory? existing,
+}) {
+  return showDialog<CoachMemory>(
+    context: context,
+    builder: (_) => _CoachMemoryDialog(existing: existing),
+  );
+}
+
+class _CoachMemoryDialog extends StatefulWidget {
+  const _CoachMemoryDialog({this.existing});
+
+  final CoachMemory? existing;
+
+  @override
+  State<_CoachMemoryDialog> createState() => _CoachMemoryDialogState();
+}
+
+class _CoachMemoryDialogState extends State<_CoachMemoryDialog> {
+  static const double _compactBodyMaxHeight = 230;
+
+  late MemoryType _type;
+  late final TextEditingController _controller;
+  late bool _canSave;
+
+  @override
+  void initState() {
+    super.initState();
+    _type = widget.existing?.type ?? MemoryType.preference;
+    _controller = TextEditingController(text: widget.existing?.content ?? '');
+    _canSave = _controller.text.trim().isNotEmpty;
+    _controller.addListener(_handleTextChanged);
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_handleTextChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _handleTextChanged() {
+    final nextCanSave = _controller.text.trim().isNotEmpty;
+    if (nextCanSave != _canSave) {
+      setState(() => _canSave = nextCanSave);
+    }
+  }
+
+  void _submit() {
+    final text = _controller.text.trim();
+    if (text.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final existing = widget.existing;
+    Navigator.pop(
+      context,
+      existing?.copyWith(type: _type, content: text, updatedAtMs: now) ??
+          CoachMemory(
+            id: 'mem_$now',
+            type: _type,
+            content: text,
+            source: 'user',
+            confidence: 1.0,
+            status: 'confirmed',
+            createdAtMs: now,
+            updatedAtMs: now,
+          ),
+    );
+  }
+
+  String _hintFor(MemoryType type) => switch (type) {
+    MemoryType.preference => '例如：偏好器械',
+    MemoryType.constraint => '例如：膝盖不适',
+    MemoryType.habit => '例如：习惯早练',
+    MemoryType.context => '例如：居家训练',
+    MemoryType.communication => '例如：回复简短',
+  };
+
+  Widget _buildTypeChips(AppPalette c) => Wrap(
+    spacing: 6,
+    runSpacing: 2,
+    children: MemoryType.values.map((candidate) {
+      final selected = _type == candidate;
+      return ChoiceChip(
+        label: Text(candidate.label),
+        selected: selected,
+        showCheckmark: false,
+        materialTapTargetSize: MaterialTapTargetSize.padded,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+        side: BorderSide(color: selected ? c.text : c.line),
+        onSelected: (_) => setState(() => _type = candidate),
+      );
+    }).toList(),
+  );
+
+  Widget _buildCompactTypeSelector(
+    AppPalette c,
+    double menuMaxHeight,
+  ) => Material(
+    color: c.panelSoft,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      side: BorderSide(color: c.line),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: PopupMenuButton<MemoryType>(
+      key: const ValueKey('coach_memory_type_selector'),
+      initialValue: _type,
+      requestFocus: false,
+      tooltip: '选择记忆类型',
+      color: c.panel,
+      offset: const Offset(0, -56),
+      constraints: BoxConstraints(
+        minWidth: 168,
+        maxWidth: 240,
+        maxHeight: menuMaxHeight,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        side: BorderSide(color: c.cardBorder),
+      ),
+      itemBuilder: (_) => MemoryType.values.map((candidate) {
+        final selected = _type == candidate;
+        return PopupMenuItem<MemoryType>(
+          value: candidate,
+          // Hiding the IME can replace the popup button with chips before
+          // onSelected runs. Update the dialog from the menu item itself.
+          onTap: () {
+            if (mounted) setState(() => _type = candidate);
+          },
+          child: Semantics(
+            selected: selected,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Text(
+                    candidate.label,
+                    style: TextStyle(
+                      color: selected ? c.text : c.textSecondary,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+                if (selected) ...[
+                  const SizedBox(width: 12),
+                  Icon(Icons.check_rounded, size: 18, color: c.accent),
+                ],
+              ],
+            ),
+          ),
+        );
+      }).toList(),
+      child: Semantics(
+        button: true,
+        label: '记忆类型',
+        value: _type.label,
+        child: ExcludeSemantics(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Text(
+                    '类型',
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 13.5,
+                      height: 1.2,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _type.label,
+                      style: TextStyle(
+                        color: c.text,
+                        fontSize: 14,
+                        height: 1.2,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 20,
+                    color: c.muted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final isEditing = widget.existing != null;
+    // Read keyboard insets before Dialog removes them so the popup menu stays
+    // constrained above the soft keyboard.
+    final mq = MediaQuery.of(context);
+    final visibleHeight =
+        mq.size.height - mq.viewInsets.bottom - mq.padding.top;
+    final menuMaxHeight = (visibleHeight - 36).clamp(96.0, 264.0);
+    const actionTextStyle = TextStyle(
+      fontWeight: FontWeight.w600,
+      fontSize: 15,
+      height: 1.2,
+    );
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      backgroundColor: c.panel,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        side: BorderSide(color: c.cardBorder, width: 0.75),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
+              child: Text(
+                isEditing ? '编辑教练记忆' : '新增教练记忆',
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 18,
+                  height: 1.25,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            Flexible(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxHeight < _compactBodyMaxHeight;
+                  return SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(18, 2, 18, compact ? 10 : 12),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (compact)
+                          _buildCompactTypeSelector(c, menuMaxHeight)
+                        else
+                          _buildTypeChips(c),
+                        SizedBox(height: compact ? 8 : 10),
+                        TextField(
+                          controller: _controller,
+                          style: TextStyle(
+                            color: c.text,
+                            fontSize: 15,
+                            height: 1.35,
+                          ),
+                          minLines: compact ? 1 : 2,
+                          maxLines: compact ? 2 : 3,
+                          autofocus: true,
+                          scrollPadding: const EdgeInsets.symmetric(
+                            vertical: 8,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: _hintFor(_type),
+                            constraints: const BoxConstraints(minHeight: 48),
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: compact ? 8 : 10,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            Divider(height: 1, color: c.line),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
+              child: IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        style: TextButton.styleFrom(
+                          foregroundColor: c.text,
+                          backgroundColor: c.panelSoft,
+                          side: BorderSide(color: c.line),
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          tapTargetSize: MaterialTapTargetSize.padded,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                          ),
+                          textStyle: actionTextStyle,
+                        ),
+                        child: const Text('取消'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _canSave ? _submit : null,
+                        // Override global Size.fromHeight(54) so side-by-side
+                        // actions fit inside narrow dialogs without overflow.
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          tapTargetSize: MaterialTapTargetSize.padded,
+                          textStyle: actionTextStyle.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        child: const Text('保存'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

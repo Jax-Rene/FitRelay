@@ -474,11 +474,16 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final daysSinceLast = _daysSinceLastWorkout(history, now);
 
     final profileContext = _profileContext(profileModel, memories);
+    final homeOnly = isHomeTrainingEnvironment(profileModel.defaultEnvironment);
     final constraints = (profileContext['constraints'] as List<dynamic>)
         .map((e) => e.toString())
         .toSet();
     final preferences = (profileContext['preferences'] as List<dynamic>)
         .map((e) => e.toString())
+        .toList();
+
+    final frequent = exercisePrefs.frequentSlugsOrdered
+        .where((slug) => !homeOnly || isHomeBodyweightExerciseSlug(slug))
         .toList();
 
     final candidateSlugs = selectCandidateExerciseSlugs(
@@ -487,8 +492,9 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       preferences: preferences,
       wantedFocus: parsed.wantedFocus,
       avoidedFocus: parsed.avoidedFocus,
-      frequentSlugs: exercisePrefs.frequentSlugs,
+      frequentSlugs: frequent.toSet(),
       dislikedSlugs: exercisePrefs.dislikedSlugs,
+      homeOnly: homeOnly,
       maxCount: 50,
     );
 
@@ -517,7 +523,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
           capabilities: capabilities,
           muscleStates: muscleStates,
           exercisePresets: exercisePresets,
-          frequentSlugs: exercisePrefs.frequentSlugs,
+          frequentSlugs: frequent.toSet(),
           dislikedSlugs: exercisePrefs.dislikedSlugs,
           fallbackNotice: notice,
         );
@@ -550,10 +556,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                   now,
                 ),
                 'health_context': ?health,
-                if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
-                  'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
-                      .take(30)
-                      .toList(),
+                if (frequent.isNotEmpty)
+                  'frequent_exercise_slugs': frequent.take(30).toList(),
                 if (exercisePrefs.dislikedSlugs.isNotEmpty)
                   'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
                       .take(100)
@@ -602,6 +606,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
           ...parsed.painAreas,
         ]),
         avoidedMuscles: normalizeMusclesForAreas(parsed.avoidedFocus),
+        homeOnly: homeOnly,
       );
       if (violation != null) {
         final notice = _localPlanNotice(violation);
@@ -851,6 +856,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     Set<int> completedExerciseIndices = const {},
   }) async {
     final profileModel = await _store.loadProfile();
+    final homeOnly = isHomeTrainingEnvironment(profileModel.defaultEnvironment);
     final memories = await _store.confirmedMemories();
     final capabilities = await _store.loadCapabilities();
     final exercisePresets = await _store.loadExercisePresets();
@@ -879,14 +885,18 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       ...avoidedAreas,
     ]);
     final avoidedMuscles = normalizeMusclesForAreas(avoidedFocus);
+    final frequent = exercisePrefs.frequentSlugsOrdered
+        .where((slug) => !homeOnly || isHomeBodyweightExerciseSlug(slug))
+        .toList();
     final candidateSlugs = selectCandidateExerciseSlugs(
       avoidedAreas: avoidedAreas,
       constraints: constraints,
       preferences: const [],
       wantedFocus: const [],
       avoidedFocus: avoidedFocus,
-      frequentSlugs: exercisePrefs.frequentSlugs,
+      frequentSlugs: frequent.toSet(),
       dislikedSlugs: exercisePrefs.dislikedSlugs,
+      homeOnly: homeOnly,
       maxCount: 40,
     );
 
@@ -938,10 +948,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                 ),
                 'preferred_sets_per_exercise': defaultStrengthSets,
                 'preferred_reps_per_set': defaultStrengthReps,
-                if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
-                  'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
-                      .take(30)
-                      .toList(),
+                if (frequent.isNotEmpty)
+                  'frequent_exercise_slugs': frequent.take(30).toList(),
                 if (exercisePrefs.dislikedSlugs.isNotEmpty)
                   'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
                       .take(100)
@@ -987,6 +995,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
             dislikedSlugs: exercisePrefs.dislikedSlugs,
             blockedTags: blockedTags,
             avoidedMuscles: avoidedMuscles,
+            homeOnly: homeOnly,
             skip: (i, _) => preservedCompletedSlots.contains(i),
           );
           if (violation == null) return hydrated;
@@ -1021,12 +1030,13 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         targetItemId: targetItemId,
         avoidArea: avoidArea,
         rawText: rawText,
+        homeOnly: homeOnly,
       ),
       completedExerciseIndices: effectiveCompletedIndices,
       constraints: {...constraints, ...avoidedAreas},
       capabilities: capabilities,
       exercisePresets: exercisePresets,
-      frequentSlugs: exercisePrefs.frequentSlugs,
+      frequentSlugs: frequent.toSet(),
       dislikedSlugs: exercisePrefs.dislikedSlugs,
     );
     return adjusted.copyWith(
@@ -1428,7 +1438,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       'experience_level': experience == '比较熟悉'
           ? 'experienced'
           : 'some_experience',
-      'environment': env.contains('家')
+      'environment': isHomeTrainingEnvironment(env)
           ? 'home'
           : env.contains('健身房')
           ? 'commercial_gym'
@@ -1481,10 +1491,12 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     required Set<String> dislikedSlugs,
     required Set<String> blockedTags,
     required Set<String> avoidedMuscles,
+    bool homeOnly = false,
     bool Function(int index, WorkoutExercise ex)? skip,
   }) {
     if (plan.exercises.isEmpty) return 'constraint';
     var hasBlocked = false;
+    var hasEnvironmentMismatch = false;
     for (var i = 0; i < plan.exercises.length; i++) {
       final ex = plan.exercises[i];
       if (skip != null && skip(i, ex)) continue;
@@ -1496,8 +1508,13 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       )) {
         hasBlocked = true;
       }
+      if (homeOnly && !isHomeBodyweightExerciseSlug(ex.slug)) {
+        hasEnvironmentMismatch = true;
+      }
     }
-    return hasBlocked ? 'constraint' : null;
+    if (hasBlocked) return 'constraint';
+    if (hasEnvironmentMismatch) return 'environment';
+    return null;
   }
 
   // Returns concise, truthful provenance copy for local rule-based plans.
@@ -1509,6 +1526,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       'service' => '云端排课服务暂不可用，已按本地规则为你$action。',
       'disliked' => '原方案包含你已屏蔽的动作，已按你的偏好改为本地规则重新安排。',
       'constraint' => '原方案包含与你的关注部位或偏好冲突的动作，已按本地规则重新安排。',
+      'environment' => '已用本地规则重新安排，居家训练无需专用器械。',
       _ => isAdjust ? '当前由本地规则按你的要求完成本次调整。' : '当前由本地规则结合你的训练记录与偏好生成今日安排。',
     };
   }

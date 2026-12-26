@@ -22,12 +22,7 @@ import '../workout/workout_screen.dart';
 /// - Swipe-or-tap "滑动开始 →" primary CTA
 /// - Auto-caches today's plan so pressing Back never loses it
 class PlanScreen extends StatefulWidget {
-  const PlanScreen({
-    super.key,
-    required this.plan,
-    this.store,
-    this.apiClient,
-  });
+  const PlanScreen({super.key, required this.plan, this.store, this.apiClient});
   final WorkoutPlan plan;
   final FitRelayStore? store;
   final ApiClient? apiClient;
@@ -139,7 +134,7 @@ class _PlanScreenState extends State<PlanScreen> {
     );
   }
 
-  void _toggleCardio() {
+  Future<void> _toggleCardio() async {
     AppHaptics.selection();
     final hasCardio = _plan.exercises.any((item) => item.isCardio);
     final exercises = [..._plan.exercises];
@@ -147,11 +142,33 @@ class _PlanScreenState extends State<PlanScreen> {
       if (exercises.length <= 1) return;
       exercises.removeWhere((item) => item.isCardio);
     } else {
+      final initial = _plan;
+      final profile = await _store.loadProfile();
+      if (!mounted || !identical(_plan, initial)) return;
+      final homeOnly = isHomeTrainingEnvironment(profile.defaultEnvironment);
+      final slug = homeOnly
+          ? homeBodyweightCardioSlug
+          : 'incline_treadmill_walk';
+      final prefs = await _store.loadExercisePreferences();
+      final memories = await _store.confirmedMemories();
+      if (!mounted || !identical(_plan, initial)) return;
+      final blocked = normalizeAreaToRiskTags([
+        profile.limitation,
+        for (final m in memories)
+          if (m.type == MemoryType.constraint) m.content,
+      ]);
+      if (prefs.dislikedSlugs.contains(slug) ||
+          blocked.intersection(riskTagsForSlug(slug)).isNotEmpty) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('暂无合适的有氧动作，可以从动作库手动选择。')));
+        return;
+      }
       exercises.add(
-        const WorkoutExercise(
+        WorkoutExercise(
           itemId: 'item_cardio_added',
-          slug: 'incline_treadmill_walk',
-          name: '跑步机快走',
+          slug: slug,
+          name: exerciseDisplayName(slug),
           blockType: 'cardio',
           sets: 1,
           repsMin: 10,
@@ -222,11 +239,13 @@ class _PlanScreenState extends State<PlanScreen> {
       ..._plan.exercises.map((e) => e.slug),
       ...prefs.dislikedSlugs,
     };
+    final isHome = isHomeTrainingEnvironment(profile.defaultEnvironment);
     final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
       current: target,
       excludeSlugs: exclude,
       frequentSlugs: prefs.frequentSlugs,
       constraints: constraints,
+      homeOnly: isHome,
       limit: 3,
     );
 
@@ -252,7 +271,11 @@ class _PlanScreenState extends State<PlanScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '同肌群安全候选，点一下直接换',
+                  candidates.isEmpty
+                      ? '暂无合适的替换动作，可以从动作库手动选择。'
+                      : isHome
+                      ? '以下动作无需专用器械，点选即可替换。'
+                      : '点选下方动作即可替换。',
                   style: TextStyle(color: c.muted, fontSize: 12.5),
                 ),
                 const SizedBox(height: 14),
@@ -375,11 +398,8 @@ class _PlanScreenState extends State<PlanScreen> {
       PageRouteBuilder<void>(
         transitionDuration: AppMotion.medium,
         reverseTransitionDuration: AppMotion.short,
-        pageBuilder: (_, _, _) => WorkoutScreen(
-          plan: _plan,
-          store: _store,
-          apiClient: _apiClient,
-        ),
+        pageBuilder: (_, _, _) =>
+            WorkoutScreen(plan: _plan, store: _store, apiClient: _apiClient),
         transitionsBuilder: (_, animation, _, child) {
           final curved = CurvedAnimation(
             parent: animation,
@@ -510,7 +530,11 @@ class _PlanScreenState extends State<PlanScreen> {
                           ),
                         Column(
                           children: [
-                            for (var i = 0; i < _plan.exercises.length; i++) ...[
+                            for (
+                              var i = 0;
+                              i < _plan.exercises.length;
+                              i++
+                            ) ...[
                               if (i > 0) const SizedBox(height: 14),
                               _TimelineExerciseRow(
                                 key: ValueKey(
@@ -709,11 +733,7 @@ class _PlanScreenState extends State<PlanScreen> {
           const SizedBox(height: 6),
           Text(
             '建议返回调整训练偏好或时间，也可以从动作库手动挑选能安心完成的动作。',
-            style: TextStyle(
-              color: c.muted,
-              fontSize: 12.5,
-              height: 1.5,
-            ),
+            style: TextStyle(color: c.muted, fontSize: 12.5, height: 1.5),
           ),
           if (provenanceNotice != null) ...[
             const SizedBox(height: 8),
@@ -817,6 +837,7 @@ class _PlanScreenState extends State<PlanScreen> {
       constraints: constraints,
       capabilities: capabilities,
       exercisePresets: presets,
+      homeOnly: isHomeTrainingEnvironment(profile.defaultEnvironment),
     );
     if (!mounted) return;
     final exercises = [..._plan.exercises];
@@ -1173,7 +1194,7 @@ class _TimelineExerciseRow extends StatelessWidget {
               ListTile(
                 leading: Icon(Icons.swap_horiz_rounded, color: c.textSecondary),
                 title: const Text('替换动作'),
-                subtitle: const Text('同肌群 3 个推荐候选，也可浏览全部'),
+                subtitle: const Text('查看相近动作，也可从动作库选择'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
                   Navigator.pop(sheetContext);

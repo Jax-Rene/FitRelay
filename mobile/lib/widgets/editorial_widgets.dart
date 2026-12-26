@@ -131,35 +131,39 @@ class EditorialSectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final titleText = Text(
+      title,
+      style: TextStyle(
+        fontSize: 17,
+        fontWeight: FontWeight.w800,
+        color: c.text,
+        letterSpacing: -0.3,
+      ),
+    );
+    // Keep title and meta grouped without a Spacer stealing half the row width.
+    final heading = meta == null
+        ? titleText
+        : Wrap(
+            spacing: 8,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              titleText,
+              Text(
+                meta!,
+                style: TextStyle(
+                  color: c.muted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Flexible(
-          child: Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-              color: c.text,
-              letterSpacing: -0.3,
-            ),
-          ),
-        ),
-        if (meta != null) ...[
-          const SizedBox(width: 8),
-          Text(
-            meta!,
-            style: TextStyle(
-              color: c.muted,
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-        const Spacer(),
-        ?trailing,
+        Expanded(child: heading),
+        if (trailing != null) ...[const SizedBox(width: 8), trailing!],
       ],
     );
   }

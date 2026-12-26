@@ -104,6 +104,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _environmentLoadedEpoch = -1;
   bool? _lastWeatherSyncEnabled;
   bool _pendingPermissionRecheck = false;
+  bool _environmentLoading = false;
+  bool _environmentRetryOnResume = false;
   int _healthLoadSeq = 0;
   int _greetingSeq = 0;
   int _accountEpoch = AccountPreferences.currentEpoch;
@@ -179,6 +181,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _accountEpoch = epoch;
     _restoringGreeting = false;
     _environmentLoadSeq++;
+    _environmentLoading = false;
+    _environmentRetryOnResume = false;
+    _pendingPermissionRecheck = false;
     _healthLoadSeq++;
     _greetingSeq++;
     _greetingFetching = false;
@@ -357,6 +362,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _environmentLoadSeq++;
     _environmentLoadedEpoch = epoch;
     _lastWeatherSyncEnabled = false;
+    _environmentLoading = false;
+    _environmentRetryOnResume = false;
     final shouldReset =
         _environment != null ||
         wasEnabled == true ||
@@ -451,11 +458,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else {
       _pendingPermissionRecheck = false;
     }
-    if (alreadyLoaded) return;
+    // Retry once on foreground resume only when the previous attempt failed
+    // for a non-revocation reason and no usable snapshot is available.
+    final shouldRetryOnResume =
+        needsRecheck &&
+        _environmentRetryOnResume &&
+        _environment == null &&
+        !_environmentLoading;
+    if (alreadyLoaded && !shouldRetryOnResume) return;
 
     final requestSeq = ++_environmentLoadSeq;
     _environmentLoadedEpoch = epoch;
     _lastWeatherSyncEnabled = true;
+    _environmentLoading = true;
+    _environmentRetryOnResume = false;
     if (epochChanged && _environment != null) {
       setState(() => _environment = null);
     }
@@ -465,36 +481,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         epoch != AccountPreferences.currentEpoch ||
         requestSeq != _environmentLoadSeq;
 
-    EnvironmentSnapshot? cached;
     try {
-      cached = await envService.cached();
-    } catch (_) {
-      cached = null;
-    }
-    if (isStale() || !(await _weatherSyncState()).allowed || isStale()) return;
-    if (cached != null) {
-      setState(() => _environment = cached);
-      if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
-    }
-    try {
-      final fresh = await envService.refresh();
+      EnvironmentSnapshot? cached;
+      try {
+        cached = await envService.cached();
+      } catch (_) {
+        cached = null;
+      }
       if (isStale() || !(await _weatherSyncState()).allowed || isStale()) {
         return;
       }
-      setState(() => _environment = fresh);
-      if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
-    } on EnvironmentException catch (error) {
-      if (!error.permissionRevoked || isStale()) return;
-      final latestState = await _weatherSyncState();
-      if (isStale() || !latestState.allowed) return;
-      await _handleRevokedWeatherPermission(
-        epoch: epoch,
-        epochChanged: false,
-        wasEnabled: true,
-        explicitlyEnabled: latestState.explicitlyEnabled,
-      );
-    } catch (_) {
-      // Quietly ignore; never spam SnackBars across tabs.
+      if (cached != null) {
+        setState(() => _environment = cached);
+        if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
+      }
+      try {
+        final fresh = await envService.refresh();
+        if (isStale() || !(await _weatherSyncState()).allowed || isStale()) {
+          return;
+        }
+        setState(() => _environment = fresh);
+        if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
+      } on EnvironmentException catch (error) {
+        if (isStale()) return;
+        if (!error.permissionRevoked) {
+          if (_environment == null) {
+            _environmentRetryOnResume = true;
+          }
+          return;
+        }
+        final latestState = await _weatherSyncState();
+        if (isStale() || !latestState.allowed) return;
+        await _handleRevokedWeatherPermission(
+          epoch: epoch,
+          epochChanged: false,
+          wasEnabled: true,
+          explicitlyEnabled: latestState.explicitlyEnabled,
+        );
+      } catch (_) {
+        // Quietly ignore; never spam SnackBars across tabs.
+        if (!isStale() && _environment == null) {
+          _environmentRetryOnResume = true;
+        }
+      }
+    } finally {
+      if (requestSeq == _environmentLoadSeq) {
+        _environmentLoading = false;
+      }
     }
   }
 
@@ -770,7 +803,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final latest = _records.firstOrNull;
     final constraint =
         _profile.limitation != '暂无' && _profile.limitation.isNotEmpty
-        ? '已记录需留意的部位：${_profile.limitation}。'
+        ? '需留意的部位：${_profile.limitation}。'
         : null;
     final health = _authorizedHealthSnapshot;
     final sleepLine = health?.sleep != null
@@ -1194,106 +1227,54 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ],
 
             // Minimalist top status + Kimo Coach entry
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        topMeta,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: c.muted,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                      if (_environment != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          '${_environment!.locationLabel} · ${_environment!.weatherLabel} · ${_environment!.humidityLabel}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: c.muted,
-                            fontSize: 11.5,
-                            fontFeatures: AppTextStyles.tabular,
-                          ),
-                        ),
-                      ],
-                      if (healthSummaryParts.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          healthSummaryParts.join(' · '),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: c.muted,
-                            fontSize: 11.5,
-                            fontFeatures: AppTextStyles.tabular,
-                          ),
-                        ),
-                      ],
-                      if (_healthStatus != null &&
-                          _healthStatus!.isAvailable &&
-                          !_healthStatus!.granted) ...[
-                        const SizedBox(height: 2),
-                        GestureDetector(
-                          onTap: _connectHealth,
-                          child: Text(
-                            _isHealthPendingAccountConsent
-                                ? '本设备已授权健康数据 · 确认当前账号读取'
-                                : '连接 Android 健康',
-                            style: TextStyle(
-                              color: c.accent,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ] else if (_isHealthPartial) ...[
-                        const SizedBox(height: 2),
-                        LayoutBuilder(
-                          builder: (context, constraints) {
-                            final style = TextStyle(
-                              color: c.accent,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            );
-                            const fullText = '已开启部分健康权限 · 补充授权';
-                            const statusText = '已开启部分健康权限';
-                            final maxWidth = constraints.maxWidth;
-                            bool fits(String text) =>
-                                !maxWidth.isFinite ||
-                                AppTextStyles.singleLineWidth(
-                                      context,
-                                      text,
-                                      style,
-                                    ) <=
-                                    maxWidth - 2.0;
-                            // Keep the single-line copy on standard screens and
-                            // break cleanly between status and action when tight.
-                            final label = fits(fullText)
-                                ? fullText
-                                : fits(statusText)
-                                ? '$statusText\n补充授权'
-                                : '部分健康权限\n补充授权';
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: _connectHealth,
-                              child: Text(label, style: style),
-                            );
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Semantics(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final maxWidth = constraints.maxWidth;
+                final topMetaStyle = TextStyle(
+                  color: c.muted,
+                  fontSize: 12.5,
+                  height: 1.35,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: AppTextStyles.tabular,
+                );
+                final metaSubStyle = TextStyle(
+                  color: c.muted,
+                  fontSize: 11.5,
+                  height: 1.35,
+                  fontFeatures: AppTextStyles.tabular,
+                );
+                final healthActionStyle = TextStyle(
+                  color: c.accent,
+                  fontSize: 11.5,
+                  height: 1.35,
+                  fontWeight: FontWeight.w600,
+                );
+                final kimoLabelStyle = TextStyle(
+                  color: c.text,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                );
+
+                final envParts = _environment == null
+                    ? const <String>[]
+                    : <String>[
+                            _environment!.locationLabel,
+                            _environment!.weatherLabel,
+                            _environment!.humidityLabel,
+                          ]
+                          .map((part) => part.trim())
+                          .where((part) => part.isNotEmpty)
+                          .toList();
+                final showHealthConnect =
+                    _healthStatus != null &&
+                    _healthStatus!.isAvailable &&
+                    !_healthStatus!.granted;
+                final healthConnectParts = _isHealthPendingAccountConsent
+                    ? const ['本设备已授权健康数据', '确认当前账号读取']
+                    : const ['连接 Android 健康'];
+                const healthPartialParts = ['已开启部分健康权限', '补充授权'];
+
+                final kimoButton = Semantics(
                   button: true,
                   excludeSemantics: true,
                   label: '打开 Kimo 教练对话',
@@ -1309,8 +1290,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     },
                     borderRadius: BorderRadius.circular(AppRadius.pill),
                     child: Container(
-                      height: 44,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
                       decoration: BoxDecoration(
                         color: c.panel,
                         borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -1326,11 +1310,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           const SizedBox(width: 6),
                           Text(
                             'Kimo',
-                            style: TextStyle(
-                              color: c.text,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+                            maxLines: 1,
+                            softWrap: false,
+                            style: kimoLabelStyle,
                           ),
                           if (_memoryCount > 0) ...[
                             const SizedBox(width: 5),
@@ -1347,31 +1329,86 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                ),
-                if (!widget.embeddedInShell) ...[
-                  const SizedBox(width: 8),
-                  IconButton(
-                    tooltip: '个人中心',
-                    onPressed: () async {
-                      await Navigator.of(context).push<void>(
-                        MaterialPageRoute(
-                          builder: (_) => AccountScreen(
-                            onLogout: widget.onLogout ?? () async {},
-                            healthService: _healthService,
-                            updateService: _updateService,
-                            store: _store,
-                            apiClient: _apiClient,
-                          ),
+                );
+
+                Widget buildAccountButton() => IconButton(
+                  tooltip: '个人中心',
+                  onPressed: () async {
+                    await Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => AccountScreen(
+                          onLogout: widget.onLogout ?? () async {},
+                          healthService: _healthService,
+                          updateService: _updateService,
+                          store: _store,
+                          apiClient: _apiClient,
                         ),
-                      );
-                      if (mounted) {
-                        unawaited(_loadHealthData());
-                      }
-                    },
-                    icon: const Icon(Icons.person_outline_rounded, size: 22),
-                  ),
-                ],
-              ],
+                      ),
+                    );
+                    if (mounted) {
+                      unawaited(_loadHealthData());
+                    }
+                  },
+                  icon: const Icon(Icons.person_outline_rounded, size: 22),
+                );
+
+                final actions = Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    kimoButton,
+                    if (!widget.embeddedInShell) buildAccountButton(),
+                  ],
+                );
+                final heading = Text(topMeta, style: topMetaStyle);
+                final healthAction = showHealthConnect
+                    ? healthConnectParts
+                    : _isHealthPartial
+                    ? healthPartialParts
+                    : const <String>[];
+
+                // Keep related readings together when wrapping at large font sizes.
+                Widget status(List<String> parts, TextStyle style) => Text(
+                  AppTextStyles.groupedLines(context, parts, style, maxWidth),
+                  style: style,
+                );
+                final secondary = <Widget>[
+                  if (envParts.isNotEmpty) status(envParts, metaSubStyle),
+                  if (healthSummaryParts.isNotEmpty)
+                    status(healthSummaryParts, metaSubStyle),
+                  if (healthAction.isNotEmpty)
+                    Semantics(
+                      button: true,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _connectHealth,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: status(healthAction, healthActionStyle),
+                        ),
+                      ),
+                    ),
+                ];
+
+                // Let Flutter measure the actual date and actions. Longer health
+                // and weather rows can use the entire width below the heading.
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    OverflowBar(
+                      alignment: MainAxisAlignment.spaceBetween,
+                      spacing: 8,
+                      overflowSpacing: 8,
+                      children: [heading, actions],
+                    ),
+                    for (final line in secondary) ...[
+                      const SizedBox(height: 2),
+                      line,
+                    ],
+                  ],
+                );
+              },
             ),
 
             const SizedBox(height: 18),
@@ -1881,18 +1918,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '继续今日计划 · ${cachedPlan.title}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: c.text,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                            ),
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final titleStyle = TextStyle(
+                                color: c.text,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              );
+                              final label = AppTextStyles.groupedLines(
+                                context,
+                                ['继续今日计划', cachedPlan.title],
+                                titleStyle,
+                                constraints.maxWidth,
+                              );
+                              return Text(
+                                label,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: titleStyle,
+                              );
+                            },
                           ),
                           Text(
-                            '${cachedPlan.estimatedMinutes} 分钟 · ${cachedPlan.exercises.length} 个动作（无需重新生成）',
+                            '${cachedPlan.estimatedMinutes} 分钟 · ${cachedPlan.exercises.length} 个动作',
                             style: TextStyle(
                               color: c.muted,
                               fontSize: 12,

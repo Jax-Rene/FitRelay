@@ -1016,11 +1016,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           .map((m) => m.content),
     };
     final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
+    final isHome = isHomeTrainingEnvironment(profile.defaultEnvironment);
     final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
       current: current,
       excludeSlugs: exclude,
       frequentSlugs: prefs.frequentSlugs,
       constraints: constraints,
+      homeOnly: isHomeTrainingEnvironment(profile.defaultEnvironment),
       limit: 3,
     );
 
@@ -1046,7 +1048,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '器械被占或想换换感觉？点一个直接替换',
+                  candidates.isEmpty
+                      ? '暂无合适的替换动作，可以从动作库手动选择。'
+                      : isHome
+                      ? '以下动作无需专用器械，点选即可替换。'
+                      : '点选下方动作即可替换。',
                   style: TextStyle(color: c.muted, fontSize: 12.5),
                 ),
                 const SizedBox(height: 14),
@@ -1582,6 +1588,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       constraints: constraints,
       capabilities: _capabilities,
       exercisePresets: presets,
+      homeOnly: isHomeTrainingEnvironment(profile.defaultEnvironment),
     );
     if (!mounted || _adjusting) return;
     if (replacement != null) {

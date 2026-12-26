@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -126,6 +127,46 @@ class FitRelayStore {
     return trimmed.isEmpty ? '暂无' : trimmed;
   }
 
+  static String _normalizeEnvironment(String? value) {
+    final trimmed = value?.trim() ?? '';
+    return trimmed.isEmpty ? '商业健身房' : trimmed;
+  }
+
+  static Set<String> _confirmedConstraintContents(
+    Iterable<CoachMemory> memories,
+  ) => {
+    for (final m in memories)
+      if (m.type == MemoryType.constraint &&
+          m.status == 'confirmed' &&
+          m.content.trim().isNotEmpty)
+        m.content.trim(),
+  };
+
+  // Match the effective set without keeping a second copy of private notes.
+  String? _constraintCacheKey(AccountPreferences prefs) {
+    final values = _confirmedConstraintContents(_loadMemoriesFrom(prefs));
+    if (values.isEmpty) return null;
+    return sha256
+        .convert(utf8.encode(jsonEncode(values.toList()..sort())))
+        .toString();
+  }
+
+  Future<void> _invalidateTodayPlanIfConstraintsChanged(
+    AccountPreferences prefs,
+    Iterable<CoachMemory> previous,
+    Iterable<CoachMemory> next, [
+    SharedPreferences? rawPrefs,
+  ]) async {
+    if (setEquals(
+      _confirmedConstraintContents(previous),
+      _confirmedConstraintContents(next),
+    )) {
+      return;
+    }
+    if (!prefs.isStillActive(rawPrefs)) return;
+    await prefs.remove(_todayCachedPlanKey);
+  }
+
   Future<void> saveProfile(UserProfile profile) async {
     final startEpoch = AccountPreferences.currentEpoch;
     final rawPrefs = await SharedPreferences.getInstance();
@@ -135,6 +176,9 @@ class FitRelayStore {
     final limitationChanged =
         _normalizeLimitation(prefs.getString('profile_limitation')) !=
         _normalizeLimitation(profile.limitation);
+    final environmentChanged =
+        _normalizeEnvironment(prefs.getString('profile_environment')) !=
+        _normalizeEnvironment(profile.defaultEnvironment);
     final results = await Future.wait([
       prefs.setString('profile_sex', profile.sex),
       prefs.setInt(
@@ -154,7 +198,7 @@ class FitRelayStore {
         !prefs.isStillActive(rawPrefs)) {
       return;
     }
-    if (limitationChanged) {
+    if (limitationChanged || environmentChanged) {
       await prefs.remove(_todayCachedPlanKey);
     }
     if (startEpoch != AccountPreferences.currentEpoch ||
@@ -196,11 +240,21 @@ class FitRelayStore {
     final prefs = await AccountPreferences.resolve(rawPrefs);
     if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
     final current = _loadMemoriesFrom(prefs);
-    final updated = [
+    final nextMemories = [
       memory,
       ...current.where((item) => item.id != memory.id),
-    ].map((item) => jsonEncode(item.toJson())).toList();
-    await prefs.setStringList(_memoriesKey, updated);
+    ];
+    final saved = await prefs.setStringList(
+      _memoriesKey,
+      nextMemories.map((item) => jsonEncode(item.toJson())).toList(),
+    );
+    if (!saved || !prefs.isStillActive(rawPrefs)) return;
+    await _invalidateTodayPlanIfConstraintsChanged(
+      prefs,
+      current,
+      nextMemories,
+      rawPrefs,
+    );
 
     final deleted = _readStringSet(prefs, _deletedMemoriesKey);
     deleted.remove(memory.id);
@@ -209,6 +263,7 @@ class FitRelayStore {
     final dirty = _readStringSet(prefs, _dirtyMemoriesKey);
     dirty.add(memory.id);
     await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
+    if (!prefs.isStillActive(rawPrefs)) return;
     revision.value++;
 
     final remote = _remoteSync;
@@ -234,11 +289,18 @@ class FitRelayStore {
     final prefs = await AccountPreferences.resolve(rawPrefs);
     if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
     final current = _loadMemoriesFrom(prefs);
-    final updated = current
-        .where((item) => item.id != id)
-        .map((item) => jsonEncode(item.toJson()))
-        .toList();
-    await prefs.setStringList(_memoriesKey, updated);
+    final remaining = current.where((item) => item.id != id).toList();
+    final saved = await prefs.setStringList(
+      _memoriesKey,
+      remaining.map((item) => jsonEncode(item.toJson())).toList(),
+    );
+    if (!saved || !prefs.isStillActive(rawPrefs)) return;
+    await _invalidateTodayPlanIfConstraintsChanged(
+      prefs,
+      current,
+      remaining,
+      rawPrefs,
+    );
 
     final dirty = _readStringSet(prefs, _dirtyMemoriesKey);
     dirty.remove(id);
@@ -247,6 +309,7 @@ class FitRelayStore {
     final deleted = _readStringSet(prefs, _deletedMemoriesKey);
     deleted.add(id);
     await _writeStringSet(prefs, _deletedMemoriesKey, deleted);
+    if (!prefs.isStillActive(rawPrefs)) return;
     revision.value++;
 
     final remote = _remoteSync;
@@ -381,10 +444,13 @@ class FitRelayStore {
     final merged = byId.values.toList()
       ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
     if (!prefs.isStillActive()) return;
-    await prefs.setStringList(
+    final saved = await prefs.setStringList(
       _memoriesKey,
       merged.map((m) => jsonEncode(m.toJson())).toList(),
     );
+    if (!saved || !prefs.isStillActive()) return;
+    await _invalidateTodayPlanIfConstraintsChanged(prefs, local, merged);
+    if (!prefs.isStillActive()) return;
     revision.value++;
   }
 
@@ -550,9 +616,17 @@ class FitRelayStore {
     if (!prefs.canWrite || !prefs.isStillActive()) return;
     final day = _dayStamp(now ?? DateTime.now());
     final limit = _normalizeLimitation(prefs.getString('profile_limitation'));
+    final env = _normalizeEnvironment(prefs.getString('profile_environment'));
+    final constraintKey = _constraintCacheKey(prefs);
     final saved = await prefs.setString(
       _todayCachedPlanKey,
-      jsonEncode({'day': day, 'limitation': limit, 'plan': plan.toJson()}),
+      jsonEncode({
+        'day': day,
+        'limitation': limit,
+        'environment': env,
+        'constraintKey': ?constraintKey,
+        'plan': plan.toJson(),
+      }),
     );
     if (!saved || epoch != AccountPreferences.currentEpoch) return;
     if (!prefs.isStillActive()) return;
@@ -576,6 +650,13 @@ class FitRelayStore {
       // Legacy caches without a limitation tag are only valid when unset.
       if (map.containsKey('limitation') && cached is! String) return null;
       if (_normalizeLimitation(cached as String?) != limit) return null;
+      final env = _normalizeEnvironment(prefs.getString('profile_environment'));
+      final cachedEnv = map['environment'];
+      // Legacy caches without an environment tag are only valid for the default.
+      if (map.containsKey('environment') && cachedEnv is! String) return null;
+      if (_normalizeEnvironment(cachedEnv as String?) != env) return null;
+      // Old plans have no key and are valid only without active constraints.
+      if (map['constraintKey'] != _constraintCacheKey(prefs)) return null;
       final planJson = map['plan'];
       if (planJson is! Map<String, dynamic>) return null;
       final plan = WorkoutPlan.fromJson(planJson);

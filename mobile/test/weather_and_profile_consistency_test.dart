@@ -53,6 +53,68 @@ void main() {
   }
 
   testWidgets(
+    'dashboard headings and health actions stay readable at 320 dp with large text',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 625);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      final store = FitRelayStore();
+      await store.saveTodayCachedPlan(fallbackPlan(40), now: today);
+      const health = _PendingHealth();
+      Widget host(Widget child) => MaterialApp(
+        theme: AppTheme.dark,
+        builder: (context, nav) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(1.8), boldText: true),
+          child: nav!,
+        ),
+        home: child,
+      );
+      await tester.pumpWidget(
+        host(
+          HomeScreen(
+            store: store,
+            date: today,
+            healthService: health,
+            autoCheckUpdate: false,
+            embeddedInShell: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final date = find.textContaining('开启首次训练');
+      final coach = find.byKey(const ValueKey('home_kimo_button'));
+      expect(
+        tester.getRect(coach).top,
+        greaterThan(tester.getRect(date).bottom),
+      );
+      expect(find.textContaining('继续今日计划\n'), findsOneWidget);
+      expect(find.textContaining('确认当前账号读取'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(
+        host(
+          AccountScreen(
+            onLogout: () async {},
+            store: store,
+            healthService: health,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final authorize = find.text('允许当前账号读取');
+      final settings = find.text('健康管理设置');
+      expect(
+        tester.getRect(settings).top,
+        greaterThan(tester.getRect(authorize).bottom),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'kept-alive Home gates weather, drops in-flight refresh/greeting, avoids re-locating',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
@@ -339,7 +401,7 @@ void main() {
         find.byKey(const ValueKey('cached_today_plan_banner')),
         findsNothing,
       );
-      expect(find.textContaining('已记录需留意的部位：膝盖。'), findsOneWidget);
+      expect(find.textContaining('需留意的部位：膝盖。'), findsOneWidget);
 
       await store.saveTodayCachedPlan(fallbackPlan(35), now: today);
       await store.saveActiveSession(
@@ -944,6 +1006,294 @@ void main() {
       expect(tester.widget<SwitchListTile>(sw).value, isFalse);
     },
   );
+
+  testWidgets(
+    'HomeScreen retries weather on foreground resume after non-revoked failure and stops once loaded or disabled',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final store = FitRelayStore();
+      final creds = CredentialStore(storage: _MemStorage());
+      await signIn(prefs, store, creds, 'RETRY-A');
+      await store.saveWeatherSyncEnabled(true);
+
+      var locationServiceEnabled = false;
+      var weatherFail = true;
+      var serviceEnabledCalls = 0;
+      var readCoordsCalls = 0;
+      var weatherHttpCalls = 0;
+      Completer<LocationCoordinates?>? pendingCoords;
+
+      final liveEnv = LiveEnvironmentService(
+        client: MockClient((req) async {
+          weatherHttpCalls++;
+          if (weatherFail) {
+            throw http.ClientException('offline');
+          }
+          return http.Response(
+            jsonEncode({
+              'current': {
+                'temperature_2m': 24.6,
+                'relative_humidity_2m': 58,
+                'weather_code': 2,
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+        isLocationServiceEnabled: () async {
+          serviceEnabledCalls++;
+          return locationServiceEnabled;
+        },
+        checkPermission: () async => LocationPermission.whileInUse,
+        readCoordinates: (_) {
+          readCoordsCalls++;
+          final gate = pendingCoords;
+          if (gate != null) {
+            pendingCoords = null;
+            return gate.future;
+          }
+          return Future.value((latitude: 30.274159, longitude: 120.155182));
+        },
+        placemarkFromCoordinates: (_, _) async => const [
+          Placemark(locality: '杭州市', subLocality: '西湖区'),
+        ],
+      );
+
+      final greetBodies = <Map<String, dynamic>>[];
+      final api = ApiClient(
+        baseUrl: origin,
+        store: store,
+        credentialStore: creds,
+        client: MockClient((req) async {
+          if (req.url.path != '/v1/coach/greeting') {
+            return http.Response('{}', 404);
+          }
+          greetBodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response(
+            jsonEncode({
+              'greeting': '准备开练',
+              'mood': 'wave',
+              'tag': '陪练',
+              'source': 'ai',
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+
+      final tabs = CircularRevealTabController();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          builder: (c, child) => MediaQuery(
+            data: MediaQuery.of(c).copyWith(disableAnimations: true),
+            child: child!,
+          ),
+          home: CircularRevealTabScaffold(
+            controller: tabs,
+            tabs: [
+              CircularRevealTabItem(
+                label: '首页',
+                icon: Icons.home_outlined,
+                activeIcon: Icons.home,
+                builder: (_) => HomeScreen(
+                  date: today,
+                  store: store,
+                  apiClient: api,
+                  environmentService: liveEnv,
+                  healthService: const _NoHealth(),
+                  autoCheckUpdate: false,
+                  embeddedInShell: true,
+                ),
+              ),
+              CircularRevealTabItem(
+                label: '我的',
+                icon: Icons.person_outline,
+                activeIcon: Icons.person,
+                builder: (_) => AccountScreen(
+                  onLogout: () async {},
+                  store: store,
+                  apiClient: api,
+                  healthService: const _NoHealth(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Cold start failed because system location switch was off; opt-in stays
+      // enabled and no weather snapshot is available.
+      expect(serviceEnabledCalls, 1);
+      expect(readCoordsCalls, 0);
+      expect(weatherHttpCalls, 0);
+      expect(find.textContaining('杭州市 · 西湖区'), findsNothing);
+      expect(greetBodies.last.containsKey('weather'), isFalse);
+      expect(await store.loadWeatherSyncEnabled(), isTrue);
+
+      // Unrelated store revisions and tab switches must not retry location.
+      await store.saveMemory(
+        CoachMemory(
+          id: 'm_retry',
+          type: MemoryType.preference,
+          content: '偏好哑铃',
+          source: 'user',
+          confidence: 1,
+          status: 'confirmed',
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        ),
+      );
+      await tester.pumpAndSettle();
+      tabs.switchTo(1);
+      await tester.pumpAndSettle();
+      tabs.switchTo(0);
+      await tester.pumpAndSettle();
+      expect(serviceEnabledCalls, 1);
+      expect(readCoordsCalls, 0);
+
+      // Foreground resume retries when location service is back, without
+      // duplicating an in-flight request.
+      locationServiceEnabled = true;
+      final inFlightCoords = Completer<LocationCoordinates?>();
+      pendingCoords = inFlightCoords;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(readCoordsCalls, 1);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(readCoordsCalls, 1);
+
+      // Complete the in-flight attempt with a transient network error.
+      inFlightCoords.complete((latitude: 30.274159, longitude: 120.155182));
+      await tester.pumpAndSettle();
+      expect(weatherHttpCalls, 1);
+      expect(find.textContaining('杭州市 · 西湖区'), findsNothing);
+      expect(await store.loadWeatherSyncEnabled(), isTrue);
+
+      // Once network recovers, foreground resume retries and loads weather.
+      weatherFail = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(readCoordsCalls, 2);
+      expect(weatherHttpCalls, 2);
+      expect(find.textContaining('杭州市 · 西湖区'), findsOneWidget);
+      expect(greetBodies.last['weather'], '多云 25°');
+
+      // Further foreground resumes must not re-locate once weather is loaded.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(readCoordsCalls, 2);
+      expect(weatherHttpCalls, 2);
+
+      // Account switch isolates retry state; disabling after a failure never
+      // retries on subsequent resume.
+      weatherFail = true;
+      await AccountPreferences.signOut(prefs, credentialStore: creds);
+      store.handleAccountSwitch();
+      await signIn(prefs, store, creds, 'RETRY-B');
+      await store.saveWeatherSyncEnabled(true);
+      await tester.pumpAndSettle();
+      expect(readCoordsCalls, 3);
+      expect(weatherHttpCalls, 3);
+      expect(find.textContaining('杭州市 · 西湖区'), findsNothing);
+
+      await store.saveWeatherSyncEnabled(false);
+      await tester.pumpAndSettle();
+      weatherFail = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(readCoordsCalls, 3);
+      expect(weatherHttpCalls, 3);
+      expect(find.textContaining('杭州市 · 西湖区'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'AccountScreen weather toggle handles save and reload failures without uncaught errors',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final store = _FailingWeatherStore();
+      final creds = CredentialStore(storage: _MemStorage());
+      await signIn(prefs, store, creds, 'FAIL-WEATHER-A');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          builder: (c, child) => MediaQuery(
+            data: MediaQuery.of(c).copyWith(disableAnimations: true),
+            child: child!,
+          ),
+          home: AccountScreen(
+            onLogout: () async {},
+            store: store,
+            healthService: const _NoHealth(),
+            requestWeatherLocationAccess: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final sw = find.byKey(const ValueKey('weather_sync_switch'));
+      await tester.scrollUntilVisible(
+        sw,
+        300,
+        scrollable: find.descendant(
+          of: find.byType(AccountScreen),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.ensureVisible(sw);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(sw).value, isFalse);
+
+      // Save returns false and reload throws: keeps last trusted false state
+      // and surfaces failure feedback without throwing.
+      store.failSaveWeather = true;
+      store.throwLoadWeather = true;
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(tester.widget<SwitchListTile>(sw).value, isFalse);
+      expect(find.text('设置保存失败，请重试'), findsOneWidget);
+      ScaffoldMessenger.of(
+        tester.element(find.byType(AccountScreen)),
+      ).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // Recovery works once storage is healthy again.
+      store.failSaveWeather = false;
+      store.throwLoadWeather = false;
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(sw).value, isTrue);
+      expect(await store.loadWeatherSyncEnabled(), isTrue);
+
+      // Both save and reload throw while disabling: keeps last trusted true
+      // state and surfaces failure feedback without throwing.
+      store.throwSaveWeather = true;
+      store.throwLoadWeather = true;
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(tester.widget<SwitchListTile>(sw).value, isTrue);
+      expect(find.text('设置保存失败，请重试'), findsOneWidget);
+    },
+  );
 }
 
 class _MemStorage implements SecureKeyValueStorage {
@@ -994,4 +1344,40 @@ class _FakeEnv implements EnvironmentService {
     }
     return Future.value(freshSnap);
   }
+}
+
+class _FailingWeatherStore extends FitRelayStore {
+  bool failSaveWeather = false;
+  bool throwSaveWeather = false;
+  bool throwLoadWeather = false;
+
+  @override
+  Future<bool> loadWeatherSyncEnabled() async {
+    if (throwLoadWeather) {
+      throw StateError('storage read failed');
+    }
+    return super.loadWeatherSyncEnabled();
+  }
+
+  @override
+  Future<bool> saveWeatherSyncEnabled(
+    bool enabled, {
+    int? expectedEpoch,
+  }) async {
+    if (throwSaveWeather) {
+      throw StateError('storage write failed');
+    }
+    if (failSaveWeather) return false;
+    return super.saveWeatherSyncEnabled(enabled, expectedEpoch: expectedEpoch);
+  }
+}
+
+class _PendingHealth extends _NoHealth {
+  const _PendingHealth();
+  @override
+  Future<HealthConnectStatus> getStatus() async => const HealthConnectStatus(
+    availability: HealthConnectAvailability.available,
+    granted: false,
+    needsAccountConsent: true,
+  );
 }

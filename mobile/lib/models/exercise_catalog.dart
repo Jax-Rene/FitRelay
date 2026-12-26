@@ -360,6 +360,36 @@ const exerciseMuscleOrder = <String>[
   '全身',
 ];
 
+const homeBodyweightCardioSlug = 'ex_back_and_forth_step';
+
+// Verified catalog slugs suitable for no-equipment home training.
+// Generic bodyweight entries may still require a pull-up bar or bench.
+const _homeBodyweightExerciseNames = <String, String>{
+  'push_up': '标准俯卧撑',
+  'ex_kneeling_push_up_male': '跪姿俯卧撑',
+  'ex_low_glute_bridge_on_floor': '仰卧臀桥',
+  'ex_glute_bridge_march': '臀桥踏步',
+  'ex_squat_to_overhead_reach': '深蹲上举',
+  'ex_forward_lunge_male': '前跨弓步',
+  'ex_bodyweight_standing_calf_raise': '站姿提踵',
+  'ex_side_lying_hip_adduction_male': '侧卧髋内收',
+  'ex_dead_bug': '死虫式',
+  'ex_crunch_floor': '仰卧卷腹',
+  'ex_alternate_heel_touchers': '仰卧交替摸踵',
+  'ex_scapula_push_up': '肩胛俯卧撑',
+  'ex_elbow_lift_reverse_push_up': '反向肘撑',
+  'ex_lower_back_curl': '下背卷曲',
+  'ex_bodyweight_side_lying_biceps_curl': '侧卧自重弯举',
+  'ex_bodyweight_kneeling_triceps_extension': '跪姿自重臂屈伸',
+  homeBodyweightCardioSlug: '前后踏步',
+};
+
+bool isHomeTrainingEnvironment(String environment) =>
+    environment.trim() == '居家训练' || environment.trim().toLowerCase() == 'home';
+
+bool isHomeBodyweightExerciseSlug(String slug) =>
+    _homeBodyweightExerciseNames.containsKey(slug);
+
 const _canonicalDetailAliasSlugs = <String, String>{
   'leg_press': 'ex_sled_45_leg_press',
   'lat_pulldown': 'ex_cable_lat_pulldown_full_range_of_motion',
@@ -505,10 +535,13 @@ String? _localizedChineseName(String rawName) {
 }
 
 bool hasChineseDisplayName(ExerciseCatalogEntry entry) =>
+    isHomeBodyweightExerciseSlug(entry.slug) ||
     _localizedChineseName(entry.name) != null;
 
 String exerciseDisplayNameForEntry(ExerciseCatalogEntry entry) =>
-    _localizedChineseName(entry.name) ?? entry.name;
+    _homeBodyweightExerciseNames[entry.slug] ??
+    _localizedChineseName(entry.name) ??
+    entry.name;
 
 String exerciseDisplayName(String slug, {String? fallbackName}) {
   final canonical = exerciseNames[slug];
@@ -536,6 +569,7 @@ Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
   final tags = <String>{};
 
   if (text.contains('deadlift') ||
+      normalized.contains('lower back curl') ||
       text.contains('good_morning') ||
       text.contains('good-morning') ||
       text.contains('hyperextension') ||
@@ -555,6 +589,7 @@ Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
   }
 
   if (text.contains('squat') ||
+      normalized.contains('kneeling') ||
       text.contains('lunge') ||
       normalized.contains('leg extension') ||
       normalized.contains('leg curl') ||
@@ -671,6 +706,7 @@ List<String> selectCandidateExerciseSlugs({
   required List<String> avoidedFocus,
   Set<String> frequentSlugs = const {},
   Set<String> dislikedSlugs = const {},
+  bool homeOnly = false,
   int maxCount = 50,
 }) {
   final clampedMax = maxCount.clamp(10, 200);
@@ -689,6 +725,7 @@ List<String> selectCandidateExerciseSlugs({
   );
 
   bool isAllowed(String slug, ExerciseCatalogEntry? entry) {
+    if (homeOnly && !isHomeBodyweightExerciseSlug(slug)) return false;
     if (dislikedSlugs.contains(slug)) return false;
     if (avoidRunning && slug.contains('run')) return false;
     final muscle = isCardioExercise(slug) ? '有氧' : muscleForExercise(slug);

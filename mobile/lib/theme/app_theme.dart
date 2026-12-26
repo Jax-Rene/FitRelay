@@ -144,6 +144,39 @@ abstract final class AppTextStyles {
       textScaler: MediaQuery.textScalerOf(context),
     );
   }
+
+  /// Packs short metadata phrases separated by ` · ` onto as few lines as
+  /// possible without breaking inside a phrase or leaving orphan characters.
+  static String groupedLines(
+    BuildContext context,
+    List<String> groups,
+    TextStyle style,
+    double maxWidth,
+  ) {
+    final items = groups
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (items.isEmpty) return '';
+    final inline = items.join(' · ');
+    if (!maxWidth.isFinite ||
+        singleLineWidth(context, inline, style) <= maxWidth - 2.0) {
+      return inline;
+    }
+    final lines = <String>[];
+    var currentLine = items.first;
+    for (var i = 1; i < items.length; i++) {
+      final candidate = '$currentLine · ${items[i]}';
+      if (singleLineWidth(context, candidate, style) <= maxWidth - 2.0) {
+        currentLine = candidate;
+      } else {
+        lines.add(currentLine);
+        currentLine = items[i];
+      }
+    }
+    lines.add(currentLine);
+    return lines.join('\n');
+  }
 }
 
 @immutable

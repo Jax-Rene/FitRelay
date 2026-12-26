@@ -39,6 +39,7 @@ class WorkoutAdjustmentRequest {
     this.targetItemId,
     this.avoidArea,
     this.rawText,
+    this.homeOnly = false,
   });
 
   final String type;
@@ -46,6 +47,7 @@ class WorkoutAdjustmentRequest {
   final String? targetItemId;
   final String? avoidArea;
   final String? rawText;
+  final bool homeOnly;
 }
 
 abstract interface class WorkoutPlanner {
@@ -145,6 +147,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         ? 3
         : 4;
 
+    final homeOnly = isHomeTrainingEnvironment(
+      context.profile.defaultEnvironment,
+    );
     final chosen = <WorkoutExercise>[];
     final usedSlugs = <String>{...context.dislikedSlugs};
 
@@ -157,6 +162,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         avoidRunning: avoidRunning,
         excludeSlugs: usedSlugs,
         frequentSlugs: context.frequentSlugs,
+        homeOnly: homeOnly,
       );
       if (pick == null) continue;
       usedSlugs.add(pick.slug);
@@ -198,6 +204,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           avoidRunning: true,
           excludeSlugs: usedSlugs,
           frequentSlugs: context.frequentSlugs,
+          homeOnly: homeOnly,
         );
         if (fallback != null) {
           usedSlugs.add(fallback.slug);
@@ -235,7 +242,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       String? cardioSlug;
       String cardioName = '跑步机快走';
       String cardioCue = '保持能够说完整句子的坡度快走强度。';
-      if (!context.dislikedSlugs.contains('incline_treadmill_walk') &&
+      if (!homeOnly &&
+          !context.dislikedSlugs.contains('incline_treadmill_walk') &&
           blockedTags
               .intersection(riskTagsForSlug('incline_treadmill_walk'))
               .isEmpty) {
@@ -245,6 +253,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           (entry) =>
               entry.category == ExerciseCategory.cardio &&
               !context.dislikedSlugs.contains(entry.slug) &&
+              (!homeOnly || isHomeBodyweightExerciseSlug(entry.slug)) &&
               !(avoidRunning && entry.slug.contains('run')) &&
               blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
         );
@@ -254,7 +263,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             orElse: () => altCardio.first,
           );
           cardioSlug = preferred.slug;
-          cardioName = preferred.name;
+          cardioName = exerciseDisplayNameForEntry(preferred);
           cardioCue = preferred.cue;
         }
       }
@@ -403,7 +412,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     ({bool modified, int replaced, int dropped}) sanitizeBlockedEntries() {
       if (blockedTags.isEmpty &&
           avoidedMuscles.isEmpty &&
-          dislikedSlugs.isEmpty) {
+          dislikedSlugs.isEmpty &&
+          !adjustment.homeOnly) {
         return (modified: false, replaced: 0, dropped: 0);
       }
       final usedSlugs = {
@@ -417,12 +427,13 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       for (final entry in entries) {
         final ex = entry.exercise;
         if (entry.completed ||
-            !isExerciseBlocked(
-              ex,
-              blockedTags: blockedTags,
-              avoidedMuscles: avoidedMuscles,
-              dislikedSlugs: dislikedSlugs,
-            )) {
+            (!adjustment.homeOnly || isHomeBodyweightExerciseSlug(ex.slug)) &&
+                !isExerciseBlocked(
+                  ex,
+                  blockedTags: blockedTags,
+                  avoidedMuscles: avoidedMuscles,
+                  dislikedSlugs: dislikedSlugs,
+                )) {
           sanitized.add(entry);
           continue;
         }
@@ -441,6 +452,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             avoidRunning: true,
             excludeSlugs: usedSlugs,
             frequentSlugs: frequentSlugs,
+            homeOnly: adjustment.homeOnly,
           );
           if (candidate != null &&
               !isExerciseBlocked(
@@ -669,6 +681,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
                   avoidRunning: false,
                   excludeSlugs: usedSlugs,
                   frequentSlugs: frequentSlugs,
+                  homeOnly: adjustment.homeOnly,
                 );
           final replacement =
               candidate != null &&
@@ -759,6 +772,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
   }
 
   WorkoutExercise? pickReplacementExercise({
+    bool homeOnly = false,
     required WorkoutExercise current,
     required Set<String> excludeSlugs,
     Set<String> frequentSlugs = const {},
@@ -769,7 +783,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final blockedTags = normalizeAreaToRiskTags(constraints);
     final mergedExclude = {...excludeSlugs, current.slug};
     final replacement = _pickSafeExercise(
-      muscle: muscleForExercise(current.slug),
+      muscle: current.isCardio ? '有氧' : muscleForExercise(current.slug),
+      homeOnly: homeOnly,
       blockedTags: blockedTags,
       preferMachine: true,
       avoidRunning: false,
@@ -807,6 +822,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
   /// Returns up to [limit] ranked safe same-muscle replacement candidates
   /// for instant 1-tap swap inside a bottom sheet (avoiding full-library search).
   List<QuickSwapCandidate> pickQuickSwapCandidates({
+    bool homeOnly = false,
     required WorkoutExercise current,
     required Set<String> excludeSlugs,
     Set<String> frequentSlugs = const {},
@@ -820,6 +836,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final currentEntry = catalogEntryForSlug(current.slug);
 
     final pool = exerciseCatalog.where((entry) {
+      if (homeOnly && !isHomeBodyweightExerciseSlug(entry.slug)) return false;
       if (excludeSlugs.contains(entry.slug) || entry.slug == current.slug) {
         return false;
       }
@@ -871,6 +888,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
   }
 
   WorkoutExercise? _pickSafeExercise({
+    bool homeOnly = false,
     required String muscle,
     required Set<String> blockedTags,
     required bool preferMachine,
@@ -878,12 +896,15 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     required Set<String> excludeSlugs,
     Set<String> frequentSlugs = const {},
   }) {
+    bool excluded(String slug) =>
+        excludeSlugs.contains(slug) ||
+        (homeOnly && !isHomeBodyweightExerciseSlug(slug));
     if (muscle == '有氧') {
       final cardioCandidates = exerciseCatalog
           .where(
             (entry) =>
                 entry.category == ExerciseCategory.cardio &&
-                !excludeSlugs.contains(entry.slug) &&
+                !excluded(entry.slug) &&
                 !(avoidRunning && entry.slug.contains('run')) &&
                 blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
           )
@@ -897,7 +918,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       final chosen = cardioCandidates.first;
       return WorkoutExercise(
         slug: chosen.slug,
-        name: chosen.name,
+        name: exerciseDisplayNameForEntry(chosen),
         blockType: 'cardio',
         sets: 1,
         repsMin: chosen.repsMin,
@@ -913,7 +934,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     if (frequentSlugs.isNotEmpty) {
       final freqCandidates = <ExerciseCatalogEntry>[];
       for (final slug in frequentSlugs) {
-        if (excludeSlugs.contains(slug)) continue;
+        if (excluded(slug)) continue;
         final entry = catalogEntryForSlug(slug);
         if (entry == null) continue;
         if (entry.muscle != muscle ||
@@ -937,7 +958,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         final chosen = freqCandidates.first;
         return WorkoutExercise(
           slug: chosen.slug,
-          name: chosen.name,
+          name: exerciseDisplayNameForEntry(chosen),
           sets: defaultStrengthSets,
           repsMin: defaultStrengthReps,
           repsMax: defaultStrengthReps,
@@ -956,7 +977,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       _ => const <String>[],
     };
     for (final slug in canonical) {
-      if (excludeSlugs.contains(slug)) continue;
+      if (excluded(slug)) continue;
       if (blockedTags.intersection(riskTagsForSlug(slug)).isNotEmpty) continue;
       final entry = catalogEntryForSlug(slug);
       return WorkoutExercise(
@@ -976,7 +997,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           (entry) =>
               entry.muscle == muscle &&
               entry.category == ExerciseCategory.strength &&
-              !excludeSlugs.contains(entry.slug) &&
+              !excluded(entry.slug) &&
               !(avoidRunning && entry.slug.contains('run')) &&
               blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
         )
