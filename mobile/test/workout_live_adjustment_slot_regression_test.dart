@@ -14,6 +14,7 @@ import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/live_adjustment.dart';
+import 'package:suilian_ai/services/local_planner.dart';
 import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
@@ -1617,6 +1618,104 @@ void main() {
           isLocalFallback: true,
         );
         expect(localReduced.loadByExercise[0], 0.0);
+      },
+    );
+
+    test(
+      'out-of-order trailing completion + local shorten remaps completed tail and focuses remaining uncompleted slot',
+      () async {
+        const plan = WorkoutPlan(
+          id: 'plan_tail_done_shorten',
+          title: '全身训练',
+          goalSummary: '乱序完成缩短回归',
+          coachMessage: '稳定',
+          estimatedMinutes: 48,
+          source: 'local_fallback',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'i1',
+              slug: 'leg_press',
+              name: '腿举',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 60,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'i2',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'i3',
+              slug: 'machine_leg_curl',
+              name: '坐姿腿弯举',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 25,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'i4',
+              slug: 'lat_pulldown',
+              name: '高位下拉',
+              sets: 3,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 35,
+              cue: '',
+            ),
+          ],
+        );
+
+        final adjusted = await const LocalWorkoutPlanner().adjust(
+          plan,
+          const WorkoutAdjustmentRequest(type: 'shorten', remainingMinutes: 10),
+          completedExerciseIndices: const {3},
+        );
+        final state = reconcileLiveAdjustment(
+          sentExercises: plan.exercises,
+          adjustedExercises: adjusted.exercises,
+          isLocalFallback: true,
+          oldExerciseIndex: 2,
+          oldCompletedIndices: const {3},
+          oldCompletedSetsBySlot: const {0: 1, 3: 3},
+          oldSetIndexByExercise: const {0: 2, 1: 1, 2: 1, 3: 3},
+          oldLoadByExercise: const {0: 65.0, 1: 40.0, 2: 25.0, 3: 42.5},
+          oldRepsByExercise: const {0: 11, 1: 12, 2: 12, 3: 10},
+          oldRestByExercise: const {0: 75, 1: 90, 2: 90, 3: 120},
+          oldSkippedIndices: const {},
+        );
+
+        expect(state.exercises.map((e) => e.itemId).toList(), ['i1', 'i4']);
+        expect(
+          estimatePlanMinutes([state.exercises[0]]),
+          lessThanOrEqualTo(10),
+        );
+        // Focus moves from dropped slot 2 to uncompleted slot 0.
+        expect(state.exerciseIndex, 0);
+        expect(state.completedSetsBySlot[0], 1);
+        expect(state.loadByExercise[0], 65.0);
+        expect(state.repsByExercise[0], 11);
+        expect(state.restByExercise[0], 75);
+        // Completed trailing exercise shifted 3 -> 1 with recorded state intact.
+        expect(state.exercises[1].sets, 3);
+        expect(state.completedSetsBySlot[1], 3);
+        expect(state.setIndexByExercise[1], 3);
+        expect(state.loadByExercise[1], 42.5);
+        expect(state.repsByExercise[1], 10);
+        expect(state.restByExercise[1], 120);
       },
     );
   });

@@ -136,7 +136,8 @@ class _MainTabShellState extends State<MainTabShell> {
           label: '记录',
           icon: Icons.timeline_outlined,
           activeIcon: Icons.timeline_rounded,
-          builder: (_) => HistoryScreen(store: widget.store),
+          builder: (_) =>
+              HistoryScreen(store: widget.store, apiClient: widget.apiClient),
         ),
         CircularRevealTabItem(
           label: '我的',
@@ -144,6 +145,7 @@ class _MainTabShellState extends State<MainTabShell> {
           activeIcon: Icons.person_rounded,
           builder: (_) => AccountScreen(
             onLogout: widget.onLogout,
+            apiClient: widget.apiClient,
             updateService: widget.updateService,
             store: widget.store,
           ),

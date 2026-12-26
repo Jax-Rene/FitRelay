@@ -158,6 +158,23 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   static String _normalizeOrigin(String url) =>
       CredentialStore.normalizeOrigin(url);
 
+  Uri _endpointUri(
+    List<String> pathSegments, {
+    Map<String, String>? queryParameters,
+  }) {
+    final baseUri = CredentialStore.tryParseOriginUri(baseUrl);
+    if (baseUri == null) {
+      throw const FormatException('Invalid HTTP(S) base URL');
+    }
+    return Uri(
+      scheme: baseUri.scheme,
+      host: baseUri.host,
+      port: baseUri.hasPort ? baseUri.port : null,
+      pathSegments: [...baseUri.pathSegments, ...pathSegments],
+      queryParameters: queryParameters,
+    );
+  }
+
   /// Clears stored credentials for this client and cancels any in-flight login
   /// from persisting stale state after logout.
   Future<void> clearLocalCredentials() async {
@@ -180,9 +197,13 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       throw const ApiException('缺少访问凭证，请先输入访问密钥登录', 401);
     }
     final cachedOrigin = preferences.getString(_keyAccessTokenOrigin)?.trim();
-    if (cachedOrigin == null ||
-        cachedOrigin.isEmpty ||
-        _normalizeOrigin(cachedOrigin) != _normalizeOrigin(baseUrl)) {
+    final normalizedCached = cachedOrigin == null
+        ? ''
+        : _normalizeOrigin(cachedOrigin);
+    final normalizedBase = _normalizeOrigin(baseUrl);
+    if (normalizedCached.isEmpty ||
+        normalizedBase.isEmpty ||
+        normalizedCached != normalizedBase) {
       throw const ApiException('当前登录凭证与服务器不匹配，请重新登录', 401);
     }
     final result = await credentialStore.readToken(
@@ -249,7 +270,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     try {
       response = await _client
           .post(
-            Uri.parse('$baseUrl/v1/installations'),
+            _endpointUri(const ['v1', 'installations']),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
               'invite_code': trimmed,
@@ -348,7 +369,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     try {
       response = await _client
           .post(
-            Uri.parse('$baseUrl/v1/coach/transcribe'),
+            _endpointUri(const ['v1', 'coach', 'transcribe']),
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer ${cred.token}',
@@ -391,14 +412,22 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   Future<String> authToken() => _token();
 
   Uri liveTranscribeWebSocketUri() {
-    final httpUri = Uri.parse(baseUrl);
-    final wsScheme = httpUri.scheme == 'https' ? 'wss' : 'ws';
+    final baseUri = CredentialStore.tryParseOriginUri(baseUrl);
+    if (baseUri == null) {
+      throw const FormatException('Invalid HTTP(S) base URL');
+    }
+    final wsScheme = baseUri.scheme == 'https' ? 'wss' : 'ws';
     return Uri(
       scheme: wsScheme,
-      userInfo: httpUri.userInfo,
-      host: httpUri.host,
-      port: httpUri.hasPort ? httpUri.port : null,
-      path: '/v1/coach/transcribe/live',
+      host: baseUri.host,
+      port: baseUri.hasPort ? baseUri.port : null,
+      pathSegments: [
+        ...baseUri.pathSegments,
+        'v1',
+        'coach',
+        'transcribe',
+        'live',
+      ],
     );
   }
 
@@ -498,7 +527,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         final health = healthGate.cloud?.call();
         return _client
             .post(
-              Uri.parse('$baseUrl/v1/coach/plans'),
+              _endpointUri(const ['v1', 'coach', 'plans']),
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $token',
@@ -642,7 +671,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       final response = await _sendAuthed(
         (token) => _client
             .post(
-              Uri.parse('$baseUrl/v1/coach/summaries'),
+              _endpointUri(const ['v1', 'coach', 'summaries']),
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $token',
@@ -727,7 +756,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         final health = healthGate.cloud?.call();
         return _client
             .post(
-              Uri.parse('$baseUrl/v1/coach/greeting'),
+              _endpointUri(const ['v1', 'coach', 'greeting']),
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $token',
@@ -824,7 +853,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       final response = await _sendAuthed(
         (token) => _client
             .post(
-              Uri.parse('$baseUrl/v1/coach/adjustments'),
+              _endpointUri(const ['v1', 'coach', 'adjustments']),
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $token',
@@ -963,7 +992,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .get(
-            Uri.parse('$baseUrl/v1/course-packs'),
+            _endpointUri(const ['v1', 'course-packs']),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 12)),
@@ -985,9 +1014,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .put(
-            Uri.parse(
-              '$baseUrl/v1/course-packs/${Uri.encodeComponent(pack.id)}',
-            ),
+            _endpointUri(['v1', 'course-packs', pack.id]),
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer $token',
@@ -1014,7 +1041,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .patch(
-            Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(id)}'),
+            _endpointUri(['v1', 'course-packs', id]),
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer $token',
@@ -1041,7 +1068,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .delete(
-            Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(id)}'),
+            _endpointUri(['v1', 'course-packs', id]),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 12)),
@@ -1056,7 +1083,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .get(
-            Uri.parse('$baseUrl/v1/exercise-presets'),
+            _endpointUri(const ['v1', 'exercise-presets']),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 12)),
@@ -1095,9 +1122,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .put(
-            Uri.parse(
-              '$baseUrl/v1/exercise-presets/${Uri.encodeComponent(slug)}',
-            ),
+            _endpointUri(['v1', 'exercise-presets', slug]),
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer $token',
@@ -1130,9 +1155,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .delete(
-            Uri.parse(
-              '$baseUrl/v1/exercise-presets/${Uri.encodeComponent(slug)}',
-            ),
+            _endpointUri(['v1', 'exercise-presets', slug]),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 12)),
@@ -1148,7 +1171,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .get(
-            Uri.parse('$baseUrl/v1/coach/chat?limit=$limit'),
+            _endpointUri(
+              const ['v1', 'coach', 'chat'],
+              queryParameters: {'limit': '$limit'},
+            ),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 12)),
@@ -1184,7 +1210,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       final response = await _sendAuthed(
         (token) => _client
             .post(
-              Uri.parse('$baseUrl/v1/coach/chat'),
+              _endpointUri(const ['v1', 'coach', 'chat']),
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $token',
@@ -1244,7 +1270,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .delete(
-            Uri.parse('$baseUrl/v1/coach/chat'),
+            _endpointUri(const ['v1', 'coach', 'chat']),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 12)),
@@ -1259,7 +1285,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .get(
-            Uri.parse('$baseUrl/v1/coach/memories'),
+            _endpointUri(const ['v1', 'coach', 'memories']),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 12)),
@@ -1281,9 +1307,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .put(
-            Uri.parse(
-              '$baseUrl/v1/coach/memories/${Uri.encodeComponent(memory.id)}',
-            ),
+            _endpointUri(['v1', 'coach', 'memories', memory.id]),
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer $token',
@@ -1304,7 +1328,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final response = await _sendAuthed(
       (token) => _client
           .delete(
-            Uri.parse('$baseUrl/v1/coach/memories/${Uri.encodeComponent(id)}'),
+            _endpointUri(['v1', 'coach', 'memories', id]),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 12)),

@@ -862,7 +862,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _openRecord(WorkoutRecord record) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => SummaryScreen.fromRecord(record, store: _store),
+        builder: (_) => SummaryScreen.fromRecord(
+          record,
+          store: _store,
+          apiClient: _apiClient,
+        ),
       ),
     );
     await _loadLocalState();
@@ -1129,6 +1133,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             healthService: _healthService,
                             updateService: _updateService,
                             store: _store,
+                            apiClient: _apiClient,
                           ),
                         ),
                       );
@@ -1326,8 +1331,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       }
                       Navigator.of(context).push<void>(
                         MaterialPageRoute(
-                          builder: (_) =>
-                              HistoryScreen(records: _records, store: _store),
+                          builder: (_) => HistoryScreen(
+                            records: _records,
+                            store: _store,
+                            apiClient: _apiClient,
+                          ),
                         ),
                       );
                     },

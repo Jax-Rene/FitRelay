@@ -8,6 +8,7 @@ import '../../models/coach_memory.dart';
 import '../../models/exercise_preferences.dart';
 import '../../models/user_profile.dart';
 import '../../services/account_preferences.dart';
+import '../../services/api_client.dart';
 import '../../services/health_connect_service.dart';
 import '../../services/local_store.dart';
 import '../../services/update_service.dart';
@@ -24,12 +25,14 @@ class AccountScreen extends StatefulWidget {
     super.key,
     required this.onLogout,
     this.store,
+    this.apiClient,
     this.updateService,
     this.healthService,
   });
 
   final Future<void> Function() onLogout;
   final FitRelayStore? store;
+  final ApiClient? apiClient;
   final UpdateService? updateService;
   final HealthConnectService? healthService;
 
@@ -324,7 +327,7 @@ class _AccountScreenState extends State<AccountScreen>
       MaterialPageRoute(
         builder: (_) => _AdvancedConnectionScreen(
           maskedApiKey: _maskedApiKey,
-          baseUrl: _updateService.baseUrl,
+          baseUrl: widget.apiClient?.baseUrl ?? _updateService.baseUrl,
         ),
       ),
     );
@@ -1182,7 +1185,10 @@ class _AccountScreenState extends State<AccountScreen>
                     ),
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => CoursePacksScreen(store: _store),
+                        builder: (_) => CoursePacksScreen(
+                          store: _store,
+                          apiClient: widget.apiClient,
+                        ),
                       ),
                     ),
                   ),

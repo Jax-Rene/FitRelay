@@ -859,6 +859,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           cardioMinutes: cardioMinutes,
           endedEarly: endedEarly,
           store: _store,
+          apiClient: _apiClient,
         ),
       ),
     );
