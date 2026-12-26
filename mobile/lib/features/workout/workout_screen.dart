@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/exercise_catalog.dart';
@@ -76,6 +75,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   late Map<int, int> _restByExercise;
   late List<CompletedSetLog> _completedSetLogs;
   late Map<int, int> _completedSetsBySlot;
+  late Map<int, int> _lastLogIndexBySlot;
   late Set<int> _skippedIndices;
   late final DateTime _startedAt;
   Map<String, ExerciseCapability> _capabilities = const {};
@@ -89,7 +89,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   bool _minimizing = false;
   bool _adjusting = false;
   bool _openingQuickSwap = false;
-  Duration? _lastPrimaryActionAt;
+  Timer? _primaryActionTimer;
   int _stateVersion = 0;
   int _adjustmentRequestId = 0;
   bool _allowPop = false;
@@ -194,6 +194,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
               setIndexByExercise: _setIndexByExercise,
               currentExerciseIndex: _exerciseIndex,
             );
+      _lastLogIndexBySlot = resume.lastLogIndexBySlot != null
+          ? Map<int, int>.from(resume.lastLogIndexBySlot!)
+          : <int, int>{};
       _skippedIndices = resume.skippedExerciseIndices
           .where((idx) => idx >= 0 && idx < _exercises.length)
           .toSet();
@@ -219,6 +222,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       };
       _completedSetLogs = [];
       _completedSetsBySlot = {};
+      _lastLogIndexBySlot = {};
       _skippedIndices = {};
       _startedAt = DateTime.now();
     }
@@ -303,6 +307,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     currentExerciseIndex: _exerciseIndex,
     perExerciseSetIndex: Map<int, int>.from(_setIndexByExercise),
     completedSetsBySlot: Map<int, int>.from(_completedSetsBySlot),
+    lastLogIndexBySlot: Map<int, int>.from(_lastLogIndexBySlot),
     perExerciseLoadKg: Map<int, double>.from(_loadByExercise),
     perExerciseReps: Map<int, int>.from(_repsByExercise),
     perExerciseRestSeconds: Map<int, int>.from(_restByExercise),
@@ -357,6 +362,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     _elapsedTimer?.cancel();
     _restTimer?.cancel();
     _focusBannerTimer?.cancel();
+    _resetPrimaryActionCooldown();
     _arcController.dispose();
     if (_hasWorkoutSession) {
       unawaited(DeviceService.setWakelock(false));
@@ -574,23 +580,19 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     _showFocusBanner('已取消本次重排');
   }
 
-  // Guard rapid duplicate taps on the primary button using monotonic frame time.
-  // Pointer events may run outside a frame. Use the last raw engine timestamp.
-  bool _isPrimaryActionCoolingDown() {
-    final lastAt = _lastPrimaryActionAt;
-    if (lastAt == null) return false;
-    final elapsed =
-        SchedulerBinding.instance.currentSystemFrameTimeStamp - lastAt;
-    return elapsed >= Duration.zero && elapsed < _primaryActionCooldown;
-  }
+  // Idle screens can go many milliseconds without a new frame.
+  bool _isPrimaryActionCoolingDown() => _primaryActionTimer != null;
 
   void _recordPrimaryActionAccepted() {
-    _lastPrimaryActionAt =
-        SchedulerBinding.instance.currentSystemFrameTimeStamp;
+    _primaryActionTimer?.cancel();
+    _primaryActionTimer = Timer(_primaryActionCooldown, () {
+      _primaryActionTimer = null;
+    });
   }
 
   void _resetPrimaryActionCooldown() {
-    _lastPrimaryActionAt = null;
+    _primaryActionTimer?.cancel();
+    _primaryActionTimer = null;
   }
 
   void _completeSet({bool enforceCooldown = true}) {
@@ -655,6 +657,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _markStateMutated();
       _completedSetLogs.add(log);
       _completedSetsBySlot[slotIndex] = completedAfter;
+      _lastLogIndexBySlot[slotIndex] = _completedSetLogs.length - 1;
       _skippedIndices.remove(slotIndex);
       _selectedEffort = null;
       if (hasMoreSetsInSlot) {
@@ -943,41 +946,40 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         .inSeconds
         .clamp(1, 24 * 60 * 60);
     var cardioMinutes = 0;
-    for (var i = 0; i < _exercises.length; i++) {
-      final ex = _exercises[i];
-      if (ex.isCardio && _completedSetsForSlot(i) > 0) {
-        cardioMinutes += (_repsByExercise[i] ?? ex.cardioMinutes).clamp(1, 180);
-      }
-    }
     final setsBySlug = _completedSetsByExercise;
-    final hasSlotCounts = _completedSetsBySlot.values.any((count) => count > 0);
+    final hasSlotCounts = _completedSetsBySlot.isNotEmpty;
     final performedExercises = <WorkoutExercise>[];
     for (var i = 0; i < _exercises.length; i++) {
       final ex = _exercises[i];
-      final slotDone = _completedSetsForSlot(i);
-      final logs = _completedSetLogs
-          .where((log) => log.exerciseSlug == ex.slug)
-          .toList();
-      if (hasSlotCounts
-          ? slotDone <= 0
-          : (logs.isEmpty && (setsBySlug[ex.slug] ?? 0) <= 0)) {
-        continue;
-      }
-      final weightedLogs = logs.where((l) => l.loadKg > 0);
+      final doneForSets = hasSlotCounts
+          ? _completedSetsForSlot(i)
+          : setsBySlug[ex.slug] ?? 0;
+      if (doneForSets <= 0) continue;
+      // The next set may have been drafted, then cancelled. Prefer the real
+      // result for this position, including bodyweight and duplicate moves.
+      final log = _lastLoggedSetForSlot(i);
       final finalLoad = ex.isCardio
           ? 0.0
-          : (weightedLogs.isNotEmpty
-                ? weightedLogs.last.loadKg
-                : (_loadByExercise[i] ?? ex.loadKg));
-      final doneForSets = hasSlotCounts ? slotDone : logs.length;
+          : log?.loadKg ?? _loadByExercise[i] ?? ex.loadKg;
       final finalSets = ex.isCardio
           ? 1
           : (doneForSets > ex.sets ? doneForSets : ex.sets).clamp(1, 8);
       final finalRest = _restByExercise[i] ?? ex.restSeconds;
+      final actualCardioMinutes = ex.isCardio
+          ? ((log != null && log.reps > 0 ? log.reps : _repsByExercise[i]) ??
+                    ex.cardioMinutes)
+                .clamp(1, 180)
+          : null;
+      cardioMinutes += actualCardioMinutes ?? 0;
       performedExercises.add(
         ex.copyWith(
           itemId: 'item_${performedExercises.length + 1}',
           sets: finalSets,
+          repsMin: actualCardioMinutes,
+          repsMax: actualCardioMinutes,
+          targetDurationSeconds: actualCardioMinutes != null
+              ? actualCardioMinutes * 60
+              : null,
           loadKg: finalLoad,
           loadBasis: finalLoad > 0 ? 'user_input' : ex.loadBasis,
           restSeconds: finalRest,
@@ -1421,6 +1423,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _exercises[_exerciseIndex] = replacement;
       _setIndexByExercise[_exerciseIndex] = 1;
       _completedSetsBySlot.remove(_exerciseIndex);
+      _lastLogIndexBySlot.remove(_exerciseIndex);
       _skippedIndices.remove(_exerciseIndex);
       _loadByExercise[_exerciseIndex] = replacement.loadKg;
       _repsByExercise[_exerciseIndex] = replacement.initialReps;
@@ -1444,10 +1447,14 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final completedInSlot = _completedSetsForSlot(_exerciseIndex);
     final isCardio = _exercise.isCardio;
     final effectiveSets = math.max(_exercise.sets, completedInSlot);
+    final canAddSet = !isCardio && effectiveSets < 8;
     final canReduceSet =
         !isCardio &&
         !isCompletedSlot &&
         (_exercise.sets <= 1 || _exercise.sets - 1 >= completedInSlot);
+    final canEditRest = !isCardio && !isCompletedSlot;
+    final hasSlotActions =
+        canAddSet || canReduceSet || canEditRest || !isCompletedSlot;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1508,20 +1515,21 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                             ),
                           ),
                         ],
-                        if (!isCardio || !isCompletedSlot) ...[
+                        if (hasSlotActions) ...[
                           const SizedBox(height: 10),
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,
                             children: [
                               if (!isCardio) ...[
-                                ActionChip(
-                                  label: Text('＋ 加一组（现 ${_exercise.sets} 组）'),
-                                  onPressed: () {
-                                    Navigator.pop(sheetContext);
-                                    _increaseSet();
-                                  },
-                                ),
+                                if (canAddSet)
+                                  ActionChip(
+                                    label: Text('＋ 加一组（现 ${_exercise.sets} 组）'),
+                                    onPressed: () {
+                                      Navigator.pop(sheetContext);
+                                      _increaseSet();
+                                    },
+                                  ),
                                 if (canReduceSet)
                                   ActionChip(
                                     label: const Text('− 减一组'),
@@ -1530,13 +1538,14 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                       _reduceSet();
                                     },
                                   ),
-                                ActionChip(
-                                  label: Text('休息 $_currentRest 秒'),
-                                  onPressed: () {
-                                    Navigator.pop(sheetContext);
-                                    _showRestConfigSheet();
-                                  },
-                                ),
+                                if (canEditRest)
+                                  ActionChip(
+                                    label: Text('休息 $_currentRest 秒'),
+                                    onPressed: () {
+                                      Navigator.pop(sheetContext);
+                                      _showRestConfigSheet();
+                                    },
+                                  ),
                               ] else ...[
                                 ActionChip(
                                   label: Text('时长 $_currentReps 分钟'),
@@ -1845,6 +1854,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         _exerciseIndex,
       );
       if (slotNowCompleted) {
+        _restoreCompletedSlotMetrics(_exerciseIndex);
         _skippedIndices.remove(_exerciseIndex);
         if (_restActive) {
           _restTimer?.cancel();
@@ -1858,8 +1868,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           _exerciseIndex = nextPendingIndex;
           _selectedEffort = null;
           _clearFocusBanner();
-          _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
         }
+        _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
       }
     });
     unawaited(_store.saveExercisePreset(slug: targetSlug, sets: updatedSets));
@@ -1942,6 +1952,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         _exercises[_exerciseIndex] = replacement;
         _setIndexByExercise[_exerciseIndex] = 1;
         _completedSetsBySlot.remove(_exerciseIndex);
+        _lastLogIndexBySlot.remove(_exerciseIndex);
         _skippedIndices.remove(_exerciseIndex);
         _loadByExercise[_exerciseIndex] = replacement.loadKg;
         _repsByExercise[_exerciseIndex] = replacement.initialReps;
@@ -1972,11 +1983,84 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     return (done + 1).clamp(1, target);
   }
 
+  bool _isValidLastLogIndexForSlot(int slotIndex, int logIndex) {
+    if (slotIndex < 0 || slotIndex >= _exercises.length) return false;
+    final doneSets = _completedSetsForSlot(slotIndex);
+    if (doneSets <= 0) return false;
+    if (logIndex < 0 || logIndex >= _completedSetLogs.length) return false;
+    final log = _completedSetLogs[logIndex];
+    return log.exerciseSlug == _exercises[slotIndex].slug &&
+        log.setIndex == doneSets;
+  }
+
+  int? _resolveLastLogIndexForSlot(int index) {
+    if (index < 0 || index >= _exercises.length) return null;
+    final doneSets = _completedSetsForSlot(index);
+    if (doneSets <= 0) return null;
+
+    final mappedIndex = _lastLogIndexBySlot[index];
+    if (mappedIndex != null &&
+        _isValidLastLogIndexForSlot(index, mappedIndex)) {
+      return mappedIndex;
+    }
+
+    // Legacy fallback when no valid per-slot log index is stored: only safe
+    // when this slug appears in a single slot and its log count matches.
+    final slug = _exercises[index].slug;
+    if (_exercises.where((ex) => ex.slug == slug).length != 1) {
+      return null;
+    }
+    int? last;
+    var matches = 0;
+    for (var i = 0; i < _completedSetLogs.length; i++) {
+      if (_completedSetLogs[i].exerciseSlug != slug) continue;
+      matches++;
+      last = i;
+    }
+    return matches == doneSets &&
+            last != null &&
+            _isValidLastLogIndexForSlot(index, last)
+        ? last
+        : null;
+  }
+
+  CompletedSetLog? _lastLoggedSetForSlot(int index) {
+    final logIndex = _resolveLastLogIndexForSlot(index);
+    if (logIndex == null) return null;
+    return _completedSetLogs[logIndex];
+  }
+
+  void _restoreCompletedSlotMetrics(int index) {
+    if (!_isSlotCompleted(index)) return;
+    final lastLog = _lastLoggedSetForSlot(index);
+    if (lastLog == null) return;
+    final ex = _exercises[index];
+    if (!ex.isCardio && lastLog.loadKg.isFinite && lastLog.loadKg >= 0) {
+      _loadByExercise[index] = lastLog.loadKg.clamp(0.0, 500.0).toDouble();
+    }
+    if (lastLog.reps > 0) {
+      _repsByExercise[index] = lastLog.reps.clamp(1, 180);
+    }
+  }
+
   void _normalizeSlotProgressState() {
+    _completedSetsBySlot.removeWhere(
+      (idx, count) => idx < 0 || idx >= _exercises.length || count <= 0,
+    );
+    _lastLogIndexBySlot.removeWhere(
+      (idx, logIdx) => !_isValidLastLogIndexForSlot(idx, logIdx),
+    );
     for (var i = 0; i < _exercises.length; i++) {
       _setIndexByExercise[i] = _nextSetIndexForSlot(i);
+      if (!_lastLogIndexBySlot.containsKey(i)) {
+        final resolvedLogIdx = _resolveLastLogIndexForSlot(i);
+        if (resolvedLogIdx != null) {
+          _lastLogIndexBySlot[i] = resolvedLogIdx;
+        }
+      }
       if (_isSlotCompleted(i)) {
         _skippedIndices.remove(i);
+        _restoreCompletedSlotMetrics(i);
       }
     }
   }
@@ -2049,6 +2133,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           ),
     ];
     final oldCompletedSetsBySlot = Map<int, int>.from(_completedSetsBySlot);
+    final oldLastLogIndexBySlot = Map<int, int>.from(_lastLogIndexBySlot);
     final oldSetIndexByExercise = Map<int, int>.from(_setIndexByExercise);
     final oldLoadByExercise = Map<int, double>.from(_loadByExercise);
     final oldRepsByExercise = Map<int, int>.from(_repsByExercise);
@@ -2117,6 +2202,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       oldExerciseIndex: oldExerciseIndex,
       oldCompletedIndices: oldCompletedIndices,
       oldCompletedSetsBySlot: oldCompletedSetsBySlot,
+      oldLastLogIndexBySlot: oldLastLogIndexBySlot,
       oldSetIndexByExercise: oldSetIndexByExercise,
       oldLoadByExercise: oldLoadByExercise,
       oldRepsByExercise: oldRepsByExercise,
@@ -2132,6 +2218,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _exerciseIndex = reconciled.exerciseIndex;
       _setIndexByExercise = reconciled.setIndexByExercise;
       _completedSetsBySlot = reconciled.completedSetsBySlot;
+      _lastLogIndexBySlot = reconciled.lastLogIndexBySlot;
       _loadByExercise = reconciled.loadByExercise;
       _repsByExercise = reconciled.repsByExercise;
       _restByExercise = reconciled.restByExercise;

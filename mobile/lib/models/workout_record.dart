@@ -213,6 +213,7 @@ class ActiveWorkoutSession {
     required this.currentExerciseIndex,
     required this.perExerciseSetIndex,
     this.completedSetsBySlot,
+    this.lastLogIndexBySlot,
     required this.perExerciseLoadKg,
     required this.perExerciseReps,
     required this.perExerciseRestSeconds,
@@ -230,6 +231,9 @@ class ActiveWorkoutSession {
   // Absent only in legacy sessions. Slugs cannot distinguish repeated exercises
   // or sets performed before replacing a movement.
   final Map<int, int>? completedSetsBySlot;
+  // Local-only index of the last CompletedSetLog recorded for each slot.
+  // Absent in legacy sessions.
+  final Map<int, int>? lastLogIndexBySlot;
   final Map<int, double> perExerciseLoadKg;
   final Map<int, int> perExerciseReps;
   final Map<int, int> perExerciseRestSeconds;
@@ -245,6 +249,7 @@ class ActiveWorkoutSession {
     int? currentExerciseIndex,
     Map<int, int>? perExerciseSetIndex,
     Map<int, int>? completedSetsBySlot,
+    Map<int, int>? lastLogIndexBySlot,
     Map<int, double>? perExerciseLoadKg,
     Map<int, int>? perExerciseReps,
     Map<int, int>? perExerciseRestSeconds,
@@ -260,6 +265,7 @@ class ActiveWorkoutSession {
     currentExerciseIndex: currentExerciseIndex ?? this.currentExerciseIndex,
     perExerciseSetIndex: perExerciseSetIndex ?? this.perExerciseSetIndex,
     completedSetsBySlot: completedSetsBySlot ?? this.completedSetsBySlot,
+    lastLogIndexBySlot: lastLogIndexBySlot ?? this.lastLogIndexBySlot,
     perExerciseLoadKg: perExerciseLoadKg ?? this.perExerciseLoadKg,
     perExerciseReps: perExerciseReps ?? this.perExerciseReps,
     perExerciseRestSeconds:
@@ -288,6 +294,10 @@ class ActiveWorkoutSession {
       'completed_sets_by_slot': completedSetsBySlot!.map(
         (k, v) => MapEntry('$k', v),
       ),
+    if (lastLogIndexBySlot != null)
+      'last_log_index_by_slot': lastLogIndexBySlot!.map(
+        (k, v) => MapEntry('$k', v),
+      ),
     'completed_set_logs': completedSetLogs.map((log) => log.toJson()).toList(),
     'skipped_exercise_indices': skippedExerciseIndices,
     if (restEndsAtMs != null) 'rest_ends_at_ms': restEndsAtMs,
@@ -295,13 +305,21 @@ class ActiveWorkoutSession {
   };
 
   factory ActiveWorkoutSession.fromJson(Map<String, dynamic> json) {
-    Map<int, int> parseIntMap(String key) {
-      final raw = json[key] as Map<String, dynamic>? ?? const {};
+    Map<int, int> parseIntMap(String key, {bool nonNegativeOnly = false}) {
+      final raw = json[key];
+      if (raw is! Map) return <int, int>{};
       final map = <int, int>{};
       for (final entry in raw.entries) {
-        final k = int.tryParse(entry.key);
-        final v = (entry.value as num?)?.toInt();
-        if (k != null && v != null) map[k] = v;
+        final k = int.tryParse(entry.key.toString());
+        final rawValue = entry.value;
+        final v = rawValue is num && rawValue.isFinite
+            ? rawValue.toInt()
+            : null;
+        if (k != null &&
+            v != null &&
+            (!nonNegativeOnly || (k >= 0 && v >= 0))) {
+          map[k] = v;
+        }
       }
       return map;
     }
@@ -329,6 +347,9 @@ class ActiveWorkoutSession {
       completedSetsBySlot:
           json['completed_sets_by_slot'] is Map<String, dynamic>
           ? parseIntMap('completed_sets_by_slot')
+          : null,
+      lastLogIndexBySlot: json['last_log_index_by_slot'] is Map
+          ? parseIntMap('last_log_index_by_slot', nonNegativeOnly: true)
           : null,
       perExerciseLoadKg: parseDoubleMap('per_exercise_load_kg'),
       perExerciseReps: parseIntMap('per_exercise_reps'),

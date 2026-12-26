@@ -126,6 +126,7 @@ class LiveAdjustmentState {
     required this.exerciseIndex,
     required this.setIndexByExercise,
     required this.completedSetsBySlot,
+    this.lastLogIndexBySlot = const {},
     required this.loadByExercise,
     required this.repsByExercise,
     required this.restByExercise,
@@ -137,6 +138,7 @@ class LiveAdjustmentState {
   final int exerciseIndex;
   final Map<int, int> setIndexByExercise;
   final Map<int, int> completedSetsBySlot;
+  final Map<int, int> lastLogIndexBySlot;
   final Map<int, double> loadByExercise;
   final Map<int, int> repsByExercise;
   final Map<int, int> restByExercise;
@@ -319,6 +321,7 @@ LiveAdjustmentState reconcileLiveAdjustment({
   required int oldExerciseIndex,
   required Set<int> oldCompletedIndices,
   required Map<int, int> oldCompletedSetsBySlot,
+  Map<int, int> oldLastLogIndexBySlot = const {},
   required Map<int, int> oldSetIndexByExercise,
   required Map<int, double> oldLoadByExercise,
   required Map<int, int> oldRepsByExercise,
@@ -337,6 +340,7 @@ LiveAdjustmentState reconcileLiveAdjustment({
   final nextExercises = <WorkoutExercise>[];
   final nextSetIndexByExercise = <int, int>{};
   final nextCompletedSetsBySlot = <int, int>{};
+  final nextLastLogIndexBySlot = <int, int>{};
   final nextLoadByExercise = <int, double>{};
   final nextRepsByExercise = <int, int>{};
   final nextRestByExercise = <int, int>{};
@@ -356,6 +360,10 @@ LiveAdjustmentState reconcileLiveAdjustment({
             (oldSetIndexByExercise[oldIdx] ?? safeSets).clamp(1, safeSets);
         nextCompletedSetsBySlot[newIdx] =
             oldCompletedSetsBySlot[oldIdx] ?? safeSets;
+        final lastLogIdx = oldLastLogIndexBySlot[oldIdx];
+        if (lastLogIdx != null && lastLogIdx >= 0) {
+          nextLastLogIndexBySlot[newIdx] = lastLogIdx;
+        }
         nextLoadByExercise[newIdx] = oldLoadByExercise[oldIdx] ?? oldEx.loadKg;
         nextRepsByExercise[newIdx] =
             oldRepsByExercise[oldIdx] ?? oldEx.initialReps;
@@ -377,6 +385,10 @@ LiveAdjustmentState reconcileLiveAdjustment({
           (oldSetIndexByExercise[oldIdx] ?? fallbackSetIdx).clamp(1, safeSets);
       if (doneSets > 0) {
         nextCompletedSetsBySlot[newIdx] = doneSets;
+        final lastLogIdx = oldLastLogIndexBySlot[oldIdx];
+        if (lastLogIdx != null && lastLogIdx >= 0) {
+          nextLastLogIndexBySlot[newIdx] = lastLogIdx;
+        }
       }
       if (doneSets >= safeSets) {
         nextCompletedIndices.add(newIdx);
@@ -479,6 +491,7 @@ LiveAdjustmentState reconcileLiveAdjustment({
     exerciseIndex: nextExerciseIndex,
     setIndexByExercise: nextSetIndexByExercise,
     completedSetsBySlot: nextCompletedSetsBySlot,
+    lastLogIndexBySlot: nextLastLogIndexBySlot,
     loadByExercise: nextLoadByExercise,
     repsByExercise: nextRepsByExercise,
     restByExercise: nextRestByExercise,

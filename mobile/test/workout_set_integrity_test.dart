@@ -1,11 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/features/summary/summary_screen.dart';
+import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/features/workout/workout_screen.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/local_store.dart';
+import 'package:suilian_ai/services/live_adjustment.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
 void main() {
@@ -19,6 +24,8 @@ void main() {
     FitRelayStore store, {
     int load = 60,
     int next = 30,
+    int firstSets = 1,
+    bool finishWithCardio = false,
     ActiveWorkoutSession? resume,
     bool repeat = false,
   }) async {
@@ -28,7 +35,7 @@ void main() {
       'exercises': [
         <String, dynamic>{
           'exercise_slug': 'leg_press',
-          'sets': 1,
+          'sets': firstSets,
           'rest_seconds': 0,
           'suggested_load_kg': load,
         },
@@ -38,12 +45,20 @@ void main() {
           'rest_seconds': 0,
           'suggested_load_kg': next,
         },
-        <String, dynamic>{
-          'exercise_slug': 'lat_pulldown',
-          'sets': 2,
-          'rest_seconds': 0,
-          'suggested_load_kg': 19,
-        },
+        if (finishWithCardio)
+          <String, dynamic>{
+            'exercise_slug': 'incline_treadmill_walk',
+            'name': '跑步机快走',
+            'block_type': 'cardio',
+            'target_duration_seconds': 900,
+          }
+        else
+          <String, dynamic>{
+            'exercise_slug': 'lat_pulldown',
+            'sets': 2,
+            'rest_seconds': 0,
+            'suggested_load_kg': 19,
+          },
       ],
     });
     await t.pumpWidget(
@@ -53,6 +68,11 @@ void main() {
           plan: resume?.plan ?? plan,
           store: store,
           resumeSession: resume,
+          apiClient: ApiClient(
+            baseUrl: 'https://offline.fitrelay.test',
+            store: store,
+            client: MockClient((_) async => http.Response('{}', 503)),
+          ),
         ),
       ),
     );
@@ -123,6 +143,20 @@ void main() {
     },
   );
 
+  testWidgets('an idle screen still rejects a 40 ms double tap', (t) async {
+    final store = FitRelayStore();
+    await open(t, store);
+    // Time passes without a frame until the first tap schedules one.
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(button);
+    await t.pump(const Duration(milliseconds: 40));
+    await t.tap(button);
+    await t.pumpAndSettle();
+    final saved = (await store.loadActiveSession())!;
+    expect(saved.completedSets, 1);
+    expect(saved.currentExerciseIndex, 1);
+  });
+
   testWidgets(
     'rapid second tap while leaving a completed set never logs a different exercise',
     (t) async {
@@ -158,4 +192,231 @@ void main() {
       expect((await store.loadActiveSession())?.completedSets, 2);
     },
   );
+
+  testWidgets('reduce to completed count keeps the saved set and advances', (
+    t,
+  ) async {
+    final store = FitRelayStore();
+    await open(t, store, firstSets: 2);
+    await t.tap(button);
+    await t.pumpAndSettle();
+    await t.tap(find.text('调整'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('− 减一组'));
+    await t.pumpAndSettle();
+    final saved = (await store.loadActiveSession())!;
+    expect(saved.completedSets, 1);
+    expect(saved.currentExerciseIndex, 1);
+    expect(saved.plan.exercises.first.sets, 1);
+    expect(saved.restEndsAtMs, isNull);
+    expect((await store.loadExercisePresets())['leg_press']?.sets, 1);
+    await t.tap(find.text('全部'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('腿举'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('调整'));
+    await t.pumpAndSettle();
+    expect(find.text('− 减一组'), findsNothing);
+  });
+
+  testWidgets(
+    'a discarded next set cannot change a completed result after resume',
+    (t) async {
+      final store = FitRelayStore();
+      await open(t, store, firstSets: 2, repeat: true);
+      await t.tap(button);
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('weight_plus_button')));
+      await t.tap(find.byKey(const ValueKey('reps_plus_button')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('全部'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('已完成 0 / 1 组 · 30 kg'));
+      await t.pumpAndSettle();
+      await t.tap(button);
+      await t.pumpAndSettle();
+      final before = (await store.loadActiveSession())!;
+      expect(before.completedSetLogs.map((s) => s.loadKg), [60, 30]);
+      expect(before.lastLogIndexBySlot, {0: 0, 1: 1});
+      expect(before.perExerciseReps[0], 13);
+      expect(before.perExerciseLoadKg[0], greaterThan(60));
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      await open(t, store, resume: before.copyWith(currentExerciseIndex: 0));
+      await t.tap(find.text('调整'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('− 减一组'));
+      await t.pumpAndSettle();
+      final after = (await store.loadActiveSession())!;
+      expect(after.perExerciseLoadKg[0], 60);
+      expect(after.perExerciseReps[0], 12);
+      expect(after.perExerciseLoadKg[1], 30);
+      expect(after.completedSets, 2);
+      await t.tap(find.text('全部'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('已完成 1 / 1 组 · 60 kg'));
+      await t.pumpAndSettle();
+      expect(find.text('60 kg × 12 次', findRichText: true), findsOneWidget);
+      await t.tap(find.text('调整'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('休息 '), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'zero load and cardio show completed metrics without editing controls',
+    (t) async {
+      final store = FitRelayStore();
+      await open(t, store, load: 0, finishWithCardio: true);
+      await t.tap(button);
+      await t.pumpAndSettle();
+      await t.tap(find.text('全部'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('腿举'));
+      await t.pumpAndSettle();
+      expect(find.text('12 次', findRichText: true), findsOneWidget);
+      expect(find.byKey(const ValueKey('weight_plus_button')), findsNothing);
+      await t.tap(find.text('全部'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('跑步机快走'));
+      await t.pumpAndSettle();
+      await t.tap(button);
+      await t.pumpAndSettle();
+      await t.tap(find.text('全部'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('跑步机快走'));
+      await t.pumpAndSettle();
+      expect(find.text('已完成时长'), findsOneWidget);
+      expect(find.text('15 分钟', findRichText: true), findsOneWidget);
+      expect(find.byKey(const ValueKey('reps_plus_button')), findsNothing);
+      expect(find.textContaining('需要加练'), findsNothing);
+    },
+  );
+
+  testWidgets('eight completed sets never offer a ninth', (t) async {
+    final store = FitRelayStore();
+    await open(t, store, firstSets: 8);
+    for (var i = 0; i < 8; i++) {
+      await t.tap(button);
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pumpAndSettle();
+    }
+    expect((await store.loadActiveSession())?.completedSets, 8);
+    await t.tap(find.text('全部'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('腿举'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('调整'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('已达 8 组上限'), findsOneWidget);
+    expect(find.textContaining('加一组'), findsNothing);
+    expect(find.text('− 减一组'), findsNothing);
+  });
+
+  testWidgets(
+    'summary and course pack preserve duplicate loads and edited cardio minutes',
+    (t) async {
+      final store = FitRelayStore();
+      await open(t, store, repeat: true, finishWithCardio: true);
+      for (var i = 0; i < 2; i++) {
+        await t.tap(button);
+        await t.pump(const Duration(milliseconds: 500));
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.byKey(const ValueKey('reps_plus_button')));
+      await t.pumpAndSettle();
+      await t.tap(button);
+      await t.pumpAndSettle();
+      final summary = t.widget<SummaryScreen>(find.byType(SummaryScreen));
+      expect(summary.completedSets, 3);
+      expect(summary.cardioMinutes, 16);
+      expect(summary.setLogs.map((row) => row.loadKg), [60, 30, 0]);
+      expect(summary.performedExercises.map((ex) => ex.loadKg), [60, 30, 0]);
+      expect(summary.performedExercises.last.cardioMinutes, 16);
+    },
+  );
+
+  testWidgets(
+    'finishing early omits the unperformed second occurrence of a move',
+    (t) async {
+      final store = FitRelayStore();
+      await open(t, store, repeat: true);
+      await t.tap(button);
+      await t.pumpAndSettle();
+      await t.tap(find.text('结束'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('保存并结束'));
+      await t.pumpAndSettle();
+      final summary = t.widget<SummaryScreen>(find.byType(SummaryScreen));
+      expect(summary.performedExercises.single.loadKg, 60);
+      expect(summary.completedSets, 1);
+      expect(summary.endedEarly, isTrue);
+    },
+  );
+
+  test('a live reorder keeps per-slot results for duplicate moves', () {
+    WorkoutExercise leg(String id, int sets) => WorkoutExercise.fromJson({
+      'exercise_slug': 'leg_press',
+      'item_id': id,
+      'sets': sets,
+    });
+    final a = leg('first', 2);
+    final b = leg('second', 1);
+    final c = leg('third', 3);
+    final updated = reconcileLiveAdjustment(
+      sentExercises: [a, b, c],
+      adjustedExercises: [b, a, c],
+      oldExerciseIndex: 0,
+      oldCompletedIndices: {1},
+      oldCompletedSetsBySlot: {0: 1, 1: 1},
+      oldLastLogIndexBySlot: {0: 0, 1: 1},
+      oldSetIndexByExercise: {0: 2, 1: 1},
+      oldLoadByExercise: {0: 65, 1: 30},
+      oldRepsByExercise: {},
+      oldRestByExercise: {},
+      oldSkippedIndices: {},
+    );
+    expect(updated.lastLogIndexBySlot, {0: 1, 1: 0});
+    expect(updated.completedSetsBySlot, {0: 1, 1: 1});
+    expect(updated.exerciseIndex, 1);
+  });
+
+  testWidgets('a legacy single move restores its last actual metrics', (
+    t,
+  ) async {
+    final store = FitRelayStore();
+    await open(t, store);
+    await t.tap(button);
+    await t.pumpAndSettle();
+    final data = (await store.loadActiveSession())!.toJson()
+      ..remove('last_log_index_by_slot');
+    final legacy = ActiveWorkoutSession.fromJson(data).copyWith(
+      currentExerciseIndex: 0,
+      perExerciseLoadKg: {0: 65},
+      perExerciseReps: {0: 13},
+    );
+    expect(legacy.lastLogIndexBySlot, isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pumpAndSettle();
+    await open(t, store, resume: legacy);
+    expect(find.text('60 kg × 12 次', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('early finish keeps a partial move rather than its draft load', (
+    t,
+  ) async {
+    final store = FitRelayStore();
+    await open(t, store, firstSets: 2, repeat: true);
+    await t.tap(button);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('weight_plus_button')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('结束'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('保存并结束'));
+    await t.pumpAndSettle();
+    final summary = t.widget<SummaryScreen>(find.byType(SummaryScreen));
+    expect(summary.performedExercises.single.loadKg, 60);
+    expect(summary.completedSets, 1);
+  });
 }
