@@ -730,11 +730,13 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   /// Evaluates current-account weather opt-in immediately before use so a
   /// greeting never transmits or renders weather after opt-out or account switch.
   Future<String? Function()> _resolveWeatherForRequest(
-    String? rawWeather,
-  ) async {
+    String? rawWeather, {
+    int? expectedEpoch,
+  }) async {
     final trimmed = rawWeather?.trim();
     if (trimmed == null || trimmed.isEmpty) return () => null;
-    final epoch = AccountPreferences.currentEpoch;
+    final epoch = expectedEpoch ?? AccountPreferences.currentEpoch;
+    if (epoch != AccountPreferences.currentEpoch) return () => null;
     final prefs = await SharedPreferences.getInstance();
     final acct = await AccountPreferences.resolve(prefs);
     return () =>
@@ -755,25 +757,41 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     Map<String, dynamic>? lastWorkout,
     HealthConnectService? healthService,
   }) async {
+    final startEpoch = AccountPreferences.currentEpoch;
+    bool isStaleEpoch() => startEpoch != AccountPreferences.currentEpoch;
+    CoachGreetingResult buildNeutralFallback() =>
+        buildLocalCoachGreeting(localHour: localHour, hasTodayWorkout: false);
     final healthGate = await _resolveHealthForRequest(
       healthContext,
       healthService: healthService,
     );
-    final weatherGate = await _resolveWeatherForRequest(weather);
-    CoachGreetingResult buildFallback() => buildLocalCoachGreeting(
-      localHour: localHour,
-      hasTodayWorkout: hasTodayWorkout,
-      daysSinceLastWorkout: daysSinceLastWorkout,
-      weather: weatherGate(),
-      sleepMinutes: healthGate.localSleep
-          ? (healthContext?['sleep_minutes'] as num?)?.toInt()
-          : null,
-      lastSelfNote: lastWorkout?['self_note'] as String?,
-      topExercise: lastWorkout?['top_exercise'] as String?,
-      topLoadKg: (lastWorkout?['top_load_kg'] as num?)?.toDouble(),
+    if (isStaleEpoch()) return buildNeutralFallback();
+    final weatherGate = await _resolveWeatherForRequest(
+      weather,
+      expectedEpoch: startEpoch,
     );
+    CoachGreetingResult buildFallback() => isStaleEpoch()
+        ? buildNeutralFallback()
+        : buildLocalCoachGreeting(
+            localHour: localHour,
+            hasTodayWorkout: hasTodayWorkout,
+            daysSinceLastWorkout: daysSinceLastWorkout,
+            weather: weatherGate(),
+            sleepMinutes: healthGate.localSleep
+                ? (healthContext?['sleep_minutes'] as num?)?.toInt()
+                : null,
+            lastSelfNote: lastWorkout?['self_note'] as String?,
+            topExercise: lastWorkout?['top_exercise'] as String?,
+            topLoadKg: (lastWorkout?['top_load_kg'] as num?)?.toDouble(),
+          );
+    if (isStaleEpoch()) return buildNeutralFallback();
     try {
-      final response = await _sendAuthed((token) {
+      final response = await _sendAuthed((token) async {
+        // Recheck synchronously on every attempt (including token-refresh
+        // retries) so a switched account never sends the previous user's data.
+        if (isStaleEpoch()) {
+          throw const _StaleAccountEpochException();
+        }
         final health = healthGate.cloud?.call();
         final effectiveWeather = weatherGate();
         return _client
@@ -796,6 +814,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
             )
             .timeout(const Duration(seconds: 8));
       });
+      if (isStaleEpoch()) return buildNeutralFallback();
       if (response.statusCode == 401) {
         throw const ApiException('登录凭证已失效，请重新登录', 401);
       }
@@ -812,7 +831,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
           );
         }
       }
+    } on _StaleAccountEpochException {
+      return buildNeutralFallback();
     } catch (error) {
+      if (isStaleEpoch()) return buildNeutralFallback();
       onFallback?.call(error);
     }
     return buildFallback();
@@ -1495,6 +1517,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     if (history.isEmpty) return null;
     return history.first.daysSinceCompletion(now);
   }
+}
+
+class _StaleAccountEpochException implements Exception {
+  const _StaleAccountEpochException();
 }
 
 class ApiException implements Exception {

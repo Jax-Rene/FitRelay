@@ -103,8 +103,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _environmentLoadSeq = 0;
   int _environmentLoadedEpoch = -1;
   bool? _lastWeatherSyncEnabled;
+  bool _pendingPermissionRecheck = false;
   int _healthLoadSeq = 0;
   int _greetingSeq = 0;
+  int _accountEpoch = AccountPreferences.currentEpoch;
   int _memoryCount = 0;
 
   late final EnvironmentService _environmentService =
@@ -163,6 +165,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _wasPaused = true;
     } else if (state == AppLifecycleState.resumed) {
       _loadHealthData();
+      unawaited(_syncEnvironmentForState(recheckPermission: true));
       if (widget.autoCheckUpdate && _wasPaused) {
         _wasPaused = false;
         _checkForUpdateSilently(fromResume: true);
@@ -170,10 +173,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  bool _resetForAccountEpochChange() {
+    final epoch = AccountPreferences.currentEpoch;
+    if (_accountEpoch == epoch) return false;
+    _accountEpoch = epoch;
+    _restoringGreeting = false;
+    _environmentLoadSeq++;
+    _healthLoadSeq++;
+    _greetingSeq++;
+    _greetingFetching = false;
+    _lastGreetingCacheKey = null;
+    void clearVisibleState() {
+      _coachGreeting = null;
+      _environment = null;
+      _records = const [];
+      if (widget.initialHealthSnapshot == null) {
+        _healthStatus = null;
+        _healthSnapshot = null;
+      }
+    }
+
+    if (mounted) {
+      setState(clearVisibleState);
+    } else {
+      clearVisibleState();
+    }
+    return true;
+  }
+
   void _onStoreChanged() {
     if (!mounted) return;
+    final epochChanged = _resetForAccountEpochChange();
     unawaited(_loadLocalState());
     unawaited(_syncEnvironmentForState());
+    if (epochChanged) {
+      unawaited(_loadHealthData());
+    }
   }
 
   void _onCoordinatorChanged() {
@@ -299,22 +334,76 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return best;
   }
 
-  Future<bool> _isWeatherSyncAllowed() async {
+  Future<({bool allowed, bool explicitlyEnabled})> _weatherSyncState() async {
     final prefs = await AccountPreferences.resolve();
-    if (prefs.isSignedOut) return false;
+    if (prefs.isSignedOut) {
+      return (allowed: false, explicitlyEnabled: false);
+    }
     final explicit = prefs.getBool(FitRelayStore.weatherSyncEnabledKey);
-    if (explicit != null) return explicit;
-    return widget.environmentService != null &&
+    if (explicit != null) {
+      return (allowed: explicit, explicitlyEnabled: explicit);
+    }
+    final legacyTestAllowed =
+        widget.environmentService != null &&
         prefs.mode == AccountStorageMode.unscopedLegacy;
+    return (allowed: legacyTestAllowed, explicitlyEnabled: false);
+  }
+
+  bool _clearEnvironmentState({
+    required int epoch,
+    required bool epochChanged,
+    required bool? wasEnabled,
+  }) {
+    _environmentLoadSeq++;
+    _environmentLoadedEpoch = epoch;
+    _lastWeatherSyncEnabled = false;
+    final shouldReset =
+        _environment != null ||
+        wasEnabled == true ||
+        (epochChanged &&
+            (_coachGreeting != null || _lastGreetingCacheKey != null));
+    if (shouldReset) {
+      setState(() {
+        _environment = null;
+        _coachGreeting = null;
+        _lastGreetingCacheKey = null;
+        _greetingSeq++;
+      });
+    }
+    return shouldReset;
+  }
+
+  Future<void> _handleRevokedWeatherPermission({
+    required int epoch,
+    required bool epochChanged,
+    required bool? wasEnabled,
+    required bool explicitlyEnabled,
+  }) async {
+    final shouldReset = _clearEnvironmentState(
+      epoch: epoch,
+      epochChanged: epochChanged,
+      wasEnabled: wasEnabled,
+    );
+    if (explicitlyEnabled) {
+      await _store.saveWeatherSyncEnabled(false, expectedEpoch: epoch);
+    }
+    if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+    if (shouldReset && !_restoringGreeting) {
+      unawaited(_refreshCoachGreeting());
+    }
   }
 
   /// Never auto-triggers the OS location permission dialog on startup.
   /// Only loads or refreshes weather when opted in (or in legacy isolated
   /// widget tests with an injected EnvironmentService and unset preference).
-  Future<void> _syncEnvironmentForState() async {
+  Future<void> _syncEnvironmentForState({
+    bool recheckPermission = false,
+  }) async {
+    if (recheckPermission) _pendingPermissionRecheck = true;
+    final needsRecheck = _pendingPermissionRecheck;
     final epoch = AccountPreferences.currentEpoch;
     final checkSeq = ++_environmentCheckSeq;
-    final allowed = await _isWeatherSyncAllowed();
+    final state = await _weatherSyncState();
     if (!mounted ||
         epoch != AccountPreferences.currentEpoch ||
         checkSeq != _environmentCheckSeq) {
@@ -324,29 +413,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final epochChanged = _environmentLoadedEpoch != epoch;
     final wasEnabled = _lastWeatherSyncEnabled;
 
-    if (!allowed) {
-      _environmentLoadSeq++;
-      _environmentLoadedEpoch = epoch;
-      _lastWeatherSyncEnabled = false;
-      final shouldReset =
-          _environment != null ||
-          wasEnabled == true ||
-          (epochChanged &&
-              (_coachGreeting != null || _lastGreetingCacheKey != null));
-      if (shouldReset) {
-        setState(() {
-          _environment = null;
-          _coachGreeting = null;
-          _lastGreetingCacheKey = null;
-          _greetingSeq++;
-        });
-        if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
+    if (!state.allowed) {
+      _pendingPermissionRecheck = false;
+      final shouldReset = _clearEnvironmentState(
+        epoch: epoch,
+        epochChanged: epochChanged,
+        wasEnabled: wasEnabled,
+      );
+      if (shouldReset && !_restoringGreeting) {
+        unawaited(_refreshCoachGreeting());
       }
       return;
     }
 
+    final alreadyLoaded = !epochChanged && wasEnabled == true;
     // Avoid re-locating on unrelated store revisions for the same account.
-    if (!epochChanged && wasEnabled == true) return;
+    if (alreadyLoaded && !needsRecheck) return;
+
+    final envService = _environmentService;
+    if (envService is LiveEnvironmentService) {
+      final revoked = await envService.isPermissionExplicitlyRevoked();
+      if (!mounted ||
+          epoch != AccountPreferences.currentEpoch ||
+          checkSeq != _environmentCheckSeq) {
+        return;
+      }
+      _pendingPermissionRecheck = false;
+      if (revoked) {
+        await _handleRevokedWeatherPermission(
+          epoch: epoch,
+          epochChanged: epochChanged,
+          wasEnabled: wasEnabled,
+          explicitlyEnabled: state.explicitlyEnabled,
+        );
+        return;
+      }
+    } else {
+      _pendingPermissionRecheck = false;
+    }
+    if (alreadyLoaded) return;
 
     final requestSeq = ++_environmentLoadSeq;
     _environmentLoadedEpoch = epoch;
@@ -362,20 +467,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     EnvironmentSnapshot? cached;
     try {
-      cached = await _environmentService.cached();
+      cached = await envService.cached();
     } catch (_) {
       cached = null;
     }
-    if (isStale() || !await _isWeatherSyncAllowed() || isStale()) return;
+    if (isStale() || !(await _weatherSyncState()).allowed || isStale()) return;
     if (cached != null) {
       setState(() => _environment = cached);
       if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
     }
     try {
-      final fresh = await _environmentService.refresh();
-      if (isStale() || !await _isWeatherSyncAllowed() || isStale()) return;
+      final fresh = await envService.refresh();
+      if (isStale() || !(await _weatherSyncState()).allowed || isStale()) {
+        return;
+      }
       setState(() => _environment = fresh);
       if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
+    } on EnvironmentException catch (error) {
+      if (!error.permissionRevoked || isStale()) return;
+      final latestState = await _weatherSyncState();
+      if (isStale() || !latestState.allowed) return;
+      await _handleRevokedWeatherPermission(
+        epoch: epoch,
+        epochChanged: false,
+        wasEnabled: true,
+        explicitlyEnabled: latestState.explicitlyEnabled,
+      );
     } catch (_) {
       // Quietly ignore; never spam SnackBars across tabs.
     }
@@ -527,6 +644,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _refreshCoachGreeting() async {
     if (_restoringGreeting || !mounted || !_tabActive) return;
+    if (_resetForAccountEpochChange()) {
+      unawaited(_loadLocalState());
+      unawaited(_syncEnvironmentForState());
+      unawaited(_loadHealthData());
+      return;
+    }
     final epoch = AccountPreferences.currentEpoch;
     final today = widget.date ?? DateTime.now();
     final latest = _records.firstOrNull;

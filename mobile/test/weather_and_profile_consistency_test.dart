@@ -714,6 +714,236 @@ void main() {
       expect(await slowService.cached(), isNull);
     },
   );
+
+  testWidgets(
+    'LiveEnvironmentService clears stale weather and disables opt-in on OS revocation at startup and resume without prompting',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final store = FitRelayStore();
+      final creds = CredentialStore(storage: _MemStorage());
+      final scoped = await signIn(prefs, store, creds, 'OS-REVOKE-A');
+      await store.saveWeatherSyncEnabled(true);
+      await seedEnv(scoped, '海风市 · 测试区', '多云 23°');
+      await store.saveCachedCoachGreeting('stale_weather_key', {
+        'greeting': '旧天气问候：多云 23°',
+        'mood': 'wave',
+        'tag': '陪练',
+        'source': 'ai',
+      });
+
+      var permission = LocationPermission.denied;
+      var throwOnCheckPermission = false;
+      var checkPermissionCalls = 0;
+      var serviceEnabledCalls = 0;
+      var readCoordsCalls = 0;
+      var weatherHttpCalls = 0;
+      var promptCalls = 0;
+
+      final liveEnv = LiveEnvironmentService(
+        client: MockClient((req) async {
+          weatherHttpCalls++;
+          return http.Response(
+            jsonEncode({
+              'current': {
+                'temperature_2m': 24.6,
+                'relative_humidity_2m': 58,
+                'weather_code': 2,
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+        isLocationServiceEnabled: () async {
+          serviceEnabledCalls++;
+          return true;
+        },
+        checkPermission: () async {
+          checkPermissionCalls++;
+          if (throwOnCheckPermission) {
+            throw StateError('transient permission check error');
+          }
+          return permission;
+        },
+        readCoordinates: (_) async {
+          readCoordsCalls++;
+          return (latitude: 30.274159, longitude: 120.155182);
+        },
+        placemarkFromCoordinates: (_, _) async => const [
+          Placemark(locality: '杭州市', subLocality: '西湖区'),
+        ],
+      );
+
+      final greetBodies = <Map<String, dynamic>>[];
+      final api = ApiClient(
+        baseUrl: origin,
+        store: store,
+        credentialStore: creds,
+        client: MockClient((req) async {
+          if (req.url.path != '/v1/coach/greeting') {
+            return http.Response('{}', 404);
+          }
+          greetBodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response(
+            jsonEncode({
+              'greeting': '准备开练',
+              'mood': 'wave',
+              'tag': '陪练',
+              'source': 'ai',
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+
+      final tabs = CircularRevealTabController();
+      final revBeforeStart = FitRelayStore.revision.value;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          builder: (c, child) => MediaQuery(
+            data: MediaQuery.of(c).copyWith(disableAnimations: true),
+            child: child!,
+          ),
+          home: CircularRevealTabScaffold(
+            controller: tabs,
+            tabs: [
+              CircularRevealTabItem(
+                label: '首页',
+                icon: Icons.home_outlined,
+                activeIcon: Icons.home,
+                builder: (_) => HomeScreen(
+                  date: today,
+                  store: store,
+                  apiClient: api,
+                  environmentService: liveEnv,
+                  healthService: const _NoHealth(),
+                  autoCheckUpdate: false,
+                  embeddedInShell: true,
+                ),
+              ),
+              CircularRevealTabItem(
+                label: '我的',
+                icon: Icons.person_outline,
+                activeIcon: Icons.person,
+                builder: (_) => AccountScreen(
+                  onLogout: () async {},
+                  store: store,
+                  apiClient: api,
+                  healthService: const _NoHealth(),
+                  requestWeatherLocationAccess: () async {
+                    promptCalls++;
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Cold start with OS-revoked permission never shows/sends stale weather,
+      // never prompts or locates, and clears persisted preference + cache once.
+      expect(checkPermissionCalls, 1);
+      expect(serviceEnabledCalls, 0);
+      expect(readCoordsCalls, 0);
+      expect(weatherHttpCalls, 0);
+      expect(promptCalls, 0);
+      expect(find.textContaining('海风市'), findsNothing);
+      expect(find.textContaining('多云 23°'), findsNothing);
+      expect(greetBodies, isNotEmpty);
+      expect(greetBodies.last.containsKey('weather'), isFalse);
+      expect(await store.loadWeatherSyncEnabled(), isFalse);
+      expect(await liveEnv.cached(), isNull);
+      for (final k in FitRelayStore.environmentCacheKeys) {
+        expect(scoped.containsKey(k), isFalse);
+      }
+      expect(await store.loadCachedCoachGreeting('stale_weather_key'), isNull);
+      expect(FitRelayStore.revision.value, revBeforeStart + 1);
+
+      // AccountScreen reflects disabled state and never auto-prompts.
+      tabs.switchTo(1);
+      await tester.pumpAndSettle();
+      final sw = find.byKey(const ValueKey('weather_sync_switch'));
+      await tester.scrollUntilVisible(
+        sw,
+        300,
+        scrollable: find.descendant(
+          of: find.byType(AccountScreen),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(tester.widget<SwitchListTile>(sw).value, isFalse);
+
+      // Re-enable weather with granted permission -> loads fresh weather once.
+      permission = LocationPermission.whileInUse;
+      await tester.ensureVisible(sw);
+      await tester.pumpAndSettle();
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+      expect(promptCalls, 1);
+      expect(tester.widget<SwitchListTile>(sw).value, isTrue);
+      expect(readCoordsCalls, 1);
+
+      tabs.switchTo(0);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('杭州市 · 西湖区'), findsOneWidget);
+      expect(greetBodies.last['weather'], '多云 25°');
+
+      // Resuming with permission still granted does not re-locate.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(readCoordsCalls, 1);
+      expect(await store.loadWeatherSyncEnabled(), isTrue);
+      expect(find.textContaining('杭州市 · 西湖区'), findsOneWidget);
+
+      // Transient permission-check failure does not mutate user preference.
+      throwOnCheckPermission = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(await store.loadWeatherSyncEnabled(), isTrue);
+      expect(find.textContaining('杭州市 · 西湖区'), findsOneWidget);
+
+      // Resuming after OS revokes permission (deniedForever) clears weather,
+      // refreshes greeting without weather, updates AccountScreen, and never prompts.
+      throwOnCheckPermission = false;
+      permission = LocationPermission.deniedForever;
+      final revBeforeRevoke = FitRelayStore.revision.value;
+      final greetCountBeforeRevoke = greetBodies.length;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('杭州市 · 西湖区'), findsNothing);
+      expect(find.textContaining('多云 25°'), findsNothing);
+      expect(await store.loadWeatherSyncEnabled(), isFalse);
+      for (final k in FitRelayStore.environmentCacheKeys) {
+        expect(scoped.containsKey(k), isFalse);
+      }
+      expect(FitRelayStore.revision.value, revBeforeRevoke + 1);
+      expect(greetBodies.length, greaterThan(greetCountBeforeRevoke));
+      expect(greetBodies.last.containsKey('weather'), isFalse);
+      expect(readCoordsCalls, 1);
+      expect(promptCalls, 1);
+
+      // Further resumes after disable neither re-check permission nor bump revision.
+      final checksAfterDisable = checkPermissionCalls;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(checkPermissionCalls, checksAfterDisable);
+      expect(FitRelayStore.revision.value, revBeforeRevoke + 1);
+
+      tabs.switchTo(1);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(sw).value, isFalse);
+    },
+  );
 }
 
 class _MemStorage implements SecureKeyValueStorage {

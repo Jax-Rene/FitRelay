@@ -72,6 +72,21 @@ class LiveEnvironmentService implements EnvironmentService {
       permission == LocationPermission.whileInUse ||
       permission == LocationPermission.always;
 
+  static bool _isPermissionRevoked(LocationPermission permission) =>
+      permission == LocationPermission.denied ||
+      permission == LocationPermission.deniedForever;
+
+  /// Quietly checks OS location permission without prompting or inspecting
+  /// location-service availability. Returns true only on explicit revocation
+  /// (`denied` or `deniedForever`), never on transient check failures.
+  Future<bool> isPermissionExplicitlyRevoked() async {
+    try {
+      return _isPermissionRevoked(await _checkPermission());
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Rounds coordinates to 2 decimal places (~1 km) before geocoding or
   /// weather queries so exact locations are never sent off-device.
   static double coarsenCoordinate(double value) {
@@ -99,10 +114,16 @@ class LiveEnvironmentService implements EnvironmentService {
           await (requestLocationPermission ?? Geolocator.requestPermission)();
     }
     if (permission == LocationPermission.deniedForever) {
-      throw const EnvironmentException('定位权限已关闭，请在系统设置中开启');
+      throw const EnvironmentException(
+        '定位权限已关闭，请在系统设置中开启',
+        permissionRevoked: true,
+      );
     }
     if (!_isPermissionGranted(permission)) {
-      throw const EnvironmentException('未获得定位权限');
+      throw EnvironmentException(
+        '未获得定位权限',
+        permissionRevoked: _isPermissionRevoked(permission),
+      );
     }
   }
 
@@ -134,7 +155,7 @@ class LiveEnvironmentService implements EnvironmentService {
     final accountPrefs = await AccountPreferences.resolve(prefs);
     if (accountPrefs.isSignedOut ||
         !accountPrefs.isStillActive(prefs) ||
-        accountPrefs.getBool(FitRelayStore.weatherSyncEnabledKey) == false) {
+        accountPrefs.getBool(FitRelayStore.weatherSyncEnabledKey) != true) {
       return null;
     }
     final location = accountPrefs.getString(_locationKey);
@@ -290,9 +311,10 @@ class LiveEnvironmentService implements EnvironmentService {
 }
 
 class EnvironmentException implements Exception {
-  const EnvironmentException(this.message);
+  const EnvironmentException(this.message, {this.permissionRevoked = false});
 
   final String message;
+  final bool permissionRevoked;
 
   @override
   String toString() => message;

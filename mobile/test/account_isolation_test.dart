@@ -598,6 +598,11 @@ void main() {
       expect(await healthService.confirmCurrentAccountConsent(), isTrue);
       expect((await healthService.readRecentSummary())?.stepsToday, 6500);
       expect((await healthService.cachedSummary())?.stepsToday, 6500);
+      // Migration preserves a historical cache without enabling weather.
+      expect(restored.getString('environment_location'), '杭州市 · 西湖区');
+      expect(await store.loadWeatherSyncEnabled(), isFalse);
+      expect(await envService.cached(), isNull);
+      expect(await store.saveWeatherSyncEnabled(true), isTrue);
       expect((await envService.cached())?.locationLabel, '杭州市 · 西湖区');
       expect(await store.loadRestTickSoundEnabled(), isFalse);
 
