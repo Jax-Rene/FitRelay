@@ -482,7 +482,9 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final preferences = (profileContext['preferences'] as List<dynamic>)
         .map((e) => e.toString())
         .toList();
-    final avoidRunning = hasAvoidRunningInPreferences(preferences);
+    final sessionAvoidRunning = isAvoidRunningPreference(parsed.rawText);
+    final avoidRunning =
+        hasAvoidRunningInPreferences(preferences) || sessionAvoidRunning;
     final explicitCardio =
         !parsed.avoidedFocus.contains('cardio') &&
         parsed.wantedFocus.contains('cardio');
@@ -501,6 +503,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       }
       profileContext['preferences'] = adjustedPrefs.take(30).toList();
     }
+    final candidatePreferences =
+        avoidRunning && !preferences.contains('avoid_running')
+        ? [...preferences, 'avoid_running']
+        : preferences;
     final sessionAvoidedFocus = normalizeSessionAvoidedFocus(
       parsed.avoidedFocus,
     );
@@ -535,7 +541,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final candidateSlugs = selectCandidateExerciseSlugs(
       avoidedAreas: parsed.painAreas.toSet(),
       constraints: constraints,
-      preferences: preferences,
+      preferences: candidatePreferences,
       wantedFocus: parsed.wantedFocus,
       avoidedFocus: effectiveAvoidedFocus,
       frequentSlugs: frequent.toSet(),
@@ -679,6 +685,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
           sessionAvoidedFocus: sessionAvoidedFocus,
           sessionBlockedRiskTags: sessionBlockedRiskTags,
           sessionMaxMinutes: sessionMaxMinutes,
+          sessionAvoidRunning: sessionAvoidRunning,
         ),
       );
     } catch (error) {
@@ -945,9 +952,11 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       ...mergedSessionBlockedRiskTags,
     ]);
     final preferences = collectProfilePreferences(profileModel, memories);
-    final avoidRunning =
-        hasAvoidRunningInPreferences(preferences) ||
+    final mergedSessionAvoidRunning =
+        current.sessionAvoidRunning ||
         (rawText != null && isAvoidRunningPreference(rawText));
+    final avoidRunning =
+        hasAvoidRunningInPreferences(preferences) || mergedSessionAvoidRunning;
     final profileAvoidsCardio =
         hasAvoidCardioInPreferences(preferences) ||
         constraints.any(isAvoidCardioPreference);
@@ -967,10 +976,38 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         avoidRunning && !preferences.contains('avoid_running')
         ? [...preferences, 'avoid_running']
         : preferences;
+    final effectiveCompletedIndices = <int>{
+      for (final i in completedExerciseIndices)
+        if (i >= 0 && i < current.exercises.length) i,
+    };
+    if (completedItemIds.isNotEmpty) {
+      final completedIdSet = <String>{
+        for (final id in completedItemIds)
+          if (id.trim().isNotEmpty) id.trim(),
+      };
+      final coveredIds = <String>{};
+      for (final i in effectiveCompletedIndices) {
+        final id = current.exercises[i].itemId?.trim();
+        if (id != null && id.isNotEmpty) coveredIds.add(id);
+      }
+      for (var i = 0; i < current.exercises.length; i++) {
+        final id = current.exercises[i].itemId?.trim();
+        if (id != null &&
+            id.isNotEmpty &&
+            completedIdSet.contains(id) &&
+            coveredIds.add(id)) {
+          effectiveCompletedIndices.add(i);
+        }
+      }
+    }
+
     final explicitMaxMinutes = resolveAdjustmentMaxMinutes(
       type: type,
       remainingMinutes: remainingMinutes,
       rawText: rawText,
+      currentExercises: current.exercises,
+      completedExerciseIndices: effectiveCompletedIndices,
+      currentSessionMaxMinutes: current.sessionMaxMinutes,
     );
     final nextSessionMaxMinutes =
         explicitMaxMinutes ??
@@ -997,31 +1034,6 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       homeOnly: homeOnly,
       maxCount: 40,
     );
-
-    final effectiveCompletedIndices = <int>{
-      for (final i in completedExerciseIndices)
-        if (i >= 0 && i < current.exercises.length) i,
-    };
-    if (completedItemIds.isNotEmpty) {
-      final completedIdSet = <String>{
-        for (final id in completedItemIds)
-          if (id.trim().isNotEmpty) id.trim(),
-      };
-      final coveredIds = <String>{};
-      for (final i in effectiveCompletedIndices) {
-        final id = current.exercises[i].itemId?.trim();
-        if (id != null && id.isNotEmpty) coveredIds.add(id);
-      }
-      for (var i = 0; i < current.exercises.length; i++) {
-        final id = current.exercises[i].itemId?.trim();
-        if (id != null &&
-            id.isNotEmpty &&
-            completedIdSet.contains(id) &&
-            coveredIds.add(id)) {
-          effectiveCompletedIndices.add(i);
-        }
-      }
-    }
 
     var serverResponded = false;
     var fallbackKind = 'rule';
@@ -1105,6 +1117,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
               sessionBlockedRiskTags: mergedSessionBlockedRiskTags,
               sessionMaxMinutes: nextSessionMaxMinutes,
               clearSessionMaxMinutes: nextSessionMaxMinutes == null,
+              sessionAvoidRunning: mergedSessionAvoidRunning,
             );
           }
           fallbackKind = violation;
@@ -1159,6 +1172,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       sessionBlockedRiskTags: mergedSessionBlockedRiskTags,
       sessionMaxMinutes: nextSessionMaxMinutes,
       clearSessionMaxMinutes: nextSessionMaxMinutes == null,
+      sessionAvoidRunning: mergedSessionAvoidRunning,
     );
   }
 

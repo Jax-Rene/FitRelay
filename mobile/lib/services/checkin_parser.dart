@@ -108,6 +108,9 @@ class CheckInParser {
     r'(?<![零一二两三四五六七八九十百几\d])([一两三四五六七八九十])\s*(?:个半小时|(?:个)?小时半)',
   );
   static final _halfHourPattern = RegExp(r'(?<![零一二两三四五六七八九十百几个\d])半(?:个)?小时');
+  static final _quarterHoursPattern = RegExp(
+    r'(?<![零一二两三四五六七八九十百几.\d])([一二两三123])\s*刻钟',
+  );
   static final _arabicHoursPattern = RegExp(
     r'(?<![\d.\-~～—])(\d{1,2}(?:\.\d)?)\s*(?:个)?小时',
   );
@@ -146,23 +149,41 @@ class CheckInParser {
   );
   // Adjustment-specific cues and exclusions for remaining-time parsing.
   static final _onlyBoundariesOrSpacePattern = RegExp(r'^[\s，。,.；;！？!?\n、]*$');
-  static final _remainingExcludedPrefixPattern = RegExp(
-    r'(?:休息|组间|歇|间隔|间歇|热身|拉伸|放松|冷身|每组|每个动作|单组|有氧|跑步|快走|单车|椭圆机|(?:练|做|运动|健身|锻炼|跑|走)(?:了|过)|多练|加练|多做|再加|多加|增加|延长|拉长)',
+  static final _remainingHardExcludedPrefixPattern = RegExp(
+    r'(?:组间|间隔|间歇|每组|每个动作|单组|多练|加练|多做|再加|多加|增加|延长|拉长)',
+  );
+  static final _remainingElapsedPrefixPattern = RegExp(
+    r'(?:练|做|运动|健身|锻炼|跑|走)(?:了|过)\s*(?:大概|大约|差不多|将近|不到|超过|超|足足|整整|至少|一共|总共|快|近|约)?\s*$',
+  );
+  static final _remainingSubActivityPattern = RegExp(
+    r'(?:休息|歇|热身|拉伸|放松|冷身|有氧(?:运动|训练)?|跑步|快走|单车|椭圆机)',
+  );
+  static final _remainingSubActivityNegatedBeforePattern = RegExp(
+    r'(?:不喜欢|不太喜欢|讨厌|不爱|不要再?|不想再?|不能再?|不可以再?|不用|不需要|不再|(?<![特区个分告])别再?|去掉|取消|删掉|跳过|避开|免掉|没有|无|不)(?:(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练|要))?\s*$',
+  );
+  static final _remainingSubActivityDoneBeforePattern = RegExp(
+    r'(?:做|练|跑|走|骑)完了?\s*$',
+  );
+  static final _remainingSubActivityDoneAfterPattern = RegExp(
+    r'^\s*(?:(?:做|练|跑|走|骑)?完了?|结束(?:了)?)',
   );
   static final _remainingExcludedSuffixPattern = RegExp(
-    r'^\s*(?:的)?(?:休息|组间休息|热身|拉伸|放松|有氧)',
+    r'^\s*(?:的)?(?:休息|组间休息|热身|拉伸|放松|冷身|有氧|跑步|快走|单车|椭圆机)',
+  );
+  static final _relativeShortenPrefixPattern = RegExp(
+    r'(?:缩短|压缩|压掉|精简掉?|改短|减少|减去|减掉|减|少(?:练|做|安排)|砍掉|去掉)\s*(?:个|大概|大约|差不多|约|至少)?\s*$',
   );
   static final _remainingCuePrefixPattern = RegExp(
-    r'(?:只剩下?|还剩下?|剩下?|还有|仅剩|剩余|就剩|就只有|只有|仅有|最多|至多|顶多|不超过|不到|不够|也就|改(?:成|为|到)?|改短(?:到|成|为)?|缩到|缩成|缩为|缩短(?:到|成|为|至)?|压缩(?:到|成|为|至)?|压到|精简(?:到|成|为|至)?|减少?到|控到|控制在|限制在|调(?:到|成)|调整(?:到|成|为)?|只能(?:练|做)?|能练|就练|只练|再练|练个|赶时间|时间(?:不够|不多|紧张|紧)|来不及)\s*(?:大概|大约|差不多|约|最多|至多|也就|不到)?\s*$',
+    r'(?:只剩下?|还剩下?|剩下?|还有|仅剩|剩余|就剩|就只有|只有|仅有|最多|至多|顶多|不超过|不到|不够|也就|改(?:成|为|到)?|改短(?:到|成|为|至)|缩到|缩成|缩为|缩短(?:到|成|为|至)|压缩(?:到|成|为|至)|压到|精简(?:到|成|为|至)|减少?(?:到|成|为|至)|控到|控制在|限制在|调(?:到|成)|调整(?:到|成|为)?|只能(?:练|做)?|能练|就练|只练|再练|练个|(?:赶时间|(?<!睡眠)(?<!睡觉)(?<!休息)(?<!组间)(?<!热身)(?<!拉伸)时间(?:不够|不多|紧张|紧)|来不及)\s*(?:就|只|先|想|要|能|可以){0,2}(?:练个?|做个?)?)\s*(?:大概|大约|差不多|约|最多|至多|也就|不到)?\s*$',
   );
   static final _remainingCueSuffixPattern = RegExp(
     r'^\s*(?:左右)?(?:以内|之内|内|搞定|练完|做完|结束|收工|完成|就走|要走|得走|后(?:要|得)?(?:走|出门|出发|开会|上课|上班|回家))',
   );
   static final _remainingGlobalUrgencyPattern = RegExp(
-    r'(?:赶时间|时间不够|时间不多|时间紧张|时间紧|来不及)',
+    r'(?:赶时间|(?<!睡眠)(?<!睡觉)(?<!休息)(?<!组间)(?<!热身)(?<!拉伸)时间(?:不够|不多|紧张|紧)|来不及)',
   );
   static final _remainingStandaloneWrapperPattern = RegExp(
-    r'^[\s、]*(?:大概|大约|差不多|约|就)?\s*$',
+    r'^[\s、]*(?:(?:就|只|先|想|要|能|可以){0,2}(?:练个?|做个?)\s*)?(?:大概|大约|差不多|约|就)?\s*$',
   );
   static final _remainingStandaloneTailPattern = RegExp(
     r'^\s*(?:左右|吧|好了|就行|就可以|即可|了)?[\s、]*$',
@@ -197,8 +218,12 @@ class CheckInParser {
     '|避开|跳过'
     ')\\s*($_focusListPattern)',
   );
+  static const _avoidedDegreeModifierPattern =
+      r'(?:得|的)?(?:太|过|很|那么|这么|挺|蛮|特别|非常|过于|更|重|久|长|累|猛|狠|难|强|快|高|深|酸|大重量|高强度|超过|多(?![练做]))'
+      r'|(?:\d+|[一二两三四五六七八九十半]+)\s*(?:分钟|分|小时|个小时|组|次|公里|km)';
   // Matches topic-first avoidance forms within a clause, e.g. "腿不能练",
-  // "腿部今天不能练", "肩膀先不练", "腿部暂时不练", and "腿先别练".
+  // "腿部今天不能练", "肩膀先不练", "腿部暂时不练", and "腿先别练", while
+  // skipping intensity/duration degree modifiers like "腿不要练太重".
   static final _suffixAvoidedFocusPattern = RegExp(
     '(?<![练做排加])($_focusListPattern)'
     '(?:\\s*(?:今天|今晚|这周|本周|最近|目前|这次|暂时|先|都|也|就|还是|实在|真的)){0,4}'
@@ -208,7 +233,7 @@ class CheckInParser {
     '|(?:练|做|跑)不了'
     '|避开|跳过'
     '|(?:不要|不需要|不用|禁止|不宜|不适合)(?=\\s*\$)'
-    ')(?!\\s*$_focusTermPattern)',
+    ')(?!\\s*(?:$_focusTermPattern|$_avoidedDegreeModifierPattern))',
   );
   static final _cantRunPattern = RegExp(r'跑不了步?');
 
@@ -298,8 +323,9 @@ class CheckInParser {
   }
 
   /// Extracts an explicit remaining/target duration in minutes (clamped to
-  /// 5..180) for an in-session adjustment phrase while ignoring rest intervals,
-  /// background durations, and already-elapsed workout time.
+  /// 5..180) for an in-session adjustment phrase while ignoring relative
+  /// reductions, rest intervals, background durations, and already-elapsed
+  /// workout time.
   static int? parseRemainingMinutes(String rawText) {
     final text = rawText.trim();
     if (text.isEmpty) return null;
@@ -314,11 +340,10 @@ class CheckInParser {
     for (final candidate in candidates) {
       final prefix = _clausePrefix(text, candidate.start);
       final suffix = _clauseSuffix(text, candidate.end);
-      if (_isBackgroundDuration(prefix, suffix)) {
+      if (_isExcludedRemainingContext(prefix, suffix)) {
         continue;
       }
-      if (_remainingExcludedPrefixPattern.hasMatch(prefix) ||
-          _remainingExcludedSuffixPattern.hasMatch(suffix)) {
+      if (_relativeShortenPrefixPattern.hasMatch(prefix)) {
         continue;
       }
       final hasExplicitCue =
@@ -344,6 +369,40 @@ class CheckInParser {
       }
     }
     return null;
+  }
+
+  /// Extracts a relative session-wide reduction in minutes (clamped to 1..180),
+  /// e.g. "缩短10分钟" or "再少练十分钟", while ignoring absolute targets
+  /// ("缩短到10分钟") and sub-item reductions ("组间休息缩短1分钟").
+  static int? parseRelativeShortenMinutes(String rawText) {
+    final text = rawText.trim();
+    if (text.isEmpty) return null;
+
+    final candidates = _extractDurationCandidates(
+      text,
+      allowSingleDigitMinutes: true,
+    );
+    if (candidates.isEmpty) return null;
+
+    for (final candidate in candidates) {
+      final prefix = _clausePrefix(text, candidate.start);
+      final suffix = _clauseSuffix(text, candidate.end);
+      if (_isExcludedRemainingContext(prefix, suffix)) {
+        continue;
+      }
+      if (_relativeShortenPrefixPattern.hasMatch(prefix)) {
+        return candidate.minutes.clamp(1, 180);
+      }
+    }
+    return null;
+  }
+
+  /// Returns true when the text expresses workout time shortage without needing
+  /// an explicit number (e.g. "时间不够", "来不及", "时间不多", "时间紧", "赶时间").
+  static bool hasTimeShortageCue(String rawText) {
+    final text = rawText.trim();
+    if (text.isEmpty) return false;
+    return _remainingGlobalUrgencyPattern.hasMatch(text);
   }
 
   /// Extracts an explicit energy level (1..5), or returns null when the text
@@ -442,6 +501,15 @@ class CheckInParser {
       addCandidate(match.start, match.end, 30);
     }
 
+    for (final match in _quarterHoursPattern.allMatches(text)) {
+      final token = match.group(1)!;
+      addCandidate(
+        match.start,
+        match.end,
+        (_chineseDigits[token] ?? int.parse(token)) * 15,
+      );
+    }
+
     for (final match in _arabicHoursPattern.allMatches(text)) {
       final hours = double.tryParse(match.group(1) ?? '');
       if (hours != null && hours > 0) {
@@ -500,6 +568,29 @@ class CheckInParser {
       _backgroundDurationSuffixPattern.hasMatch(suffix) ||
       (_backgroundSplitPrefixPattern.hasMatch(prefix) &&
           _backgroundSplitSuffixPattern.hasMatch(suffix));
+
+  static bool _isExcludedRemainingContext(String prefix, String suffix) {
+    if (_isBackgroundDuration(prefix, suffix)) return true;
+    if (_remainingHardExcludedPrefixPattern.hasMatch(prefix) ||
+        _remainingElapsedPrefixPattern.hasMatch(prefix) ||
+        _remainingExcludedSuffixPattern.hasMatch(suffix)) {
+      return true;
+    }
+    for (final match in _remainingSubActivityPattern.allMatches(prefix)) {
+      final before = prefix.substring(0, match.start);
+      final after = prefix.substring(match.end);
+      final isNegated = _remainingSubActivityNegatedBeforePattern.hasMatch(
+        before,
+      );
+      final isCompleted =
+          _remainingSubActivityDoneBeforePattern.hasMatch(before) ||
+          _remainingSubActivityDoneAfterPattern.hasMatch(after);
+      if (!isNegated && !isCompleted) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   static bool _hasWorkoutDurationCue(String prefix, String suffix) =>
       _workoutDurationPrefixPattern.hasMatch(prefix) ||

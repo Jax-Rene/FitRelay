@@ -57,13 +57,22 @@ class WorkoutAdjustmentRequest {
 final _preferenceClauseSplitPattern = RegExp(r'[，。,.；;！？!?\n]');
 
 final _avoidRunningPreferencePattern = RegExp(
-  r'(?:不喜欢|讨厌|不想(?:做|练|要)?|不要|别(?:排|安排|加|做|练)?|跳过|避开|不(?:做|练|爱)?)\s*跑步|avoid[_\s-]*running|no[_\s-]*running|dislike[_\s-]*running',
+  r'(?:不太?喜欢|讨厌|不想(?:做|练|要)?|不要|(?<![特区个分告])别(?:(?:让我|叫我|给我|帮我)?(?:排|安排|加|做|练)?)?|跳过|避开|不(?:做|练|爱)?)\s*跑步|avoid[_\s-]*running|no[_\s-]*running|dislike[_\s-]*running',
   caseSensitive: false,
 );
 
+const _cardioDegreeModifierLookahead =
+    r'(?:(?:得|的)?(?:太|过|很|那么|这么|挺|蛮|特别|非常|过于|更|重|久|长|累|猛|狠|难|强|快|高|深|酸|大重量|高强度|超过|多(?![练做]))'
+    r'|(?:\d+|[一二两三四五六七八九十半]+)\s*(?:分钟|分|小时|个小时|组|次|公里|km))';
+
 final _avoidCardioPreferencePattern = RegExp(
   r'(?:(?:不喜欢|不太喜欢|不怎么(?:喜欢|爱|想)|讨厌|不爱|反感|排斥|拒绝|不想再?|不太想再?|不要再?|不能再?|不可以再?|不用|不需要|不再|不适合|不宜|禁止|(?<![特区个分告])别再?|请别再?|无|去掉|跳过|避开|不)(?:(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练|要))?\s*(?:任何)?有氧(?:运动|训练)?'
-  r'|有氧(?:运动|训练)?\s*(?:今天|平时|一般|暂时|先|都|也|就|实在|真的|完全|绝对|千万){0,3}\s*(?:(?:不喜欢|不太喜欢|讨厌|不爱|不想再?|不太想再?|不要再?|不能再?|不用|不需要|不再|(?<![特区个分告])别再?|不)(?:(?:让我|叫我|给我|帮我)?(?:去|继续)?(?:安排|排|加|做|练|训练)?)?|(?:做|练)不了|跳过|避开)'
+  r'|有氧(?:运动|训练)?\s*(?:今天|平时|一般|暂时|先|都|也|就|实在|真的|完全|绝对|千万){0,3}\s*(?:'
+  r'(?:不喜欢|不太喜欢|讨厌|不爱|不想再?|不太想再?|不要再?|不能再?|不用|不需要|不再|(?<![特区个分告])别再?|不)(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练)'
+  '(?!\\s*$_cardioDegreeModifierLookahead)'
+  r'|(?:不喜欢|不太喜欢|讨厌|不爱|不想再?|不太想再?|不要再?|不能再?|不用|不需要|不再|(?<![特区个分告])别再?)'
+  '(?!\\s*(?:(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练)|$_cardioDegreeModifierLookahead))'
+  r'|(?:做|练)不了|跳过|避开)'
   r'|avoid[_\s-]*cardio|no[_\s-]*cardio|dislike[_\s-]*cardio)',
   caseSensitive: false,
 );
@@ -188,18 +197,49 @@ int? extractShortenRequestMinutes(String rawText) =>
     CheckInParser.parseRemainingMinutes(rawText);
 
 /// Resolves the unified maximum remaining-minutes budget for an adjustment
-/// request, covering both explicit shorten calls and free-text shorten phrases.
+/// request across explicit budgets, absolute free-text budgets, relative
+/// reductions from current uncompleted work, and no-number time-shortage cues.
 int? resolveAdjustmentMaxMinutes({
   required String type,
   int? remainingMinutes,
   String? rawText,
+  List<WorkoutExercise>? currentExercises,
+  Set<int> completedExerciseIndices = const {},
+  int? currentSessionMaxMinutes,
 }) {
   if (remainingMinutes != null && remainingMinutes > 0) {
     return remainingMinutes.clamp(5, 180);
   }
+  final inheritedMax = normalizeSessionMaxMinutes(currentSessionMaxMinutes);
   final raw = rawText?.trim() ?? '';
-  if (raw.isEmpty) return null;
-  return extractShortenRequestMinutes(raw);
+  if (raw.isNotEmpty) {
+    final explicitRemaining = extractShortenRequestMinutes(raw);
+    if (explicitRemaining != null) {
+      return explicitRemaining;
+    }
+    final relativeDelta = CheckInParser.parseRelativeShortenMinutes(raw);
+    if (relativeDelta != null && currentExercises != null) {
+      final uncompleted = <WorkoutExercise>[
+        for (var i = 0; i < currentExercises.length; i++)
+          if (!completedExerciseIndices.contains(i)) currentExercises[i],
+      ];
+      final baseMinutes = estimatePlanMinutes(uncompleted);
+      var target = (baseMinutes - relativeDelta).clamp(5, 180);
+      if (inheritedMax != null && target > inheritedMax) {
+        target = inheritedMax;
+      }
+      return target;
+    }
+    if (CheckInParser.hasTimeShortageCue(raw)) {
+      return (inheritedMax != null && inheritedMax < 20 ? inheritedMax : 20)
+          .clamp(5, 180);
+    }
+  }
+  if (type == 'shorten') {
+    return (inheritedMax != null && inheritedMax < 20 ? inheritedMax : 20)
+        .clamp(5, 180);
+  }
+  return null;
 }
 
 abstract interface class WorkoutPlanner {
@@ -254,7 +294,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final preferMachine = preferences.any(
       (p) => p.contains('器械') || p.contains('machine'),
     );
-    final avoidRunning = hasAvoidRunningInPreferences(preferences);
+    final sessionAvoidRunning = isAvoidRunningPreference(checkin.rawText);
+    final avoidRunning =
+        hasAvoidRunningInPreferences(preferences) || sessionAvoidRunning;
     final explicitCardio =
         !checkin.avoidedFocus.contains('cardio') &&
         checkin.wantedFocus.contains('cardio');
@@ -592,6 +634,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         sessionAvoidedFocus: sessionAvoidedFocus,
         sessionBlockedRiskTags: sessionBlockedRiskTags,
         sessionMaxMinutes: sessionMaxMinutes,
+        sessionAvoidRunning: sessionAvoidRunning,
       ),
     );
   }
@@ -616,11 +659,15 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       type: adjustment.type,
       remainingMinutes: adjustment.remainingMinutes,
       rawText: raw,
+      currentExercises: current.exercises,
+      completedExerciseIndices: completedExerciseIndices,
+      currentSessionMaxMinutes: current.sessionMaxMinutes,
     );
-    final avoidRunning =
-        adjustment.avoidRunning || isAvoidRunningPreference(raw);
+    final mergedSessionAvoidRunning =
+        current.sessionAvoidRunning || isAvoidRunningPreference(raw);
+    final avoidRunning = adjustment.avoidRunning || mergedSessionAvoidRunning;
     if (effectiveType == 'free_text' && raw.isNotEmpty) {
-      if (explicitShortenMinutes != null || raw.contains('赶时间')) {
+      if (explicitShortenMinutes != null) {
         effectiveType = 'shorten';
       } else if (raw.contains('太重') ||
           raw.contains('累') ||
@@ -1027,6 +1074,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       sessionBlockedRiskTags: mergedSessionBlockedRiskTags,
       sessionMaxMinutes: nextSessionMaxMinutes,
       clearSessionMaxMinutes: nextSessionMaxMinutes == null,
+      sessionAvoidRunning: mergedSessionAvoidRunning,
     );
   }
 

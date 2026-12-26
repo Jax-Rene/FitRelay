@@ -251,6 +251,7 @@ class WorkoutPlan {
     this.sessionAvoidedFocus = const [],
     this.sessionBlockedRiskTags = const [],
     this.sessionMaxMinutes,
+    this.sessionAvoidRunning = false,
   });
 
   final String id;
@@ -267,6 +268,7 @@ class WorkoutPlan {
   final List<String> sessionAvoidedFocus;
   final List<String> sessionBlockedRiskTags;
   final int? sessionMaxMinutes;
+  final bool sessionAvoidRunning;
 
   WorkoutPlan copyWith({
     String? id,
@@ -283,6 +285,7 @@ class WorkoutPlan {
     List<String>? sessionBlockedRiskTags,
     int? sessionMaxMinutes,
     bool clearSessionMaxMinutes = false,
+    bool? sessionAvoidRunning,
   }) => WorkoutPlan(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -305,6 +308,7 @@ class WorkoutPlan {
         : (sessionMaxMinutes == null
               ? this.sessionMaxMinutes
               : normalizeSessionMaxMinutes(sessionMaxMinutes)),
+    sessionAvoidRunning: sessionAvoidRunning ?? this.sessionAvoidRunning,
   );
 
   Map<String, dynamic> toJson({bool includeLocal = true}) {
@@ -317,6 +321,7 @@ class WorkoutPlan {
     final maxMinutes = includeLocal
         ? normalizeSessionMaxMinutes(sessionMaxMinutes)
         : null;
+    final avoidRunning = includeLocal && sessionAvoidRunning;
     return {
       'plan_id': id,
       'title': title,
@@ -331,11 +336,13 @@ class WorkoutPlan {
       if (includeLocal &&
           (avoidedFocus.isNotEmpty ||
               blockedRiskTags.isNotEmpty ||
-              maxMinutes != null))
+              maxMinutes != null ||
+              avoidRunning))
         'local_context': {
           if (avoidedFocus.isNotEmpty) 'avoided_focus': avoidedFocus,
           if (blockedRiskTags.isNotEmpty) 'blocked_risk_tags': blockedRiskTags,
           'max_minutes': ?maxMinutes,
+          if (avoidRunning) 'avoid_running': true,
         },
     };
   }
@@ -344,6 +351,7 @@ class WorkoutPlan {
     List<String> avoidedFocus,
     List<String> blockedRiskTags,
     int? maxMinutes,
+    bool avoidRunning,
   })
   _parseLocalContext(Object? rawContext) {
     if (rawContext is! Map) {
@@ -351,6 +359,7 @@ class WorkoutPlan {
         avoidedFocus: const [],
         blockedRiskTags: const [],
         maxMinutes: null,
+        avoidRunning: false,
       );
     }
     List<String> readStrings(Object? value) {
@@ -383,10 +392,12 @@ class WorkoutPlan {
     final maxMinutes = rawMax is num
         ? normalizeSessionMaxMinutes(rawMax)
         : null;
+    final avoidRunning = rawContext['avoid_running'] == true;
     return (
       avoidedFocus: avoidedFocus,
       blockedRiskTags: blockedRiskTags,
       maxMinutes: maxMinutes,
+      avoidRunning: avoidRunning,
     );
   }
 
@@ -408,6 +419,7 @@ class WorkoutPlan {
       sessionAvoidedFocus: localContext.avoidedFocus,
       sessionBlockedRiskTags: localContext.blockedRiskTags,
       sessionMaxMinutes: localContext.maxMinutes,
+      sessionAvoidRunning: localContext.avoidRunning,
     );
   }
 
