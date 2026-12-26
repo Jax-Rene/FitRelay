@@ -22,30 +22,31 @@ void main() {
     ActiveWorkoutCoordinator.instance.resetForTest();
   });
 
-  testWidgets('reducing a set decrements target sets without completing a set', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(430, 900));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+  testWidgets(
+    'reducing a set decrements target sets without completing a set',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light,
-        home: WorkoutScreen(plan: fallbackPlan(60)),
-      ),
-    );
-    await tester.pump();
-    expect(find.text('第 1 组 / 共 3 组'), findsOneWidget);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(plan: fallbackPlan(60)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('第 1 组 / 共 3 组'), findsOneWidget);
 
-    await tester.tap(find.text('调整'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('− 减一组'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('调整'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('− 减一组'));
+      await tester.pumpAndSettle();
 
-    expect(find.text('第 1 组 / 共 2 组'), findsOneWidget);
-    final saved = await FitRelayStore().loadActiveSession();
-    expect(saved?.completedSets, 0);
-  });
+      expect(find.text('第 1 组 / 共 2 组'), findsOneWidget);
+      final saved = await FitRelayStore().loadActiveSession();
+      expect(saved?.completedSets, 0);
+    },
+  );
 
   testWidgets('home shows resume card when an unfinished workout exists', (
     tester,
@@ -88,9 +89,40 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.textContaining('开启首次训练'), findsNothing);
+    expect(find.textContaining('已保存训练进度'), findsOneWidget);
     expect(find.textContaining('还在进行中'), findsOneWidget);
     expect(find.textContaining('已完成 1 组'), findsOneWidget);
     expect(find.text('继续训练  →'), findsOneWidget);
+  });
+
+  testWidgets('home treats a late workout from yesterday as yesterday', (
+    tester,
+  ) async {
+    final store = FitRelayStore();
+    final record = WorkoutRecord(
+      id: 'late',
+      completedAt: DateTime(2026, 7, 23, 23, 58).toUtc(),
+      durationSeconds: 1800,
+      completedSets: 3,
+      completedSetsByExercise: const {'leg_press': 3},
+    );
+    final now = DateTime(2026, 7, 24, 0, 3);
+    expect(record.daysSinceCompletion(now), 1);
+    await store.saveWorkoutAndDeriveStats(record);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: HomeScreen(
+          date: now,
+          environmentService: _DummyEnvironment(),
+          store: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('今日已记录'), findsNothing);
+    expect(find.textContaining('距上次训练 1 天'), findsOneWidget);
   });
 
   testWidgets('switching exercises preserves per-exercise set progress', (

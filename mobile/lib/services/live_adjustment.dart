@@ -34,8 +34,8 @@ List<WorkoutExercise> ensureUniqueWorkoutItemIds(
   return result;
 }
 
-/// Estimates per-slot counts only for old sessions without an explicit map, from
-/// session, handling duplicate exercise slugs using per-slot set indices.
+/// Reconstructs progress for old sessions without per-slot counts. Set indices
+/// distinguish repeated instances of the same exercise.
 Map<int, int> reconstructLegacyCompletedSets({
   required List<WorkoutExercise> exercises,
   required List<CompletedSetLog> logs,
@@ -144,6 +144,28 @@ class LiveAdjustmentState {
   final bool currentExerciseChanged;
 }
 
+final _sequentialItemIdPattern = RegExp(r'^([a-zA-Z_-]*)(\d+)$');
+
+bool _hasSequentialRemoteItemIds(List<WorkoutExercise> exercises) {
+  if (exercises.isEmpty) return false;
+  String? prefix;
+  var matchedCount = 0;
+  for (var i = 0; i < exercises.length; i++) {
+    final id = exercises[i].itemId?.trim();
+    if (id == null || id.isEmpty) continue;
+    final match = _sequentialItemIdPattern.firstMatch(id);
+    if (match == null) return false;
+    final currentPrefix = match.group(1)!;
+    final number = int.tryParse(match.group(2)!);
+    prefix ??= currentPrefix;
+    if (currentPrefix != prefix || number != i + 1) {
+      return false;
+    }
+    matchedCount++;
+  }
+  return matchedCount > 0;
+}
+
 /// Reconciles per-slot workout state after a live adjustment by mapping each
 /// adjusted exercise back to its pre-adjustment slot via reference identity or
 /// unique stable itemId instead of positional indices.
@@ -165,7 +187,6 @@ LiveAdjustmentState reconcileLiveAdjustment({
   final newCount = adjustedExercises.length;
   final matchedOldIndex = List<int?>.filled(newCount, null);
   final usedOldIndices = <int>{};
-  var preservedIdentityCount = 0;
 
   // Pass 1: exact object reference identity (LocalWorkoutPlanner untouched items).
   for (var newIdx = 0; newIdx < newCount; newIdx++) {
@@ -175,7 +196,6 @@ LiveAdjustmentState reconcileLiveAdjustment({
       if (identical(newEx, sentExercises[oldIdx])) {
         matchedOldIndex[newIdx] = oldIdx;
         usedOldIndices.add(oldIdx);
-        preservedIdentityCount++;
         break;
       }
     }
@@ -200,9 +220,30 @@ LiveAdjustmentState reconcileLiveAdjustment({
         sentExercises[oldIdx].slug == newEx.slug) {
       matchedOldIndex[newIdx] = oldIdx;
       usedOldIndices.add(oldIdx);
-      preservedIdentityCount++;
     }
   }
+
+  // Detect sequential remote renumbering after an untouched prefix so
+  // unambiguous same-slug slots preserve in-progress state without letting
+  // in-place replacements inherit another slot's progress.
+  var lastPreservedNewIdx = -1;
+  final unmatchedNewBySlug = <String, int>{};
+  for (var newIdx = 0; newIdx < newCount; newIdx++) {
+    if (matchedOldIndex[newIdx] != null) {
+      lastPreservedNewIdx = newIdx;
+    } else {
+      final slug = adjustedExercises[newIdx].slug;
+      unmatchedNewBySlug.update(slug, (count) => count + 1, ifAbsent: () => 1);
+    }
+  }
+  final unmatchedOldBySlug = <String, int>{};
+  for (var oldIdx = 0; oldIdx < sentExercises.length; oldIdx++) {
+    if (usedOldIndices.contains(oldIdx)) continue;
+    final slug = sentExercises[oldIdx].slug;
+    unmatchedOldBySlug.update(slug, (count) => count + 1, ifAbsent: () => 1);
+  }
+  final isRemoteSequentiallyRenumbered =
+      !isLocalFallback && _hasSequentialRemoteItemIds(adjustedExercises);
 
   // Pass 3: fallback by same slug for remote responses that omit or renumber itemIds.
   for (var newIdx = 0; newIdx < newCount; newIdx++) {
@@ -211,12 +252,17 @@ LiveAdjustmentState reconcileLiveAdjustment({
     final id = newEx.itemId?.trim();
     final hasKnownId =
         id != null && id.isNotEmpty && oldIndexByItemId.containsKey(id);
+    final canMatchRenumberedKnownId =
+        isRemoteSequentiallyRenumbered &&
+        newIdx > lastPreservedNewIdx &&
+        (unmatchedOldBySlug[newEx.slug] ?? 0) == 1 &&
+        (unmatchedNewBySlug[newEx.slug] ?? 0) == 1;
     for (var oldIdx = 0; oldIdx < sentExercises.length; oldIdx++) {
       if (usedOldIndices.contains(oldIdx)) continue;
       if (sentExercises[oldIdx].slug != newEx.slug) continue;
       if (hasKnownId &&
-          preservedIdentityCount > 0 &&
-          !oldCompletedIndices.contains(oldIdx)) {
+          !canMatchRenumberedKnownId &&
+          (isLocalFallback || !oldCompletedIndices.contains(oldIdx))) {
         continue;
       }
       matchedOldIndex[newIdx] = oldIdx;

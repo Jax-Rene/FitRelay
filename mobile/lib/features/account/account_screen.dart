@@ -173,7 +173,15 @@ class _AccountScreenState extends State<AccountScreen>
 
       // Clear previous snapshot if permissions narrowed so revoked metrics
       // never linger while fresh authorized metrics are being read.
-      final narrowed = _healthStatus.grantedAll && !status.grantedAll;
+      final previousStatus = _healthStatus;
+      final narrowed =
+          previousStatus.granted &&
+          !status.grantedAll &&
+          (previousStatus.grantedAll ||
+              (previousStatus.grantedPermissions?.any(
+                    (permission) => !status.allowsPermission(permission),
+                  ) ??
+                  false));
       setState(() {
         _healthStatus = status;
         if (narrowed) _healthSnapshot = null;

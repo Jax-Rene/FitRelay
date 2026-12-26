@@ -496,9 +496,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!_store.hasRemoteSync && widget.apiClient == null) return;
     _greetingFetching = true;
     try {
-      final daysSince = latest == null
-          ? null
-          : today.difference(latest.completedAt).inDays.clamp(0, 365);
+      final daysSince = latest?.daysSinceCompletion(today);
       final top = _topLiftFromRecord(latest);
       final healthCtx = health?.toApiContext();
       final lastWorkout = latest == null
@@ -679,7 +677,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final now = widget.date ?? DateTime.now();
     final daysSince = records.isEmpty
         ? null
-        : now.difference(records.first.completedAt).inDays.clamp(0, 365);
+        : records.first.daysSinceCompletion(now);
     final parsed = CheckInParser.parse(
       rawText,
       overrideMinutes: targetMinutes,
@@ -930,12 +928,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _activeSession!.plan.exercises.isNotEmpty &&
         ActiveWorkoutCoordinator.instance.minimizedSession == null;
 
-    final daysSince = latest == null
-        ? null
-        : today.difference(latest.completedAt).inDays.clamp(0, 365);
+    final daysSince = latest?.daysSinceCompletion(today);
     const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
     final weekday = weekdays[today.weekday - 1];
-    final topMeta = daysSince == null
+    final hasActiveWorkout =
+        hasUnminimizedActive ||
+        ActiveWorkoutCoordinator
+                .instance
+                .minimizedSession
+                ?.plan
+                .exercises
+                .isNotEmpty ==
+            true;
+    final topMeta = hasActiveWorkout
+        ? '$weekday · 已保存训练进度'
+        : daysSince == null
         ? '$weekday · 开启首次训练'
         : daysSince == 0
         ? '$weekday · 今日已记录'
@@ -2179,7 +2186,7 @@ String homeDateLabel(DateTime date) {
 }
 
 bool _isSameDay(DateTime a, DateTime b) =>
-    a.year == b.year && a.month == b.month && a.day == b.day;
+    DateUtils.isSameDay(a.toLocal(), b.toLocal());
 
 String _durationLabel(int seconds) {
   if (seconds < 60) return '$seconds 秒';

@@ -1436,7 +1436,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   static int? _daysSinceLastWorkout(List<WorkoutRecord> history, DateTime now) {
     if (history.isEmpty) return null;
-    return now.difference(history.first.completedAt).inDays.clamp(0, 365);
+    return history.first.daysSinceCompletion(now);
   }
 }
 

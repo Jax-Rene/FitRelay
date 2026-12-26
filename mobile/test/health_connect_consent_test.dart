@@ -1536,4 +1536,115 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'AccountScreen clears stale health snapshot immediately when partial permissions narrow further',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+
+      var grantedPermissions = <String>['READ_SLEEP', 'READ_STEPS'];
+      Completer<void>? readStarted;
+      Completer<Map<String, dynamic>>? pendingRead;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(healthChannel, (call) async {
+            if (call.method == 'getStatus') {
+              return <String, dynamic>{
+                'status': 'available',
+                'granted': grantedPermissions.isNotEmpty,
+                'granted_all': grantedPermissions.length >= 5,
+                'granted_permissions': grantedPermissions,
+              };
+            }
+            if (call.method == 'readRecentSummary') {
+              final started = readStarted;
+              if (started != null && !started.isCompleted) {
+                started.complete();
+              }
+              final gate = pendingRead;
+              if (gate != null) return gate.future;
+              return <String, dynamic>{
+                if (grantedPermissions.contains('READ_SLEEP'))
+                  'sleep': {'total_minutes': 420},
+                if (grantedPermissions.contains('READ_STEPS'))
+                  'steps_today': 6000,
+                'updated_at_ms': 1700001300000,
+              };
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(healthChannel, null),
+      );
+
+      await signIn(prefs, apiKey: 'NARROW-PARTIAL-ACC');
+      expect(await service.confirmCurrentAccountConsent(), isTrue);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: AccountScreen(onLogout: () async {}, healthService: service),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('部分授权'), findsOneWidget);
+      expect(find.textContaining('睡眠 7 小时'), findsOneWidget);
+      expect(find.textContaining('今日 6000 步'), findsOneWidget);
+
+      // Narrow partial grant (revoke READ_SLEEP, keep READ_STEPS) while the
+      // follow-up summary read is still in flight.
+      grantedPermissions = ['READ_STEPS'];
+      final narrowStarted = Completer<void>();
+      final narrowRead = Completer<Map<String, dynamic>>();
+      readStarted = narrowStarted;
+      pendingRead = narrowRead;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(narrowStarted.isCompleted, isTrue);
+      expect(find.text('部分授权'), findsOneWidget);
+      expect(find.textContaining('睡眠 7 小时'), findsNothing);
+      expect(find.textContaining('今日 6000 步'), findsNothing);
+      expect(find.text('已开启部分读取权限，当前无已授权的新记录，可点击补充授权'), findsOneWidget);
+
+      // Once fresh authorized metrics finish loading, only permitted metrics show.
+      narrowRead.complete({
+        'steps_today': 6100,
+        'updated_at_ms': 1700001350000,
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('部分授权'), findsOneWidget);
+      expect(find.textContaining('今日 6100 步'), findsOneWidget);
+      expect(find.textContaining('睡眠 7 小时'), findsNothing);
+
+      // Expanding partial permissions without revoking any existing grant keeps
+      // already-authorized metrics visible while fresh data loads.
+      grantedPermissions = ['READ_STEPS', 'READ_RESTING_HEART_RATE'];
+      final widenStarted = Completer<void>();
+      final widenRead = Completer<Map<String, dynamic>>();
+      readStarted = widenStarted;
+      pendingRead = widenRead;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(widenStarted.isCompleted, isTrue);
+      expect(find.textContaining('今日 6100 步'), findsOneWidget);
+
+      widenRead.complete({
+        'steps_today': 6200,
+        'resting_heart_rate_bpm': 58,
+        'updated_at_ms': 1700001400000,
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('今日 6200 步'), findsOneWidget);
+      expect(find.textContaining('静息心率 58 bpm'), findsOneWidget);
+    },
+  );
 }
