@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/exercise_catalog.dart';
 import '../../models/workout_record.dart';
+import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/interaction_widgets.dart';
@@ -10,10 +11,16 @@ import '../exercise_library/exercise_library_screen.dart';
 import '../summary/summary_screen.dart';
 
 class HistoryScreen extends StatefulWidget {
-  const HistoryScreen({super.key, this.records = const [], this.store});
+  const HistoryScreen({
+    super.key,
+    this.records = const [],
+    this.store,
+    this.apiClient,
+  });
 
   final List<WorkoutRecord> records;
   final FitRelayStore? store;
+  final ApiClient? apiClient;
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
@@ -382,7 +389,11 @@ extension _HistoryScreenCards on _HistoryScreenState {
           borderRadius: BorderRadius.circular(12),
           onTap: () => Navigator.of(context).push<void>(
             MaterialPageRoute(
-              builder: (_) => SummaryScreen.fromRecord(record, store: _store),
+              builder: (_) => SummaryScreen.fromRecord(
+                record,
+                store: _store,
+                apiClient: widget.apiClient,
+              ),
             ),
           ),
           child: Padding(
@@ -509,7 +520,11 @@ extension _HistoryScreenCards on _HistoryScreenState {
           child: InkWell(
             onTap: () => Navigator.of(context).push<void>(
               MaterialPageRoute(
-                builder: (_) => SummaryScreen.fromRecord(record, store: _store),
+                builder: (_) => SummaryScreen.fromRecord(
+                  record,
+                  store: _store,
+                  apiClient: widget.apiClient,
+                ),
               ),
             ),
             child: Container(

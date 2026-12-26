@@ -496,7 +496,6 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
                 : null);
         final target = (cap ?? 20).clamp(5, 180);
         final hasDone = entries.any((e) => e.completed);
-        final maxDone = entries.lastIndexWhere((e) => e.completed);
         int uncompletedCount() => entries.where((e) => !e.completed).length;
         int leftMins() => estimatePlanMinutes([
           for (final entry in entries)
@@ -522,12 +521,10 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           break;
         }
         var changed = false;
-        // Drop trailing uncompleted cardio first if strength remains, then trim sets, then drop trailing items.
-        for (
-          var i = entries.length - 1;
-          i > maxDone && leftMins() > target;
-          i--
-        ) {
+        // Drop uncompleted cardio from the back first if strength remains, then
+        // trim sets, then drop uncompleted items from the back across all slots
+        // while keeping every completed slot and at least one uncompleted slot.
+        for (var i = entries.length - 1; i >= 0 && leftMins() > target; i--) {
           if (!entries[i].completed &&
               entries[i].exercise.isCardio &&
               uncompletedCount() > 1 &&
@@ -540,7 +537,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           for (
             var i = entries.length - 1;
             minSets == 1 &&
-                i > maxDone &&
+                i >= 0 &&
                 uncompletedCount() > 1 &&
                 leftMins() > target;
             i--
@@ -640,8 +637,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         var idx = -1;
         if (adjustment.targetItemId != null) {
           final uncompletedMatch = entries.indexWhere(
-            (e) =>
-                !e.completed && e.exercise.itemId == adjustment.targetItemId,
+            (e) => !e.completed && e.exercise.itemId == adjustment.targetItemId,
           );
           if (uncompletedMatch >= 0) {
             idx = uncompletedMatch;
@@ -701,9 +697,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           message = '已根据安全条件调整剩余动作。';
         }
       default:
-        message = entries.isEmpty
-            ? '当前安全条件与偏好下暂无可保留的动作。'
-            : '已根据你的反馈重新整理剩余训练。';
+        message = entries.isEmpty ? '当前安全条件与偏好下暂无可保留的动作。' : '已根据你的反馈重新整理剩余训练。';
     }
 
     final finalExercises = [for (final entry in entries) entry.exercise];

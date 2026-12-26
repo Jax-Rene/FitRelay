@@ -32,28 +32,11 @@ abstract final class AccountIdentity {
   static String maskedKey(String value) =>
       value.length <= 4 ? '••••' : '••••${value.substring(value.length - 4)}';
 
-  static String normalizeOrigin(String origin) {
-    final trimmed = origin.trim();
-    if (trimmed.isEmpty) return '';
-    final parsed = Uri.tryParse(trimmed);
-    if (parsed != null && parsed.hasScheme && parsed.host.isNotEmpty) {
-      final normalizedPath = parsed.path.replaceFirst(RegExp(r'/+$'), '');
-      return parsed
-          .replace(
-            scheme: parsed.scheme.toLowerCase(),
-            host: parsed.host.toLowerCase(),
-            path: normalizedPath,
-          )
-          .toString();
-    }
-    return trimmed.replaceFirst(RegExp(r'/+$'), '');
-  }
+  static String normalizeOrigin(String origin) =>
+      CredentialStore.normalizeOrigin(origin);
 
   /// Returns a deterministic SHA-256 hex digest for [origin] + [apiKey].
-  static String deriveId({
-    required String origin,
-    required String apiKey,
-  }) {
+  static String deriveId({required String origin, required String apiKey}) {
     final normalizedOrigin = normalizeOrigin(origin);
     final trimmedKey = apiKey.trim();
     final canonical =
@@ -335,7 +318,10 @@ class AccountPreferences {
     await prefs.setString(AccountIdentity.activeAccountIdPrefKey, targetId);
     await prefs.setString(AccountIdentity.sessionStatePrefKey, _stateActive);
     if (savedKey != null && savedKey.isNotEmpty) {
-      await prefs.setString(AccountIdentity.keyHint, AccountIdentity.maskedKey(savedKey));
+      await prefs.setString(
+        AccountIdentity.keyHint,
+        AccountIdentity.maskedKey(savedKey),
+      );
       await prefs.remove('saved_api_key');
     }
 
@@ -409,7 +395,10 @@ class AccountPreferences {
     await _quarantineLegacyUnownedData(prefs);
     await prefs.setString(AccountIdentity.activeAccountIdPrefKey, targetId);
     await prefs.setString(AccountIdentity.sessionStatePrefKey, _stateActive);
-    await prefs.setString(AccountIdentity.keyHint, AccountIdentity.maskedKey(apiKey.trim()));
+    await prefs.setString(
+      AccountIdentity.keyHint,
+      AccountIdentity.maskedKey(apiKey.trim()),
+    );
     await prefs.remove('saved_api_key');
     if (prefs.getBool('local_session_active') != true) {
       await prefs.setBool('local_session_active', true);
@@ -438,10 +427,7 @@ class AccountPreferences {
     }
     await _quarantineLegacyUnownedData(prefs);
     await prefs.remove(AccountIdentity.activeAccountIdPrefKey);
-    await prefs.setString(
-      AccountIdentity.sessionStatePrefKey,
-      _stateSignedOut,
-    );
+    await prefs.setString(AccountIdentity.sessionStatePrefKey, _stateSignedOut);
   }
 
   /// Deactivates the current account scope without deleting its stored data so
@@ -463,10 +449,7 @@ class AccountPreferences {
     }
     await _quarantineLegacyUnownedData(prefs);
     await prefs.remove(AccountIdentity.activeAccountIdPrefKey);
-    await prefs.setString(
-      AccountIdentity.sessionStatePrefKey,
-      _stateSignedOut,
-    );
+    await prefs.setString(AccountIdentity.sessionStatePrefKey, _stateSignedOut);
   }
 
   /// Returns true if this handle still represents the currently active session.

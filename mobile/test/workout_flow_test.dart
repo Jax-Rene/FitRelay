@@ -5,8 +5,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/features/account/account_screen.dart';
+import 'package:suilian_ai/features/course_packs/course_packs_screen.dart';
+import 'package:suilian_ai/features/history/history_screen.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
+import 'package:suilian_ai/features/home/main_tab_shell.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
+import 'package:suilian_ai/features/summary/summary_screen.dart';
 import 'package:suilian_ai/features/workout/workout_screen.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/models/workout_record.dart';
@@ -14,6 +19,7 @@ import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/services/local_store.dart';
+import 'package:suilian_ai/services/update_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
 void main() {
@@ -381,6 +387,334 @@ void main() {
         find.byKey(const ValueKey('cached_today_plan_banner')),
         findsNothing,
       );
+    },
+  );
+
+  testWidgets(
+    'WorkoutScreen forwards injected apiClient to SummaryScreen for summary creation',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const customBase = 'https://custom.fitrelay.test/sub';
+      SharedPreferences.setMockInitialValues({
+        'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
+        'access_token_origin': customBase,
+        'local_session_active': true,
+      });
+      final store = FitRelayStore();
+      final requestedUrls = <String>[];
+      final customApi = ApiClient(
+        baseUrl: customBase,
+        store: store,
+        client: MockClient((request) async {
+          requestedUrls.add(request.url.toString());
+          if (request.url.path == '/sub/v1/coach/summaries') {
+            return http.Response(
+              jsonEncode({
+                'headline': '自定义服务复盘标题',
+                'factual_message': '完成 1 组腿举。',
+                'coach_comment': '自定义服务端点评',
+                'grounded_facts': ['完成 1 组腿举。'],
+                'memory_candidates': [],
+                'source': 'ai',
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+
+      const singleSetPlan = WorkoutPlan(
+        id: 'plan_finish_custom_api',
+        title: '快练',
+        goalSummary: '测试透传',
+        coachMessage: '稳定',
+        estimatedMinutes: 10,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            itemId: 'item_1',
+            slug: 'leg_press',
+            name: '腿举',
+            sets: 1,
+            repsMin: 10,
+            repsMax: 10,
+            restSeconds: 0,
+            loadKg: 60,
+            cue: '',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(
+            plan: singleSetPlan,
+            store: store,
+            apiClient: customApi,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+
+      final summary = tester.widget<SummaryScreen>(find.byType(SummaryScreen));
+      expect(summary.apiClient, same(customApi));
+      expect(requestedUrls, contains('$customBase/v1/coach/summaries'));
+      expect(find.text('自定义服务端点评'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MainTabShell and HomeScreen forward injected apiClient through Account -> CoursePacks and History/Home -> Summary',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const customBase = 'https://custom.fitrelay.test/app';
+      SharedPreferences.setMockInitialValues({
+        'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
+        'access_token_origin': customBase,
+        'local_session_active': true,
+      });
+
+      final requestedSummaryUrls = <String>[];
+      final store = FitRelayStore();
+      final customApi = ApiClient(
+        baseUrl: customBase,
+        store: store,
+        client: MockClient((request) async {
+          if (request.url.path == '/app/v1/coach/summaries') {
+            requestedSummaryUrls.add(request.url.toString());
+            return http.Response(
+              jsonEncode({
+                'headline': '自定义服务复盘',
+                'factual_message': '已完成 3 组。',
+                'coach_comment': '来自自定义服务的更新点评',
+                'grounded_facts': ['已完成 3 组。'],
+                'memory_candidates': [],
+                'source': 'ai',
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (request.url.path == '/app/v1/course-packs') {
+            return http.Response(
+              jsonEncode({'course_packs': []}),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (request.url.path == '/app/v1/exercise-presets') {
+            return http.Response(
+              jsonEncode({'exercise_presets': {}}),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (request.url.path == '/app/v1/coach/chat') {
+            return http.Response(
+              jsonEncode({'messages': [], 'memories': []}),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      store.attachRemoteSync(customApi);
+
+      final record = WorkoutRecord(
+        id: 'rec_custom_api',
+        completedAt: DateTime(2026, 7, 23, 18),
+        durationSeconds: 900,
+        completedSets: 3,
+        completedSetsByExercise: const {'leg_press': 3},
+        planTitle: '自定义历史记录',
+      );
+      await store.saveWorkoutAndDeriveStats(record);
+
+      // 1. MainTabShell -> History tab & Account tab -> CoursePacksScreen.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: MainTabShell(
+            onLogout: () async {},
+            apiClient: customApi,
+            updateService: UpdateService(baseUrl: customApi.baseUrl),
+            store: store,
+            autoCheckUpdate: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('记录'));
+      await tester.pumpAndSettle();
+      final tabHistory = tester.widget<HistoryScreen>(
+        find.byType(HistoryScreen),
+      );
+      expect(tabHistory.apiClient, same(customApi));
+
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+      final tabAccount = tester.widget<AccountScreen>(
+        find.byType(AccountScreen),
+      );
+      expect(tabAccount.apiClient, same(customApi));
+
+      final accountScrollable = find
+          .descendant(
+            of: find.byType(AccountScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final accountPacksEntry = find.descendant(
+        of: find.byType(AccountScreen),
+        matching: find.text('我的课程包'),
+      );
+      await tester.scrollUntilVisible(
+        accountPacksEntry,
+        250,
+        scrollable: accountScrollable,
+      );
+      await tester.tap(accountPacksEntry);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<CoursePacksScreen>(find.byType(CoursePacksScreen))
+            .apiClient,
+        same(customApi),
+      );
+
+      // 2. Standalone HomeScreen -> Account -> CoursePacks, Home -> Summary,
+      //    and Home -> History -> Summary (including summary refresh request).
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('standalone-home'),
+          theme: AppTheme.light,
+          home: HomeScreen(
+            date: DateTime(2026, 7, 24),
+            environmentService: _DummyEnvironment(),
+            store: store,
+            apiClient: customApi,
+            autoCheckUpdate: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('个人中心'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AccountScreen>(find.byType(AccountScreen)).apiClient,
+        same(customApi),
+      );
+      final standaloneAccountScrollable = find
+          .descendant(
+            of: find.byType(AccountScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final standalonePacksEntry = find.descendant(
+        of: find.byType(AccountScreen),
+        matching: find.text('我的课程包'),
+      );
+      await tester.scrollUntilVisible(
+        standalonePacksEntry,
+        250,
+        scrollable: standaloneAccountScrollable,
+      );
+      await tester.tap(standalonePacksEntry);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<CoursePacksScreen>(find.byType(CoursePacksScreen))
+            .apiClient,
+        same(customApi),
+      );
+      Navigator.of(
+        tester.element(find.byType(CoursePacksScreen)),
+      ).popUntil((route) => route.isFirst);
+      await tester.pumpAndSettle();
+
+      final homeScrollable = find
+          .descendant(
+            of: find.byType(HomeScreen),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('自定义历史记录'),
+        250,
+        scrollable: homeScrollable,
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('自定义历史记录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('自定义历史记录'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<SummaryScreen>(find.byType(SummaryScreen)).apiClient,
+        same(customApi),
+      );
+
+      final moodChip = find
+          .descendant(
+            of: find.byType(SummaryScreen),
+            matching: find.byType(ChoiceChip),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        moodChip,
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byType(SummaryScreen),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.tap(moodChip);
+      await tester.pumpAndSettle();
+      expect(requestedSummaryUrls, contains('$customBase/v1/coach/summaries'));
+      expect(find.text('来自自定义服务的更新点评'), findsOneWidget);
+
+      Navigator.of(tester.element(find.byType(SummaryScreen))).pop();
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('全部 ›').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全部 ›').last);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<HistoryScreen>(find.byType(HistoryScreen)).apiClient,
+        same(customApi),
+      );
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(HistoryScreen),
+          matching: find.text('自定义历史记录'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<SummaryScreen>(find.byType(SummaryScreen)).apiClient,
+        same(customApi),
+      );
+
+      // Optional constructors without apiClient remain valid.
+      expect(const HistoryScreen().apiClient, isNull);
+      expect(AccountScreen(onLogout: () async {}).apiClient, isNull);
+      expect(SummaryScreen.fromRecord(record).apiClient, isNull);
     },
   );
 }

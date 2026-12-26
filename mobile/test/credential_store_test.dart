@@ -1134,6 +1134,147 @@ void main() {
       expect(restored.isSignedOut, isTrue);
     },
   );
+
+  test(
+    'isolates credentials and account identities across same-host base paths while normalizing equivalent http(s) origins',
+    () async {
+      // Unified normalization matches across CredentialStore and AccountIdentity.
+      const rootProd = ApiClient.productionBaseUrl;
+      for (final raw in [
+        rootProd,
+        '$rootProd/',
+        'HTTPS://FITRELAY-API.43-155-164-131.SSLIP.IO:443///',
+        'https://user:pass@fitrelay-api.43-155-164-131.sslip.io/?foo=1#bar',
+      ]) {
+        expect(CredentialStore.normalizeOrigin(raw), rootProd);
+        expect(AccountIdentity.normalizeOrigin(raw), rootProd);
+      }
+
+      for (final raw in [
+        'https://api.test/staging',
+        'https://api.test/staging/',
+        'HTTPS://API.TEST:443/staging///',
+        'https://user:secret@api.test:443/a/../staging/?token=leak#frag',
+      ]) {
+        expect(
+          CredentialStore.normalizeOrigin(raw),
+          'https://api.test/staging',
+        );
+        expect(
+          AccountIdentity.normalizeOrigin(raw),
+          'https://api.test/staging',
+        );
+      }
+
+      expect(
+        CredentialStore.normalizeOrigin('http://API.TEST:80/staging/'),
+        'http://api.test/staging',
+      );
+      expect(
+        CredentialStore.normalizeOrigin('https://api.test:8443/staging/'),
+        'https://api.test:8443/staging',
+      );
+      for (final invalid in [
+        '',
+        '   ',
+        'ftp://api.test/staging',
+        'javascript:alert(1)',
+        'not-a-url',
+      ]) {
+        expect(CredentialStore.normalizeOrigin(invalid), '');
+        expect(AccountIdentity.normalizeOrigin(invalid), '');
+      }
+
+      // Root-domain account ID remains stable and isolated from subpaths.
+      final rootId = AccountIdentity.deriveId(origin: rootProd, apiKey: 'KEY');
+      expect(
+        AccountIdentity.deriveId(origin: '$rootProd/', apiKey: 'KEY'),
+        rootId,
+      );
+      final stagingId = AccountIdentity.deriveId(
+        origin: 'https://api.test/staging/',
+        apiKey: 'KEY',
+      );
+      final stagingNormId = AccountIdentity.deriveId(
+        origin: 'https://user:pass@API.TEST:443/staging?q=1#h',
+        apiKey: 'KEY',
+      );
+      final prodId = AccountIdentity.deriveId(
+        origin: 'https://api.test/prod',
+        apiKey: 'KEY',
+      );
+      final hostRootId = AccountIdentity.deriveId(
+        origin: 'https://api.test',
+        apiKey: 'KEY',
+      );
+      expect(stagingId, stagingNormId);
+      expect(stagingId, isNot(equals(prodId)));
+      expect(stagingId, isNot(equals(hostRootId)));
+
+      // Credential saved for /staging strips userInfo/query/fragment and never
+      // authenticates /prod or root / on the same host.
+      SharedPreferences.setMockInitialValues({'local_session_active': true});
+      final prefs = await SharedPreferences.getInstance();
+      final credStore = CredentialStore(storage: _FakeSecureStorage());
+
+      await expectLater(
+        credStore.saveToken(
+          prefs,
+          token: 'tok_bad_scheme',
+          origin: 'ftp://api.test/staging',
+        ),
+        throwsA(isA<CredentialStorageException>()),
+      );
+
+      await credStore.saveToken(
+        prefs,
+        token: 'tok_staging',
+        origin: 'https://user:pass@API.TEST:443/staging/?debug=1#frag',
+      );
+      expect(
+        prefs.getString(CredentialStore.prefKeyOrigin),
+        'https://api.test/staging',
+      );
+      expect(
+        (await credStore.readToken(
+          prefs,
+          expectedOrigin: 'https://api.test/staging/',
+        )).token,
+        'tok_staging',
+      );
+      expect(
+        (await credStore.readToken(
+          prefs,
+          expectedOrigin: 'https://api.test/prod',
+        )).status,
+        CredentialReadStatus.missing,
+      );
+      expect(
+        (await credStore.readToken(
+          prefs,
+          expectedOrigin: 'https://api.test',
+        )).status,
+        CredentialReadStatus.missing,
+      );
+
+      // Legacy plaintext credential for /staging fails closed when restoring /prod.
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        'access_token': 'legacy_tok_staging',
+        'access_token_origin': 'https://api.test/staging/',
+        'saved_api_key': 'KEY-STAGING',
+        'profile_note': 'StagingOnly',
+      });
+      final legacyPrefs = await SharedPreferences.getInstance();
+      final wrongPathRestore = await AccountPreferences.restoreSession(
+        legacyPrefs,
+        expectedOrigin: 'https://api.test/prod',
+        credentialStore: CredentialStore(storage: _FakeSecureStorage()),
+      );
+      expect(wrongPathRestore.isSignedOut, isTrue);
+      expect((await FitRelayStore().loadProfile()).spokenIntroduction, isNull);
+    },
+  );
 }
 
 class _FakeSecureStorage implements SecureKeyValueStorage {

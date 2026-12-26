@@ -604,6 +604,122 @@ void main() {
   );
 
   test(
+    'liveTranscribeWebSocketUri preserves base path prefix and strips userInfo, query, and fragment',
+    () {
+      final prodWs = ApiClient(
+        baseUrl: ApiClient.productionBaseUrl,
+      ).liveTranscribeWebSocketUri();
+      expect(
+        prodWs.toString(),
+        'wss://fitrelay-api.43-155-164-131.sslip.io/v1/coach/transcribe/live',
+      );
+
+      final prefixedHttps = ApiClient(
+        baseUrl:
+            'https://user:secret@API.TEST:443/fitrelay/staging///?token=leak#section',
+      ).liveTranscribeWebSocketUri();
+      expect(
+        prefixedHttps.toString(),
+        'wss://api.test/fitrelay/staging/v1/coach/transcribe/live',
+      );
+      expect(prefixedHttps.userInfo, isEmpty);
+      expect(prefixedHttps.hasQuery, isFalse);
+      expect(prefixedHttps.hasFragment, isFalse);
+      expect(prefixedHttps.hasPort, isFalse);
+
+      final prefixedHttp = ApiClient(
+        baseUrl: 'http://user:pass@api.test:8080/sub/?foo=bar#baz',
+      ).liveTranscribeWebSocketUri();
+      expect(
+        prefixedHttp.toString(),
+        'ws://api.test:8080/sub/v1/coach/transcribe/live',
+      );
+      expect(prefixedHttp.userInfo, isEmpty);
+      expect(prefixedHttp.hasQuery, isFalse);
+      expect(prefixedHttp.hasFragment, isFalse);
+
+      final defaultHttpPort = ApiClient(
+        baseUrl: 'http://api.test:80/sub/',
+      ).liveTranscribeWebSocketUri();
+      expect(
+        defaultHttpPort.toString(),
+        'ws://api.test/sub/v1/coach/transcribe/live',
+      );
+
+      expect(
+        () => ApiClient(
+          baseUrl: 'ftp://api.test/sub',
+        ).liveTranscribeWebSocketUri(),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'resolves subpath HTTP URLs cleanly and isolates same-host different-path credentials',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final requestedUrls = <String>[];
+      final client = MockClient((request) async {
+        requestedUrls.add(request.url.toString());
+        if (request.url.path == '/staging/v1/installations') {
+          return http.Response(
+            jsonEncode({
+              'installation_id': 'ins_sub',
+              'access_token': 'tok_staging_subpath',
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (request.url.path == '/staging/v1/course-packs') {
+          return http.Response(
+            jsonEncode({'course_packs': []}),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final stagingLoginApi = ApiClient(
+        client: client,
+        baseUrl: 'https://user:pass@API.TEST:443/staging///?debug=1#frag',
+      );
+      await stagingLoginApi.loginWithApiKey('STAGING-KEY');
+      expect(requestedUrls, ['https://api.test/staging/v1/installations']);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString(CredentialStore.prefKeyOrigin),
+        'https://api.test/staging',
+      );
+
+      // Equivalent trailing-slash subpath client succeeds.
+      final stagingApi = ApiClient(
+        client: client,
+        baseUrl: 'https://api.test/staging/',
+      );
+      await stagingApi.fetchCoursePacks();
+      expect(requestedUrls.last, 'https://api.test/staging/v1/course-packs');
+
+      // Same-host different-path and root-path clients fail closed locally.
+      final beforeCalls = requestedUrls.length;
+      for (final otherBase in ['https://api.test/prod', 'https://api.test']) {
+        final otherApi = ApiClient(client: client, baseUrl: otherBase);
+        await expectLater(
+          otherApi.fetchCoursePacks(),
+          throwsA(
+            isA<ApiException>().having((e) => e.statusCode, 'statusCode', 401),
+          ),
+          reason: otherBase,
+        );
+      }
+      expect(requestedUrls.length, beforeCalls);
+    },
+  );
+
+  test(
     'reports truthful local-rule notice when server plan includes disliked movement',
     () async {
       SharedPreferences.setMockInitialValues({

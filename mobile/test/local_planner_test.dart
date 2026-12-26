@@ -460,7 +460,10 @@ void main() {
       expect(adjusted.exercises[1].sets, lessThan(4));
       final remainingMins = estimatePlanMinutes([adjusted.exercises[1]]);
       expect(remainingMins, lessThanOrEqualTo(8));
-      expect(adjusted.estimatedMinutes, estimatePlanMinutes(adjusted.exercises));
+      expect(
+        adjusted.estimatedMinutes,
+        estimatePlanMinutes(adjusted.exercises),
+      );
       expect(adjusted.coachMessage, contains('已完成'));
       expect(adjusted.coachMessage, contains('$remainingMins 分钟'));
     },
@@ -645,6 +648,170 @@ void main() {
       expect(result.exercises.single.sets, 4);
       expect(result.estimatedMinutes, estimatePlanMinutes(result.exercises));
       expect(result.coachMessage, contains('已完成'));
+    },
+  );
+
+  test(
+    'LocalWorkoutPlanner shorten trims excess uncompleted items before trailing completed exercise',
+    () async {
+      const planWithCardio = WorkoutPlan(
+        id: 'p_tail_done_cardio',
+        title: '全身训练',
+        goalSummary: '测试乱序完成',
+        coachMessage: '稳定',
+        estimatedMinutes: 55,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            itemId: 'i1',
+            slug: 'leg_press',
+            name: '腿举',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 60,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'i2',
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'i3',
+            slug: 'incline_treadmill_walk',
+            name: '跑步机快走',
+            blockType: 'cardio',
+            sets: 1,
+            repsMin: 15,
+            repsMax: 15,
+            targetDurationSeconds: 900,
+            restSeconds: 0,
+            loadKg: 0,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'i4',
+            slug: 'lat_pulldown',
+            name: '高位下拉',
+            sets: 3,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 35,
+            cue: '',
+          ),
+        ],
+      );
+
+      final shortened = await planner.adjust(
+        planWithCardio,
+        const WorkoutAdjustmentRequest(type: 'shorten', remainingMinutes: 10),
+        completedExerciseIndices: const {3},
+      );
+
+      // Completed trailing exercise must remain intact at the end.
+      expect(shortened.exercises.last.itemId, 'i4');
+      expect(shortened.exercises.last.slug, 'lat_pulldown');
+      expect(shortened.exercises.last.sets, 3);
+      expect(shortened.exercises.last.loadKg, 35);
+
+      // Uncompleted cardio and excess uncompleted strength before i4 are trimmed,
+      // leaving at least one uncompleted exercise within the 10-minute cap.
+      final remaining = shortened.exercises
+          .where((e) => e.itemId != 'i4')
+          .toList();
+      expect(remaining.length, 1);
+      expect(remaining.single.itemId, 'i1');
+      expect(remaining.single.slug, 'leg_press');
+      expect(shortened.exercises.any((e) => e.isCardio), isFalse);
+      final remainingMinutes = estimatePlanMinutes(remaining);
+      expect(remainingMinutes, lessThanOrEqualTo(10));
+      expect(
+        shortened.estimatedMinutes,
+        estimatePlanMinutes(shortened.exercises),
+      );
+      expect(shortened.title, '缩短版训练');
+      expect(shortened.coachMessage, contains('已完成'));
+      expect(shortened.coachMessage, contains('$remainingMinutes 分钟'));
+
+      // All-strength plan with trailing completed exercise also prunes earlier
+      // uncompleted items down to fit the 10-minute budget.
+      const strengthOnlyPlan = WorkoutPlan(
+        id: 'p_tail_done_strength',
+        title: '全身力量',
+        goalSummary: '测试乱序完成',
+        coachMessage: '稳定',
+        estimatedMinutes: 48,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            itemId: 's1',
+            slug: 'leg_press',
+            name: '腿举',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 60,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 's2',
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 's3',
+            slug: 'machine_leg_curl',
+            name: '坐姿腿弯举',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 25,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 's4',
+            slug: 'lat_pulldown',
+            name: '高位下拉',
+            sets: 3,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 35,
+            cue: '',
+          ),
+        ],
+      );
+
+      final shortenedStrength = await planner.adjust(
+        strengthOnlyPlan,
+        const WorkoutAdjustmentRequest(type: 'shorten', remainingMinutes: 10),
+        completedExerciseIndices: const {3},
+      );
+      expect(shortenedStrength.exercises.last.itemId, 's4');
+      expect(shortenedStrength.exercises.last.sets, 3);
+      final remainingStrength = shortenedStrength.exercises
+          .where((e) => e.itemId != 's4')
+          .toList();
+      expect(remainingStrength.length, 1);
+      expect(remainingStrength.single.itemId, 's1');
+      expect(estimatePlanMinutes(remainingStrength), lessThanOrEqualTo(10));
     },
   );
 }

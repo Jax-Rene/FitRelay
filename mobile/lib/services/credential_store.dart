@@ -138,19 +138,37 @@ class CredentialStore {
   static String _generateRef({bool alternate = false}) =>
       '${alternate ? _alternatePrefix : "tokref_"}${base64UrlEncode(List.generate(16, (_) => _random.nextInt(256)))}';
 
-  static String normalizeOrigin(String url) {
+  /// Parses [url] as a canonical http(s) base URI keeping lowercase scheme and
+  /// host, non-default port, and normalized base path without trailing slashes,
+  /// while stripping userInfo, query, and fragment.
+  static Uri? tryParseOriginUri(String url) {
     final trimmed = url.trim();
-    if (trimmed.isEmpty) return '';
+    if (trimmed.isEmpty) return null;
     final uri = Uri.tryParse(trimmed);
-    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
-      return trimmed;
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    try {
+      final normalized = uri.normalizePath();
+      final segments = normalized.pathSegments.toList();
+      while (segments.isNotEmpty && segments.last.isEmpty) {
+        segments.removeLast();
+      }
+      return Uri(
+        scheme: scheme,
+        host: normalized.host.toLowerCase(),
+        port: normalized.hasPort ? normalized.port : null,
+        pathSegments: segments.isEmpty ? null : segments,
+      );
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
     }
-    return Uri(
-      scheme: uri.scheme.toLowerCase(),
-      host: uri.host.toLowerCase(),
-      port: uri.hasPort ? uri.port : null,
-    ).toString();
   }
+
+  static String normalizeOrigin(String url) =>
+      tryParseOriginUri(url)?.toString() ?? '';
 
   /// Returns true if [prefs] holds either a secure reference or a legacy token.
   static bool hasCredentialMarker(SharedPreferences prefs) {
@@ -241,7 +259,7 @@ class CredentialStore {
       // suspend the old account, before the new ref becomes observable.
       await beforeCommit?.call();
       if (isCancelled?.call() ?? false) return null;
-      if (!await prefs.setString(prefKeyOrigin, trimmedOrigin) ||
+      if (!await prefs.setString(prefKeyOrigin, normalizedOrigin) ||
           !await prefs.setString(prefKeyTokenRef, newRef)) {
         await prefs.reload();
         throw const CredentialStorageException('无法保存登录信息，请检查设备存储');

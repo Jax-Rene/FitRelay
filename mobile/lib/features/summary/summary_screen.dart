@@ -37,6 +37,7 @@ class SummaryScreen extends StatefulWidget {
     this.savedCoachComment,
     this.recordId,
     this.store,
+    this.apiClient,
   });
 
   final int completedSets;
@@ -57,10 +58,12 @@ class SummaryScreen extends StatefulWidget {
   final String? savedCoachComment;
   final String? recordId;
   final FitRelayStore? store;
+  final ApiClient? apiClient;
 
   factory SummaryScreen.fromRecord(
     WorkoutRecord record, {
     FitRelayStore? store,
+    ApiClient? apiClient,
   }) => SummaryScreen(
     completedSets: record.completedSets,
     durationSeconds: record.durationSeconds,
@@ -79,6 +82,7 @@ class SummaryScreen extends StatefulWidget {
     savedCoachComment: record.coachComment,
     recordId: record.id,
     store: store,
+    apiClient: apiClient,
   );
 
   @override
@@ -87,6 +91,8 @@ class SummaryScreen extends StatefulWidget {
 
 class _SummaryScreenState extends State<SummaryScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  late final ApiClient _apiClient =
+      widget.apiClient ?? ApiClient(store: _store);
   late String _headline;
   late String _factualMessage;
   late String _coachComment;
@@ -237,7 +243,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
     );
     Map<String, dynamic> data;
     try {
-      data = await ApiClient(store: _store)
+      data = await _apiClient
           .createSummary(
             seconds: widget.durationSeconds,
             completedSets: widget.completedSets,
@@ -359,7 +365,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
         (muscle, sets) =>
             MapEntry(muscle, (sets * 28).clamp(1, 100).toDouble()),
       );
-      final data = await ApiClient(store: _store).createSummary(
+      final data = await _apiClient.createSummary(
         seconds: widget.durationSeconds,
         completedSets: widget.completedSets,
         muscleCoverage: coverage,
