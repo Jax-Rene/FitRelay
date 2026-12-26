@@ -8,6 +8,7 @@ import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
@@ -19,6 +20,73 @@ import '../plan/plan_screen.dart';
 import '../workout/workout_screen.dart';
 
 const _quickPackNames = ['推胸日', '练背日', '腿臀日', '全身力量', '下班快练'];
+
+/// Both quick-start surfaces use the same check before recording usage
+/// or creating a workout. The stored template is never changed here.
+Future<void> openCoursePackPlan({
+  required BuildContext context,
+  required WorkoutCoursePack pack,
+  required WorkoutPlan plan,
+  required FitRelayStore store,
+  required ApiClient? apiClient,
+  required bool startImmediately,
+}) async {
+  final epoch = AccountPreferences.currentEpoch;
+  if (startImmediately && plan.exercises.isEmpty) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('该课程包暂无动作，无法开始训练')));
+    return;
+  }
+  var start = startImmediately;
+  if (start) {
+    final conflict = await checkWorkoutStartCardioConflict(plan, store);
+    if (!context.mounted ||
+        epoch != AccountPreferences.currentEpoch ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    if (conflict != WorkoutStartCardioConflict.none) {
+      final edit = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          scrollable: true,
+          title: const Text('先调整训练计划'),
+          content: Text(workoutStartCardioConflictMessage(conflict)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('知道了'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('去调整计划'),
+            ),
+          ],
+        ),
+      );
+      if (!context.mounted ||
+          edit != true ||
+          epoch != AccountPreferences.currentEpoch) {
+        return;
+      }
+      start = false;
+    }
+  }
+  if (start == startImmediately &&
+      !pack.isBuiltIn &&
+      plan.exercises.isNotEmpty) {
+    unawaited(store.recordCoursePackUsed(pack.id));
+  }
+  if (!context.mounted) return;
+  await Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => start
+          ? WorkoutScreen(plan: plan, store: store, apiClient: apiClient)
+          : PlanScreen(plan: plan, store: store, apiClient: apiClient),
+    ),
+  );
+}
 
 Future<WorkoutCoursePack?> showSaveCoursePackSheet(
   BuildContext context, {
@@ -509,6 +577,7 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
   Map<String, ExerciseTrainingPreset> _presets = const {};
   Map<String, ExerciseCapability> _capabilities = const {};
   bool _syncing = false;
+  bool _launchingPack = false;
   late final List<WorkoutCoursePack> _starterPacks = buildStarterCoursePacks();
 
   @override
@@ -567,38 +636,27 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
     WorkoutCoursePack pack, {
     required bool startImmediately,
   }) async {
-    HapticFeedback.selectionClick();
-    final plan = pack.toWorkoutPlan(
-      presets: _presets,
-      capabilities: _capabilities,
-    );
-    if (startImmediately && plan.exercises.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('该课程包暂无动作，无法开始训练')));
-      return;
+    if (_launchingPack) return;
+    _launchingPack = true;
+    try {
+      HapticFeedback.selectionClick();
+      final plan = pack.toWorkoutPlan(
+        presets: _presets,
+        capabilities: _capabilities,
+      );
+      final epoch = AccountPreferences.currentEpoch;
+      await openCoursePackPlan(
+        context: context,
+        pack: pack,
+        plan: plan,
+        store: _store,
+        apiClient: widget.apiClient,
+        startImmediately: startImmediately,
+      );
+      if (mounted && epoch == AccountPreferences.currentEpoch) await _load();
+    } finally {
+      _launchingPack = false;
     }
-    if (!pack.isBuiltIn && plan.exercises.isNotEmpty) {
-      unawaited(_store.recordCoursePackUsed(pack.id));
-    }
-    if (!mounted) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => startImmediately
-            ? WorkoutScreen(
-                plan: plan,
-                store: _store,
-                apiClient: widget.apiClient,
-              )
-            : PlanScreen(
-                plan: plan,
-                store: _store,
-                apiClient: widget.apiClient,
-              ),
-      ),
-    );
-    await _load();
   }
 
   Future<void> _openCreatePackSheet() async {

@@ -316,4 +316,197 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'uses add copy without currentSlug and blocks cardio selection when excluded',
+    (tester) async {
+      final cardioEntry = catalogEntryForSlug(homeBodyweightCardioSlug)!;
+      final cardioName = exerciseDisplayNameForEntry(cardioEntry);
+      const blockedReason = '训练限制已排除有氧';
+      final blockedLabel = '$cardioName不可添加：$blockedReason';
+      ExerciseCatalogEntry? selection;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  FilledButton(
+                    onPressed: () async {
+                      selection = await Navigator.of(context)
+                          .push<ExerciseCatalogEntry>(
+                            MaterialPageRoute(
+                              builder: (_) => const ExerciseLibraryScreen(
+                                selectionMode: true,
+                                excludeCardio: true,
+                              ),
+                            ),
+                          );
+                    },
+                    child: const Text('新增动作'),
+                  ),
+                  FilledButton(
+                    onPressed: () async {
+                      selection = await Navigator.of(context)
+                          .push<ExerciseCatalogEntry>(
+                            MaterialPageRoute(
+                              builder: (_) => const ExerciseLibraryScreen(
+                                selectionMode: true,
+                                excludeCardio: true,
+                                currentSlug: homeBodyweightCardioSlug,
+                              ),
+                            ),
+                          );
+                    },
+                    child: const Text('替换有氧'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Add mode with cardio excluded: cardio can still be inspected but not added.
+      await tester.tap(find.text('新增动作'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), cardioName);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('选择 $cardioName'), findsNothing);
+      expect(find.byIcon(Icons.block_rounded), findsOneWidget);
+      expect(find.byTooltip(blockedLabel), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics && widget.properties.label == blockedLabel,
+        ),
+        findsOneWidget,
+      );
+
+      final cardioTitle = find.descendant(
+        of: find.byType(SliverList),
+        matching: find.text(cardioName),
+      );
+      await tester.ensureVisible(cardioTitle);
+      await tester.pumpAndSettle();
+      await tester.tap(cardioTitle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.widgetWithText(AppBar, cardioName), findsOneWidget);
+      final blockedButton = find.widgetWithText(FilledButton, blockedReason);
+      expect(blockedButton, findsOneWidget);
+      expect(tester.widget<FilledButton>(blockedButton).onPressed, isNull);
+      expect(find.text('添加这个动作'), findsNothing);
+      expect(find.text('换成这个动作'), findsNothing);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ExerciseDetailScreen),
+          matching: find.byType(BackButton),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(selection, isNull);
+
+      // Strength entry in add mode shows add copy and returns the selection.
+      await tester.enterText(find.byType(TextField), '哑铃卧推');
+      await tester.pumpAndSettle();
+      final strengthTitle = find.descendant(
+        of: find.byType(SliverList),
+        matching: find.text('哑铃卧推'),
+      );
+      await tester.ensureVisible(strengthTitle);
+      await tester.pumpAndSettle();
+      await tester.tap(strengthTitle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final addButton = find.widgetWithText(FilledButton, '添加这个动作');
+      expect(addButton, findsOneWidget);
+      expect(tester.widget<FilledButton>(addButton).onPressed, isNotNull);
+      expect(find.text('换成这个动作'), findsNothing);
+
+      await tester.tap(addButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(selection?.slug, 'dumbbell_bench_press');
+
+      // Replace mode: in-use cardio keeps current status; strength keeps replace copy.
+      await tester.tap(find.text('替换有氧'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), cardioName);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('当前动作'), findsOneWidget);
+      expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.block_rounded), findsNothing);
+
+      await tester.ensureVisible(cardioTitle);
+      await tester.pumpAndSettle();
+      await tester.tap(cardioTitle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final currentButton = find.widgetWithText(FilledButton, '当前正在使用');
+      expect(currentButton, findsOneWidget);
+      expect(tester.widget<FilledButton>(currentButton).onPressed, isNull);
+      expect(find.text(blockedReason), findsNothing);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ExerciseDetailScreen),
+          matching: find.byType(BackButton),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      final allCategoriesChip = find.widgetWithText(FilterChip, '全部类型');
+      await tester.ensureVisible(allCategoriesChip);
+      await tester.pumpAndSettle();
+      await tester.tap(allCategoriesChip);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), '哑铃卧推');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(strengthTitle);
+      await tester.pumpAndSettle();
+      await tester.tap(strengthTitle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      final replaceButton = find.widgetWithText(FilledButton, '换成这个动作');
+      expect(replaceButton, findsOneWidget);
+      expect(tester.widget<FilledButton>(replaceButton).onPressed, isNotNull);
+      expect(find.text('添加这个动作'), findsNothing);
+    },
+  );
+  testWidgets('switching a built-in treadmill exercise opens cardio results', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: const ExerciseLibraryScreen(
+          initialMuscle: '有氧',
+          currentSlug: 'incline_treadmill_walk',
+          selectionMode: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('找到 0 个动作'), findsNothing);
+    await tester.enterText(find.byType(TextField), '前后踏步');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('选择 前后踏步'), findsOneWidget);
+  });
 }

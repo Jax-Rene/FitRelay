@@ -7,8 +7,11 @@ import 'package:suilian_ai/features/course_packs/course_packs_screen.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
 import 'package:suilian_ai/features/summary/summary_screen.dart';
+import 'package:suilian_ai/features/workout/workout_screen.dart';
+import 'package:suilian_ai/models/coach_memory.dart';
 import 'package:suilian_ai/models/course_pack.dart';
 import 'package:suilian_ai/models/exercise_preset.dart';
+import 'package:suilian_ai/models/user_profile.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/environment_service.dart';
@@ -453,6 +456,323 @@ void main() {
       expect(saved, hasLength(1));
       expect(saved.single.name, '肩背训练');
     });
+  });
+
+  group('Avoid-cardio constraint workout start guard', () {
+    const strengthEx = WorkoutExercise(
+      itemId: 'item_1',
+      slug: 'leg_press',
+      name: '腿举',
+      sets: 4,
+      repsMin: 12,
+      repsMax: 12,
+      restSeconds: 90,
+      loadKg: 60,
+      cue: '',
+    );
+    const cardioEx = WorkoutExercise(
+      itemId: 'item_2',
+      slug: 'incline_treadmill_walk',
+      name: '跑步机快走',
+      blockType: 'cardio',
+      sets: 1,
+      repsMin: 15,
+      repsMax: 15,
+      targetDurationSeconds: 900,
+      restSeconds: 0,
+      loadKg: 0,
+      cue: '',
+    );
+    const avoidCardioConstraint = CoachMemory(
+      id: 'mem_avoid_cardio',
+      type: MemoryType.constraint,
+      content: '个人说明：不能做有氧',
+      source: 'user',
+      confidence: 1,
+      status: 'confirmed',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    );
+    const avoidCardioPreference = CoachMemory(
+      id: 'mem_pref_cardio',
+      type: MemoryType.preference,
+      content: '不喜欢做有氧',
+      source: 'user',
+      confidence: 1,
+      status: 'confirmed',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    );
+    const mixedPack = WorkoutCoursePack(
+      id: 'old_cardio_pack',
+      name: '旧下肢有氧',
+      createdAtMs: 1000,
+      updatedAtMs: 1000,
+      exercises: [strengthEx, cardioEx],
+    );
+
+    test('checkWorkoutStartCardioConflict only flags confirmed constraints on cardio plans', () async {
+      final store = FitRelayStore();
+      final mixedPlan = mixedPack.toWorkoutPlan();
+      final onlyCardioPlan = mixedPlan.copyWith(exercises: const [cardioEx]);
+      final strengthPlan = mixedPlan.copyWith(exercises: const [strengthEx]);
+
+      // Preference and suggested memories do not block starting.
+      await store.saveProfile(
+        UserProfile(limitation: '暂无', spokenIntroduction: '不想做有氧'),
+      );
+      await store.saveMemory(avoidCardioPreference);
+      await store.saveMemory(
+        avoidCardioConstraint.copyWith(id: 'suggested', status: 'suggested'),
+      );
+      expect(
+        await checkWorkoutStartCardioConflict(mixedPlan, store),
+        WorkoutStartCardioConflict.none,
+      );
+
+      // Confirmed constraint blocks cardio plans but allows strength-only plans.
+      await store.saveProfile(UserProfile(limitation: '不能做有氧'));
+      expect(
+        await checkWorkoutStartCardioConflict(mixedPlan, store),
+        WorkoutStartCardioConflict.containsCardio,
+      );
+      await store.saveProfile(UserProfile(limitation: '暂无'));
+      await store.saveMemory(avoidCardioConstraint);
+      expect(
+        await checkWorkoutStartCardioConflict(mixedPlan, store),
+        WorkoutStartCardioConflict.containsCardio,
+      );
+      expect(
+        await checkWorkoutStartCardioConflict(onlyCardioPlan, store),
+        WorkoutStartCardioConflict.onlyCardio,
+      );
+      expect(
+        await checkWorkoutStartCardioConflict(strengthPlan, store),
+        WorkoutStartCardioConflict.none,
+      );
+    });
+
+    testWidgets(
+      'CoursePacksScreen blocks starter/custom cardio quick-start, redirects to editable PlanScreen, and PlanScreen rechecks start',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final store = FitRelayStore();
+        await store.saveMemory(avoidCardioConstraint);
+        await store.saveCoursePack(mixedPack);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: CoursePacksScreen(store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Starter pack "下肢力量 + 有氧" cannot start directly.
+        await tester.scrollUntilVisible(
+          find.text('下肢力量 + 有氧'),
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        final starterRow = find
+            .ancestor(
+              of: find.text('下肢力量 + 有氧'),
+              matching: find.byType(InkWell),
+            )
+            .first;
+        final starterStart = find.descendant(
+          of: starterRow,
+          matching: find.text('开练'),
+        );
+        await tester.ensureVisible(starterStart);
+        await tester.pumpAndSettle();
+        await tester.tap(starterStart);
+        await tester.pumpAndSettle();
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.textContaining(workoutStartCardioConflictNotice), findsOneWidget);
+        expect(find.textContaining('个人说明'), findsNothing);
+        await tester.tap(find.text('知道了'));
+        await tester.pumpAndSettle();
+
+        // Custom pack with cardio blocks quick-start without mutating or counting usage.
+        await tester.scrollUntilVisible(
+          find.text('旧下肢有氧'),
+          -150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        final customRow = find
+            .ancestor(of: find.text('旧下肢有氧'), matching: find.byType(InkWell))
+            .first;
+        final customStart = find.descendant(
+          of: customRow,
+          matching: find.text('开练'),
+        );
+        await tester.ensureVisible(customStart);
+        await tester.pumpAndSettle();
+        await tester.tap(customStart);
+        await tester.pumpAndSettle();
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.textContaining(workoutStartCardioConflictNotice), findsOneWidget);
+        expect(find.textContaining('个人说明'), findsNothing);
+        var storedPack = (await store.loadCoursePacks()).single;
+        expect(storedPack.usageCount, 0);
+        expect(storedPack.exercises, hasLength(2));
+
+        // User chooses to adjust in PlanScreen; starting before cancelling cardio is blocked.
+        await tester.tap(find.text('去调整计划'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PlanScreen), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('plan_slide_start_button')));
+        await tester.pumpAndSettle();
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(
+          find.text('$workoutStartCardioConflictNotice请先取消有氧再开始训练。'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('个人说明'), findsNothing);
+
+        // Cancel cardio on PlanScreen, then start succeeds without modifying original pack.
+        await tester.scrollUntilVisible(
+          find.text('取消有氧'),
+          150,
+          scrollable: find.descendant(
+            of: find.byType(PlanScreen),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('取消有氧'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('plan_slide_start_button')));
+        await tester.pumpAndSettle();
+        expect(find.byType(WorkoutScreen), findsOneWidget);
+
+        storedPack = (await store.loadCoursePacks()).single;
+        expect(storedPack.usageCount, 0);
+        expect(storedPack.exercises, hasLength(2));
+      },
+    );
+
+    testWidgets(
+      'HomeScreen blocks cardio pack direct start for confirmed constraint while keeping view/edit and preference flow',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final store = FitRelayStore();
+        await store.saveMemory(avoidCardioConstraint);
+        await store.saveCoursePack(mixedPack);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: HomeScreen(
+              date: DateTime(2026, 12, 22),
+              environmentService: _DummyEnvironment(),
+              autoCheckUpdate: false,
+              store: store,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final startFinder = find.byKey(const ValueKey('home_pack_start_0'));
+        await tester.scrollUntilVisible(
+          startFinder,
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(startFinder);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.textContaining(workoutStartCardioConflictNotice), findsOneWidget);
+        expect(find.textContaining('个人说明'), findsNothing);
+        expect((await store.loadCoursePacks()).single.usageCount, 0);
+        await tester.tap(find.text('知道了'));
+        await tester.pumpAndSettle();
+
+        // Viewing/editing the pack remains available.
+        final openFinder = find.byKey(const ValueKey('home_pack_open_0'));
+        await tester.ensureVisible(openFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(openFinder);
+        await tester.pumpAndSettle();
+        expect(find.byType(PlanScreen), findsOneWidget);
+
+        // Switching to a pure preference restores direct start.
+        SharedPreferences.setMockInitialValues({});
+        final prefStore = FitRelayStore();
+        await prefStore.saveMemory(avoidCardioPreference);
+        await prefStore.saveCoursePack(mixedPack);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('home_pref_app'),
+            theme: AppTheme.light,
+            home: HomeScreen(
+              key: const ValueKey('home_pref_only'),
+              date: DateTime(2026, 12, 22),
+              environmentService: _DummyEnvironment(),
+              autoCheckUpdate: false,
+              store: prefStore,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('home_pack_start_0')),
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('home_pack_start_0')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WorkoutScreen), findsOneWidget);
+        expect((await prefStore.loadCoursePacks()).single.usageCount, 1);
+      },
+    );
+
+    testWidgets(
+      'PlanScreen prompts to add other exercises first when starting an all-cardio plan under constraint',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final store = FitRelayStore();
+        await store.saveMemory(avoidCardioConstraint);
+        const plan = WorkoutPlan(
+          id: 'all_cardio_plan',
+          title: '纯有氧课表',
+          goalSummary: '测试',
+          coachMessage: '稳态有氧',
+          estimatedMinutes: 15,
+          source: 'course_pack',
+          exercises: [cardioEx],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: PlanScreen(plan: plan, store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('plan_slide_start_button')));
+        await tester.pumpAndSettle();
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.textContaining(workoutStartCardioConflictNotice), findsOneWidget);
+        expect(find.textContaining('请先添加其他动作'), findsOneWidget);
+        expect(find.textContaining('个人说明'), findsNothing);
+      },
+    );
   });
 }
 

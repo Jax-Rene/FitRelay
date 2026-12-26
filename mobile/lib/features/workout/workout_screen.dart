@@ -1155,7 +1155,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 OutlinedButton(
                   onPressed: () async {
                     Navigator.pop(sheetContext);
-                    await _replaceCurrentExerciseFromFullLibrary(version);
+                    await _replaceCurrentExerciseFromFullLibrary(
+                      version,
+                      excludeCardio: hasAvoidCardioInConstraints(constraints),
+                    );
                   },
                   child: const Text('浏览全部动作库  ›'),
                 ),
@@ -1171,7 +1174,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     }
   }
 
-  Future<void> _replaceCurrentExerciseFromFullLibrary(int version) async {
+  Future<void> _replaceCurrentExerciseFromFullLibrary(
+    int version, {
+    required bool excludeCardio,
+  }) async {
     if (!_canReplace(version)) return;
     final current = _exercise;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
@@ -1179,6 +1185,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         builder: (_) => ExerciseLibraryScreen(
           initialMuscle: muscleForExercise(current.slug),
           currentSlug: current.slug,
+          excludeCardio: excludeCardio,
           selectionMode: true,
           store: _store,
         ),
@@ -1497,7 +1504,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 final idx = entry.$1;
                 final ex = entry.$2;
                 final doneSets = _completedSetsForSlot(idx);
-                final savedLoad = _loadByExercise[idx] ?? ex.loadKg;
+                final metricLabel = ex.isCardio
+                    ? '${_repsByExercise[idx] ?? ex.initialReps} 分钟'
+                    : '${_fmtWeight(_loadByExercise[idx] ?? ex.loadKg)} kg';
                 final done = doneSets >= ex.sets;
                 return ListTile(
                   selected: idx == _exerciseIndex,
@@ -1514,7 +1523,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                   subtitle: Text(
-                    '已完成 $doneSets / ${ex.sets} 组 · ${_fmtWeight(savedLoad)} kg',
+                    '已完成 $doneSets / ${ex.sets} 组 · $metricLabel',
                     style: const TextStyle(fontFeatures: AppTextStyles.tabular),
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),

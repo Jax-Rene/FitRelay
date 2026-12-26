@@ -797,6 +797,48 @@ void main() {
       expect(SummaryScreen.fromRecord(record).apiClient, isNull);
     },
   );
+
+  testWidgets('exercise list shows live cardio minutes and keeps strength kg', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(430, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final plan = WorkoutPlan.fromJson({
+      'exercises': [
+        <String, dynamic>{
+          'exercise_slug': 'leg_press',
+          'sets': 3,
+          'suggested_load_kg': 60,
+        },
+        <String, dynamic>{
+          'exercise_slug': 'incline_treadmill_walk',
+          'name': '跑步机快走',
+          'block_type': 'cardio',
+          'target_duration_seconds': 900,
+        },
+      ],
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: WorkoutScreen(plan: plan),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('已完成 0 / 3 组 · 60 kg'), findsOneWidget);
+    expect(find.text('已完成 0 / 1 组 · 15 分钟'), findsOneWidget);
+    expect(find.text('已完成 0 / 1 组 · 0 kg'), findsNothing);
+    await tester.tap(find.text('跑步机快走'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('reps_plus_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('已完成 0 / 1 组 · 16 分钟'), findsOneWidget);
+    expect(find.text('已完成 0 / 3 组 · 60 kg'), findsOneWidget);
+  });
 }
 
 class _DummyEnvironment implements EnvironmentService {

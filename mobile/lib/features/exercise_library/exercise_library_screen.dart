@@ -21,6 +21,7 @@ class ExerciseLibraryScreen extends StatefulWidget {
     this.initialCategory,
     this.currentSlug,
     this.selectionMode = false,
+    this.excludeCardio = false,
     this.initialPreferenceFilter = 'all',
     this.store,
   });
@@ -29,6 +30,7 @@ class ExerciseLibraryScreen extends StatefulWidget {
   final ExerciseCategory? initialCategory;
   final String? currentSlug;
   final bool selectionMode;
+  final bool excludeCardio;
   final String initialPreferenceFilter;
   final FitRelayStore? store;
 
@@ -37,6 +39,8 @@ class ExerciseLibraryScreen extends StatefulWidget {
 }
 
 class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
+  static const _cardioExcludedReason = '训练限制已排除有氧';
+
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late String _muscle;
   late String _prefFilter;
@@ -46,6 +50,13 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   ExercisePreferences _prefs = const ExercisePreferences();
   Map<String, ExerciseTrainingPreset> _presets = const {};
   Map<String, ExerciseCapability> _capabilities = const {};
+
+  bool get _isReplacing => (widget.currentSlug ?? '').trim().isNotEmpty;
+
+  bool _isCardioExcluded(ExerciseCatalogEntry entry) =>
+      widget.selectionMode &&
+      widget.excludeCardio &&
+      isCardioExercise(entry.slug);
 
   @override
   void initState() {
@@ -62,7 +73,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
         widget.initialCategory ??
         (widget.selectionMode && (widget.currentSlug != null || _muscle != '全部')
             ? catalogEntryForSlug(widget.currentSlug ?? '')?.category ??
-                  ExerciseCategory.strength
+                  (_muscle == '有氧' || isCardioExercise(widget.currentSlug ?? '')
+                      ? ExerciseCategory.cardio
+                      : ExerciseCategory.strength)
             : null);
     FitRelayStore.revision.addListener(_loadPrefs);
     unawaited(_loadPrefs());
@@ -435,22 +448,32 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                   itemCount: results.length,
                   separatorBuilder: (_, _) =>
                       Divider(height: 1, color: context.colors.line),
-                  itemBuilder: (context, index) => TactilePress(
-                    haptic: true,
-                    child: _ExerciseCard(
-                      entry: results[index],
-                      selected: results[index].slug == widget.currentSlug,
-                      isFrequent: _prefs.isFrequent(results[index].slug),
-                      usageCount: _prefs.usageCount(results[index].slug),
-                      isDisliked: _prefs.isDisliked(results[index].slug),
-                      preset: _presets[results[index].slug],
-                      capability: _capabilities[results[index].slug],
-                      onTap: () => _showDetails(results[index]),
-                      onSelect: widget.selectionMode
-                          ? () => Navigator.pop(context, results[index])
-                          : null,
-                    ),
-                  ),
+                  itemBuilder: (context, index) {
+                    final entry = results[index];
+                    final isSelected = entry.slug == widget.currentSlug;
+                    // In-use state takes priority over cardio exclusion.
+                    final disabledReason =
+                        !isSelected && _isCardioExcluded(entry)
+                        ? _cardioExcludedReason
+                        : null;
+                    return TactilePress(
+                      haptic: true,
+                      child: _ExerciseCard(
+                        entry: entry,
+                        selected: isSelected,
+                        isFrequent: _prefs.isFrequent(entry.slug),
+                        usageCount: _prefs.usageCount(entry.slug),
+                        isDisliked: _prefs.isDisliked(entry.slug),
+                        preset: _presets[entry.slug],
+                        capability: _capabilities[entry.slug],
+                        disabledReason: disabledReason,
+                        onTap: () => _showDetails(entry),
+                        onSelect: widget.selectionMode && disabledReason == null
+                            ? () => Navigator.pop(context, entry)
+                            : null,
+                      ),
+                    );
+                  },
                 ),
               ),
           ],
@@ -460,12 +483,18 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   }
 
   Future<void> _showDetails(ExerciseCatalogEntry entry) async {
+    final isCurrent = entry.slug == widget.currentSlug;
+    final disabledSelectionReason = !isCurrent && _isCardioExcluded(entry)
+        ? _cardioExcludedReason
+        : null;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
         builder: (_) => ExerciseDetailScreen(
           entry: entry,
-          isCurrent: entry.slug == widget.currentSlug,
+          isCurrent: isCurrent,
           selectionMode: widget.selectionMode,
+          selectionLabel: _isReplacing ? '换成这个动作' : '添加这个动作',
+          disabledSelectionReason: disabledSelectionReason,
           store: _store,
         ),
       ),
@@ -480,6 +509,8 @@ class ExerciseDetailScreen extends StatefulWidget {
     required this.entry,
     this.isCurrent = false,
     this.selectionMode = false,
+    this.selectionLabel,
+    this.disabledSelectionReason,
     this.store,
     this.closeLabel,
   });
@@ -487,6 +518,8 @@ class ExerciseDetailScreen extends StatefulWidget {
   final ExerciseCatalogEntry entry;
   final bool isCurrent;
   final bool selectionMode;
+  final String? selectionLabel;
+  final String? disabledSelectionReason;
   final FitRelayStore? store;
   final String? closeLabel;
 
@@ -709,6 +742,10 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
     final displayName = exerciseDisplayNameForEntry(entry);
     final isCurrent = widget.isCurrent;
     final selectionMode = widget.selectionMode;
+    final disabledSelectionReason = selectionMode && !isCurrent
+        ? widget.disabledSelectionReason
+        : null;
+    final selectionLabel = widget.selectionLabel ?? '换成这个动作';
     final isFrequent = _prefs.isFrequent(entry.slug);
     final isDisliked = _prefs.isDisliked(entry.slug);
     final usageCount = _prefs.usageCount(entry.slug);
@@ -883,7 +920,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
             border: Border(top: BorderSide(color: context.colors.line)),
           ),
           child: FilledButton(
-            onPressed: isCurrent
+            onPressed: isCurrent || disabledSelectionReason != null
                 ? null
                 : () => Navigator.pop(context, selectionMode ? entry : null),
             style: FilledButton.styleFrom(
@@ -893,9 +930,10 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
             child: Text(
               isCurrent
                   ? '当前正在使用'
-                  : selectionMode
-                  ? '换成这个动作'
-                  : (widget.closeLabel ?? '返回动作库'),
+                  : disabledSelectionReason ??
+                        (selectionMode
+                            ? selectionLabel
+                            : (widget.closeLabel ?? '返回动作库')),
             ),
           ),
         ),
@@ -1594,6 +1632,7 @@ class _ExerciseCard extends StatelessWidget {
     required this.isDisliked,
     this.preset,
     this.capability,
+    this.disabledReason,
     required this.onTap,
     required this.onSelect,
   });
@@ -1605,12 +1644,14 @@ class _ExerciseCard extends StatelessWidget {
   final bool isDisliked;
   final ExerciseTrainingPreset? preset;
   final ExerciseCapability? capability;
+  final String? disabledReason;
   final VoidCallback onTap;
   final VoidCallback? onSelect;
 
   @override
   Widget build(BuildContext context) {
     final displayName = exerciseDisplayNameForEntry(entry);
+    final effectiveDisabledReason = selected ? null : disabledReason;
     final thumbnailCacheWidth = (96 * MediaQuery.devicePixelRatioOf(context))
         .round();
     return InkWell(
@@ -1741,6 +1782,26 @@ class _ExerciseCard extends StatelessWidget {
                       ? Icons.check_circle_rounded
                       : Icons.add_circle_outline_rounded,
                   color: selected ? context.colors.accent : context.colors.text,
+                ),
+              )
+            else if (effectiveDisabledReason != null)
+              Tooltip(
+                message: '$displayName不可添加：$effectiveDisabledReason',
+                excludeFromSemantics: true,
+                child: Semantics(
+                  container: true,
+                  label: '$displayName不可添加：$effectiveDisabledReason',
+                  child: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Center(
+                      child: Icon(
+                        Icons.block_rounded,
+                        color: context.colors.muted,
+                        size: 22,
+                      ),
+                    ),
+                  ),
                 ),
               )
             else

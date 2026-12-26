@@ -166,6 +166,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _wasPaused = false;
   bool _checkingAutoUpdate = false;
   bool _updateDialogVisible = false;
+  bool _launchingCoursePack = false;
   DateTime? _lastUpdateCheckAt;
 
   @override
@@ -1368,31 +1369,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WorkoutCoursePack pack, {
     required bool startImmediately,
   }) async {
-    AppHaptics.selection();
-    final presets = await _store.loadExercisePresets();
-    final capabilities = await _store.loadCapabilities();
-    if (!mounted) return;
-    final plan = pack.toWorkoutPlan(
-      presets: presets,
-      capabilities: capabilities,
-    );
-    if (startImmediately && plan.exercises.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('该课程包暂无动作，无法开始训练')));
-      return;
+    if (_launchingCoursePack) return;
+    _launchingCoursePack = true;
+    final epoch = AccountPreferences.currentEpoch;
+    try {
+      AppHaptics.selection();
+      final presets = await _store.loadExercisePresets();
+      final capabilities = await _store.loadCapabilities();
+      if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+      final plan = pack.toWorkoutPlan(
+        presets: presets,
+        capabilities: capabilities,
+      );
+      await openCoursePackPlan(
+        context: context,
+        pack: pack,
+        plan: plan,
+        store: _store,
+        apiClient: _apiClient,
+        startImmediately: startImmediately,
+      );
+      if (mounted && epoch == AccountPreferences.currentEpoch) {
+        await _loadLocalState();
+      }
+    } finally {
+      _launchingCoursePack = false;
     }
-    if (!pack.isBuiltIn && plan.exercises.isNotEmpty) {
-      unawaited(_store.recordCoursePackUsed(pack.id));
-    }
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => startImmediately
-            ? WorkoutScreen(plan: plan, store: _store, apiClient: _apiClient)
-            : PlanScreen(plan: plan, store: _store, apiClient: _apiClient),
-      ),
-    );
-    await _loadLocalState();
   }
 
   Future<void> _openUpdateDialog(UpdateCheckResult result) async {

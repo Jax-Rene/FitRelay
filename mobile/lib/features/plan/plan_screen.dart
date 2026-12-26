@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
+import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
 import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
@@ -12,6 +13,41 @@ import '../../theme/app_theme.dart';
 import '../course_packs/course_packs_screen.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../workout/workout_screen.dart';
+
+const workoutStartCardioConflictNotice = '这份计划包含有氧动作，与你的训练限制冲突。';
+
+enum WorkoutStartCardioConflict { none, containsCardio, onlyCardio }
+
+/// Checks whether starting a brand-new workout from [plan] conflicts with a
+/// confirmed avoid-cardio constraint. Pure preferences and non-cardio plans
+/// are never blocked.
+Future<WorkoutStartCardioConflict> checkWorkoutStartCardioConflict(
+  WorkoutPlan plan,
+  FitRelayStore store,
+) async {
+  if (!plan.exercises.any((exercise) => exercise.isCardio)) {
+    return WorkoutStartCardioConflict.none;
+  }
+  final profile = await store.loadProfile();
+  final memories = await store.confirmedMemories();
+  final constraints = collectProfileConstraints(profile, memories);
+  if (!hasAvoidCardioInConstraints(constraints)) {
+    return WorkoutStartCardioConflict.none;
+  }
+  final onlyCardio = plan.exercises.every((exercise) => exercise.isCardio);
+  return onlyCardio
+      ? WorkoutStartCardioConflict.onlyCardio
+      : WorkoutStartCardioConflict.containsCardio;
+}
+
+String workoutStartCardioConflictMessage(WorkoutStartCardioConflict conflict) =>
+    switch (conflict) {
+      WorkoutStartCardioConflict.none => '',
+      WorkoutStartCardioConflict.containsCardio =>
+        '$workoutStartCardioConflictNotice请先取消有氧再开始训练。',
+      WorkoutStartCardioConflict.onlyCardio =>
+        '$workoutStartCardioConflictNotice请先添加其他动作，再取消有氧。',
+    };
 
 /// Direction B ("专注教练" Focus Coach) Plan Screen:
 /// - Vertical timeline with per-exercise estimated minutes
@@ -36,6 +72,7 @@ class _PlanScreenState extends State<PlanScreen> {
       widget.apiClient ?? ApiClient(store: _store);
   late WorkoutPlan _plan;
   bool _adjusting = false;
+  bool _startingWorkout = false;
   String? _activeConstraint;
   bool _cardioExcludedByConstraint = false;
 
@@ -151,8 +188,11 @@ class _PlanScreenState extends State<PlanScreen> {
     final initial = _plan;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
-        builder: (_) =>
-            ExerciseLibraryScreen(selectionMode: true, store: _store),
+        builder: (_) => ExerciseLibraryScreen(
+          selectionMode: true,
+          excludeCardio: _cardioExcludedByConstraint,
+          store: _store,
+        ),
       ),
     );
     if (selected == null || !mounted || !identical(_plan, initial)) return;
@@ -430,6 +470,9 @@ class _PlanScreenState extends State<PlanScreen> {
                             builder: (_) => ExerciseLibraryScreen(
                               initialMuscle: muscleForExercise(target.slug),
                               currentSlug: target.slug,
+                              excludeCardio: hasAvoidCardioInConstraints(
+                                constraints,
+                              ),
                               selectionMode: true,
                               store: _store,
                             ),
@@ -463,33 +506,67 @@ class _PlanScreenState extends State<PlanScreen> {
     }
   }
 
-  void _startWorkout() {
-    if (!_hasExercises) return;
-    AppHaptics.setComplete();
-    Navigator.of(context).pushReplacement(
-      PageRouteBuilder<void>(
-        transitionDuration: AppMotion.medium,
-        reverseTransitionDuration: AppMotion.short,
-        pageBuilder: (_, _, _) =>
-            WorkoutScreen(plan: _plan, store: _store, apiClient: _apiClient),
-        transitionsBuilder: (_, animation, _, child) {
-          final curved = CurvedAnimation(
-            parent: animation,
-            curve: Curves.easeOutCubic,
-          );
-          return FadeTransition(
-            opacity: curved,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.05),
-                end: Offset.zero,
-              ).animate(curved),
-              child: child,
+  Future<void> _startWorkout() async {
+    if (_startingWorkout || _adjusting || !_hasExercises) return;
+    final initialPlan = _plan;
+    final epoch = AccountPreferences.currentEpoch;
+    _startingWorkout = true;
+    try {
+      final conflict = await checkWorkoutStartCardioConflict(
+        initialPlan,
+        _store,
+      );
+      if (!mounted ||
+          !identical(_plan, initialPlan) ||
+          _adjusting ||
+          epoch != AccountPreferences.currentEpoch ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      if (conflict != WorkoutStartCardioConflict.none) {
+        if (!_cardioExcludedByConstraint) {
+          setState(() => _cardioExcludedByConstraint = true);
+        }
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(workoutStartCardioConflictMessage(conflict)),
             ),
           );
-        },
-      ),
-    );
+        return;
+      }
+      AppHaptics.setComplete();
+      await Navigator.of(context).pushReplacement(
+        PageRouteBuilder<void>(
+          transitionDuration: AppMotion.medium,
+          reverseTransitionDuration: AppMotion.short,
+          pageBuilder: (_, _, _) => WorkoutScreen(
+            plan: initialPlan,
+            store: _store,
+            apiClient: _apiClient,
+          ),
+          transitionsBuilder: (_, animation, _, child) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: Curves.easeOutCubic,
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.05),
+                  end: Offset.zero,
+                ).animate(curved),
+                child: child,
+              ),
+            );
+          },
+        ),
+      );
+    } finally {
+      _startingWorkout = false;
+    }
   }
 
   int _exerciseMinutes(WorkoutExercise ex) {
