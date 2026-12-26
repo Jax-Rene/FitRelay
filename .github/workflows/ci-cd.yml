@@ -145,10 +145,14 @@ jobs:
           path: fitrelay-apk
 
       - name: Publish rolling GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
+          set -euo pipefail
+
+          RELEASE_TAG="latest-dev"
           cp \
             fitrelay-apk/app-arm64-v8a-release.apk \
             FitRelay-latest.apk
@@ -158,6 +162,42 @@ jobs:
           cp \
             fitrelay-apk/app-x86_64-release.apk \
             FitRelay-x86_64.apk
+
+          assets=(
+            FitRelay-latest.apk
+            FitRelay-armeabi-v7a.apk
+            FitRelay-x86_64.apk
+            deploy/github-assets/FitRelay-download-QR.png
+          )
+          for asset in "${assets[@]}"; do
+            test -s "$asset" || { echo "Missing release asset: $asset" >&2; exit 1; }
+          done
+
+          # Read the release, the rolling ref and main together. An API failure,
+          # a draft, a missing half of the pair or an annotated tag must fail closed.
+          rolling_base() {
+            gh api graphql -f owner="${REPOSITORY%/*}" -f repo="${REPOSITORY#*/}" -f query='
+              query($owner:String!, $repo:String!) {
+                repository(owner:$owner, name:$repo) {
+                  main:ref(qualifiedName:"refs/heads/main") { target { oid } }
+                  tag:ref(qualifiedName:"refs/tags/latest-dev") { target { __typename oid } }
+                  release(tagName:"latest-dev") { tagName isDraft isPrerelease }
+                }
+              }' | jq -er --arg head "$GITHUB_SHA" '
+                if .errors then error("Cannot read release state") else .data.repository end
+                | if .main.target.oid != $head then error("main has advanced")
+                  elif has("tag") and has("release") and .tag == null and .release == null then "new"
+                  elif .release.tagName == "latest-dev" and .release.isDraft == false
+                    and .release.isPrerelease == true and .tag.target.__typename == "Commit"
+                    and (.tag.target.oid | test("^[0-9a-f]{40}$")) then .tag.target.oid
+                  else error("Unexpected latest-dev release or tag") end'
+          }
+
+          base="$(rolling_base)"
+          if [[ "$base" != new && "$base" != "$GITHUB_SHA" ]]; then
+            gh api "repos/$REPOSITORY/compare/$base...$GITHUB_SHA?per_page=1" |
+              jq -e --arg base "$base" '.status == "ahead" and .behind_by == 0 and .merge_base_commit.sha == $base' >/dev/null
+          fi
 
           release_notes="$(
             cat <<EOF
@@ -175,28 +215,25 @@ jobs:
           EOF
           )"
 
-          if gh release view latest-dev --repo "$REPOSITORY" >/dev/null 2>&1; then
-            gh release edit latest-dev \
-              --repo "$REPOSITORY" \
-              --title "FitRelay Android · Latest" \
-              --prerelease \
-              --notes "$release_notes"
+          if [[ "$base" == new ]]; then
+            gh release create "$RELEASE_TAG" --repo "$REPOSITORY" --target "$GITHUB_SHA" \
+              --title "FitRelay Android · Latest" --prerelease --notes "$release_notes" "${assets[@]}"
           else
-            gh release create latest-dev \
-              --repo "$REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "FitRelay Android · Latest" \
-              --prerelease \
-              --notes "$release_notes"
+            # Upload first. Recheck main and the old tag before advancing the source archive.
+            gh release upload "$RELEASE_TAG" --repo "$REPOSITORY" "${assets[@]}" --clobber
+            current="$(rolling_base)"
+            [[ "$current" == "$base" ]] || { echo "latest-dev changed during upload" >&2; exit 1; }
+            if [[ "$base" != "$GITHUB_SHA" ]]; then
+              gh api --method PATCH "repos/$REPOSITORY/git/refs/tags/$RELEASE_TAG" \
+                -f "sha=$GITHUB_SHA" -F "force=false" --silent
+            fi
+            gh release edit "$RELEASE_TAG" --repo "$REPOSITORY" \
+              --title "FitRelay Android · Latest" --prerelease --notes "$release_notes"
           fi
 
-          gh release upload latest-dev \
-            --repo "$REPOSITORY" \
-            FitRelay-latest.apk \
-            FitRelay-armeabi-v7a.apk \
-            FitRelay-x86_64.apk \
-            deploy/github-assets/FitRelay-download-QR.png \
-            --clobber
+          gh api "repos/$REPOSITORY/git/ref/tags/$RELEASE_TAG" |
+            jq -e --arg head "$GITHUB_SHA" '.ref == "refs/tags/latest-dev" and .object.type == "commit" and .object.sha == $head' >/dev/null
+          echo "Verified latest-dev at $GITHUB_SHA"
 
   deploy:
     name: Deploy API to Tencent Cloud
