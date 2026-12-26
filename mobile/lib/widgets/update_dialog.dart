@@ -113,12 +113,20 @@ class _UpdateDialogState extends State<_UpdateDialog>
     }
   }
 
+  void _handleClosePressed() {
+    if (_verifyingPermission) return;
+    _closeDialog();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed || _closed || _installLaunched) {
       return;
     }
     if (_phase == _UpdatePhase.permissionRequired) {
+      if (_openingBrowser) {
+        return;
+      }
       if (_verifyingPermission) {
         // Capture a fast resume while permission check or Settings launch is
         // still settling so the callback is never dropped.
@@ -143,6 +151,7 @@ class _UpdateDialogState extends State<_UpdateDialog>
         _closed ||
         _installLaunched ||
         _verifyingPermission ||
+        _openingBrowser ||
         _phase != _UpdatePhase.permissionRequired) {
       return;
     }
@@ -222,7 +231,14 @@ class _UpdateDialogState extends State<_UpdateDialog>
   }
 
   Future<void> _startDownload() async {
-    if (!mounted || _closed || _downloadInFlight || _installLaunched) return;
+    if (!mounted ||
+        _closed ||
+        _downloadInFlight ||
+        _installLaunched ||
+        _verifyingPermission ||
+        _openingBrowser) {
+      return;
+    }
     _cancelled = false;
     _downloadInFlight = true;
     _pendingResumeCheck = false;
@@ -288,7 +304,11 @@ class _UpdateDialogState extends State<_UpdateDialog>
   }
 
   Future<void> _handleContinueInstall() async {
-    if (!mounted || _closed || _installLaunched || _verifyingPermission) {
+    if (!mounted ||
+        _closed ||
+        _installLaunched ||
+        _verifyingPermission ||
+        _openingBrowser) {
       return;
     }
     final path = _cachedApkPath;
@@ -336,7 +356,7 @@ class _UpdateDialogState extends State<_UpdateDialog>
   }
 
   Future<void> _openBrowser() async {
-    if (!mounted || _closed || _openingBrowser) return;
+    if (!mounted || _closed || _openingBrowser || _verifyingPermission) return;
     final url = _release.downloadUrl.trim().isNotEmpty
         ? _release.downloadUrl.trim()
         : _release.fallbackUrl.trim();
@@ -465,7 +485,8 @@ class _UpdateDialogState extends State<_UpdateDialog>
                 border: Border.all(color: c.accentBorder),
               ),
               child: Text(
-                'v${_release.versionName} · Build ${effectiveBuildNumber(_release.versionCode)}',
+                // Keep "Build" and its number together when wrapping.
+                'v${_release.versionName} · Build\u00A0${effectiveBuildNumber(_release.versionCode)}',
                 style: TextStyle(
                   color: c.accent,
                   fontSize: 12,
@@ -550,7 +571,8 @@ class _UpdateDialogState extends State<_UpdateDialog>
           ],
           const SizedBox(height: 10),
           Text(
-            '当前版本：${widget.result.current.displayLabel}',
+            // Keep "(Build N)" intact without mutating AppVersionInfo.displayLabel.
+            '当前版本：${widget.result.current.displayLabel.replaceFirst('(Build ', '(Build\u00A0')}',
             style: TextStyle(
               color: c.muted,
               fontSize: 12.5,
@@ -741,7 +763,11 @@ class _UpdateDialogState extends State<_UpdateDialog>
     );
 
     final mutedTextStyle = secondaryTextStyle.copyWith(
-      foregroundColor: WidgetStatePropertyAll(c.textSecondary),
+      foregroundColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.disabled)
+            ? c.textSecondary.withValues(alpha: 0.38)
+            : c.textSecondary,
+      ),
     );
 
     switch (_phase) {
@@ -810,13 +836,14 @@ class _UpdateDialogState extends State<_UpdateDialog>
           child: const Text('正在请求系统安装…', textAlign: TextAlign.center),
         );
       case _UpdatePhase.permissionRequired:
+        final permissionActionLocked = _verifyingPermission || _openingBrowser;
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             FilledButton(
               key: const ValueKey('update_primary_action'),
-              onPressed: _verifyingPermission ? null : _handleContinueInstall,
+              onPressed: permissionActionLocked ? null : _handleContinueInstall,
               style: primaryStyle,
               child: Text(
                 _verifyingPermission ? '正在验证…' : '继续安装',
@@ -831,12 +858,12 @@ class _UpdateDialogState extends State<_UpdateDialog>
               runSpacing: 4,
               children: [
                 TextButton(
-                  onPressed: _openingBrowser ? null : _openBrowser,
+                  onPressed: permissionActionLocked ? null : _openBrowser,
                   style: mutedTextStyle,
                   child: const Text('改用浏览器下载'),
                 ),
                 TextButton(
-                  onPressed: _closeDialog,
+                  onPressed: _verifyingPermission ? null : _handleClosePressed,
                   style: secondaryTextStyle,
                   child: const Text('稍后'),
                 ),
@@ -893,7 +920,8 @@ class _UpdateDialogState extends State<_UpdateDialog>
     return PopScope(
       canPop:
           _phase != _UpdatePhase.downloading &&
-          _phase != _UpdatePhase.verifyingInstall,
+          _phase != _UpdatePhase.verifyingInstall &&
+          !_verifyingPermission,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           _closed = true;

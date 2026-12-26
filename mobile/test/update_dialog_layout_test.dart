@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -322,7 +323,9 @@ void main() {
         expect(cardRect.right, lessThanOrEqualTo(320.01));
 
         // Version badge and 75.9 MB must wrap cleanly inside the dialog card.
-        final versionRect = tester.getRect(find.text('v1.0.25 · Build 25'));
+        final versionRect = tester.getRect(
+          find.text('v1.0.25 · Build\u00A025'),
+        );
         final sizeRect = tester.getRect(find.text('75.9 MB'));
         expect(versionRect.right, lessThanOrEqualTo(cardRect.right + 0.01));
         expect(sizeRect.left, greaterThanOrEqualTo(cardRect.left - 0.01));
@@ -351,7 +354,7 @@ void main() {
         expect(primaryRect.bottom, lessThanOrEqualTo(cardRect.bottom + 0.01));
 
         await tester.scrollUntilVisible(
-          find.text('当前版本：v1.0.0 (Build 1)'),
+          find.text('当前版本：v1.0.0 (Build\u00A01)'),
           100,
           scrollable: find.descendant(
             of: bodyScroll,
@@ -359,7 +362,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final currentRect = tester.getRect(find.text('当前版本：v1.0.0 (Build 1)'));
+        final currentRect = tester.getRect(
+          find.text('当前版本：v1.0.0 (Build\u00A01)'),
+        );
         expect(currentRect.overlaps(skipRect), isFalse);
         expect(currentRect.overlaps(primaryRect), isFalse);
 
@@ -398,9 +403,9 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       expect(find.text('发现新版本'), findsOneWidget);
-      expect(find.text('v1.0.25 · Build 25'), findsOneWidget);
+      expect(find.text('v1.0.25 · Build\u00A025'), findsOneWidget);
       expect(find.text('75.9 MB'), findsOneWidget);
-      expect(find.text('当前版本：v1.0.0 (Build 1)'), findsOneWidget);
+      expect(find.text('当前版本：v1.0.0 (Build\u00A01)'), findsOneWidget);
       expect(find.text('立即更新'), findsOneWidget);
     },
   );
@@ -437,7 +442,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final currentRect = tester.getRect(find.text('当前版本：v1.0.0 (Build 1)'));
+      final currentRect = tester.getRect(
+        find.text('当前版本：v1.0.0 (Build\u00A01)'),
+      );
       final primaryRect = tester.getRect(find.text('立即更新'));
       expect(currentRect.overlaps(primaryRect), isFalse);
 
@@ -984,6 +991,197 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('需要安装权限'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Version labels keep Build and number together at 320dp large text',
+    (tester) async {
+      final result = UpdateCheckResult(
+        current: const AppVersionInfo(versionName: '1.0.7', versionCode: 2007),
+        latest: _sampleResult(notes: '优化大字号排版。').latest,
+        hasUpdate: true,
+      );
+      expect(result.current.displayLabel, 'v1.0.7 (Build 7)');
+
+      // 1.0/1.2 hit the Ahem wrap boundary on Build; 1.8 verifies large text.
+      for (final scale in [1.0, 1.2, 1.8]) {
+        await _pumpDialogHost(
+          tester,
+          size: const Size(320, 711),
+          textScale: scale,
+          theme: AppTheme.light,
+          result: result,
+          updateService: _FakeUpdateService(),
+        );
+        expect(tester.takeException(), isNull);
+        final cardRight = _dialogCardRect(tester).right + 0.01;
+        for (final (label, intact) in [
+          ('v1.0.25 · Build\u00A025', RegExp(r'Build\s?25')),
+          ('当前版本：v1.0.7 (Build\u00A07)', RegExp(r'\(Build\s?7\)')),
+        ]) {
+          final finder = find.text(label);
+          final text = tester.widget<Text>(finder);
+          expect(text.maxLines, isNull);
+          expect(text.overflow, isNot(TextOverflow.ellipsis));
+          expect(tester.getRect(finder).right, lessThanOrEqualTo(cardRight));
+          final p = tester.renderObject<RenderParagraph>(
+            find.descendant(of: finder, matching: find.byType(RichText)),
+          );
+          expect(p.textScaler.scale(10), closeTo(10 * scale, 0.01));
+          final lines = <int, StringBuffer>{};
+          for (var i = 0; i < label.length; i++) {
+            final b = p.getBoxesForSelection(
+              TextSelection(baseOffset: i, extentOffset: i + 1),
+            );
+            if (b.isNotEmpty) {
+              lines
+                  .putIfAbsent(b.first.top.round(), StringBuffer.new)
+                  .write(label[i]);
+            }
+          }
+          final rendered = [for (final s in lines.values) s.toString().trim()];
+          expect(rendered.any(intact.hasMatch), isTrue);
+          expect(rendered.where(RegExp(r'^\d+\)?$').hasMatch), isEmpty);
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'Permission verification and cached install lock exit, back, and browser until settled, then allow exit on denial',
+    (tester) async {
+      Completer<bool>? permissionCompleter;
+      Completer<UpdateInstallStatus>? installCompleter;
+      Completer<void>? browserCompleter;
+      final service = _FakeUpdateService()
+        ..onDownloadAndInstall = (_, _, _) async => const UpdateInstallResult(
+          status: UpdateInstallStatus.permissionRequired,
+          apkPath: '/fake/cache/FitRelay-2025.apk',
+        );
+      service.onCanInstallPackages = () {
+        permissionCompleter = Completer<bool>();
+        return permissionCompleter!.future;
+      };
+      service.onInstallCachedApk = (_, _) {
+        installCompleter = Completer<UpdateInstallStatus>();
+        return installCompleter!.future;
+      };
+      service.onOpenDownloadInBrowser = (_) {
+        browserCompleter = Completer<void>();
+        return browserCompleter!.future;
+      };
+
+      TextButton textButton(String label) => tester.widget<TextButton>(
+        find.ancestor(of: find.text(label), matching: find.byType(TextButton)),
+      );
+      PopScope dialogPopScope() => tester.widget<PopScope>(
+        find
+            .ancestor(
+              of: find.byType(Dialog),
+              matching: find.byWidgetPredicate((w) => w is PopScope),
+            )
+            .first,
+      );
+
+      await _pumpDialogHost(
+        tester,
+        size: const Size(360, 720),
+        textScale: 1.0,
+        theme: AppTheme.light,
+        result: _sampleResult(),
+        updateService: service,
+      );
+
+      await tester.tap(find.text('立即更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('需要安装权限'), findsOneWidget);
+      expect(dialogPopScope().canPop, isTrue);
+
+      // 1. Suspended permission verification blocks 稍后, system back, and browser.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(find.text('正在验证…'), findsOneWidget);
+      expect(textButton('稍后').onPressed, isNull);
+      expect(textButton('改用浏览器下载').onPressed, isNull);
+      expect(dialogPopScope().canPop, isFalse);
+
+      await tester.tap(find.text('稍后'));
+      await tester.tap(find.text('改用浏览器下载'));
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(service.openedUrls, isEmpty);
+
+      // Completing with permission denied re-enables exit and browser actions.
+      permissionCompleter!.complete(false);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('update_permission_ungranted_notice')),
+        findsOneWidget,
+      );
+      expect(textButton('稍后').onPressed, isNotNull);
+      expect(textButton('改用浏览器下载').onPressed, isNotNull);
+      expect(dialogPopScope().canPop, isTrue);
+
+      // 2. Suspended cached-APK install blocks 稍后, system back, and browser,
+      //    including same-frame taps before rebuild.
+      await tester.tap(find.text('继续安装'));
+      await tester.tap(find.text('稍后'));
+      await tester.tap(find.text('改用浏览器下载'));
+      await tester.pump();
+      expect(service.installCachedCalls, 1);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(service.openedUrls, isEmpty);
+      expect(find.text('正在验证…'), findsOneWidget);
+      expect(textButton('稍后').onPressed, isNull);
+      expect(textButton('改用浏览器下载').onPressed, isNull);
+      expect(dialogPopScope().canPop, isFalse);
+
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.byType(Dialog), findsOneWidget);
+
+      installCompleter!.complete(UpdateInstallStatus.permissionRequired);
+      await tester.pumpAndSettle();
+      expect(textButton('稍后').onPressed, isNotNull);
+      expect(textButton('改用浏览器下载').onPressed, isNotNull);
+      expect(dialogPopScope().canPop, isTrue);
+
+      // 3. Opening browser locks concurrent install (including same-frame tap
+      //    and resume while in flight).
+      await tester.tap(find.text('改用浏览器下载'));
+      await tester.tap(find.text('继续安装'));
+      await tester.pump();
+      expect(service.openedUrls, hasLength(1));
+      expect(service.installCachedCalls, 1);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('update_primary_action')),
+            )
+            .onPressed,
+        isNull,
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(service.canInstallCalls, 1);
+      expect(service.installCachedCalls, 1);
+
+      browserCompleter!.complete();
+      await tester.pumpAndSettle();
+
+      // 4. After another denied verification, user can exit via 稍后 cleanly.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(dialogPopScope().canPop, isFalse);
+      permissionCompleter!.complete(false);
+      await tester.pumpAndSettle();
+      expect(dialogPopScope().canPop, isTrue);
+
+      await tester.tap(find.text('稍后'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
     },
   );
 }

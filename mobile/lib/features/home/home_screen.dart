@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../models/course_pack.dart';
 import '../../models/exercise_catalog.dart';
@@ -77,6 +78,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _controller = TextEditingController();
+  final _textInputFocusNode = FocusNode();
   bool _showTextInput = false;
   bool _loading = false;
   int _manualMinutes = 40;
@@ -85,6 +87,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int? _textMinutes;
   int? _textEnergy;
   List<String> _textAvoidedFocus = const [];
+  String? _avoidedInputNotice;
+  String? _avoidedNoticeCode;
   bool _preferManualMinutes = false;
   bool _preferManualEnergy = false;
   bool _hasUserEditedMinutes = false;
@@ -107,6 +111,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   bool _isAvoidedActive(String code) =>
       _manualAvoidedFocus.contains(code) || _textAvoidedFocus.contains(code);
+
+  String? get _effectiveAvoidedNotice {
+    if (_avoidedInputNotice != null) return _avoidedInputNotice;
+    final hasOverlap =
+        (_manualAvoidedFocus.contains('legs') &&
+            _textAvoidedFocus.contains('legs')) ||
+        (_manualAvoidedFocus.contains('cardio') &&
+            _textAvoidedFocus.contains('cardio'));
+    if (!hasOverlap) return null;
+    return '这项限制也写在下方，关闭选项后仍需修改文字';
+  }
 
   UserProfile _profile = UserProfile();
   List<WorkoutRecord> _records = const [];
@@ -237,6 +252,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _textMinutes = null;
       _textEnergy = null;
       _textAvoidedFocus = const [];
+      _avoidedInputNotice = null;
+      _avoidedNoticeCode = null;
       _preferManualMinutes = false;
       _preferManualEnergy = false;
       if (widget.initialHealthSnapshot == null) {
@@ -276,6 +293,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ActiveWorkoutCoordinator.instance.removeListener(_onCoordinatorChanged);
     _controller.removeListener(_onCheckInTextChanged);
     _controller.dispose();
+    _textInputFocusNode.dispose();
     super.dispose();
   }
 
@@ -927,6 +945,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final minutesChanged = nextMinutes != _textMinutes;
     final energyChanged = nextEnergy != _textEnergy;
     final avoidedChanged = !_stringListEquals(nextAvoided, _textAvoidedFocus);
+    final shouldClearAvoidedNotice =
+        _avoidedNoticeCode != null && !nextAvoided.contains(_avoidedNoticeCode);
 
     // Each dimension follows the user's latest explicit choice without
     // resetting other dimensions or leaving deleted text constraints behind.
@@ -945,6 +965,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         minutesChanged ||
         energyChanged ||
         avoidedChanged ||
+        shouldClearAvoidedNotice ||
         nextPreferManualMinutes != _preferManualMinutes ||
         nextPreferManualEnergy != _preferManualEnergy ||
         (showTextInput != null && showTextInput != _showTextInput);
@@ -956,22 +977,102 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _textAvoidedFocus = nextAvoided;
       _preferManualMinutes = nextPreferManualMinutes;
       _preferManualEnergy = nextPreferManualEnergy;
+      if (shouldClearAvoidedNotice) {
+        _avoidedInputNotice = null;
+        _avoidedNoticeCode = null;
+      }
       if (showTextInput != null) {
         _showTextInput = showTextInput;
       }
     });
   }
 
+  Future<void> _showSoftKeyboardIfFocused(int epoch) async {
+    if (!mounted ||
+        !_tabActive ||
+        !_showTextInput ||
+        epoch != AccountPreferences.currentEpoch ||
+        !_textInputFocusNode.hasFocus) {
+      return;
+    }
+    try {
+      await SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+    } on PlatformException {
+      // Ignore platform errors when re-showing the soft keyboard.
+    } on MissingPluginException {
+      // Ignore when the text input channel is unavailable.
+    }
+  }
+
+  void _focusTextInput() {
+    final epoch = AccountPreferences.currentEpoch;
+
+    void request({required bool deferKeyboardShow}) {
+      if (!mounted ||
+          !_tabActive ||
+          !_showTextInput ||
+          epoch != AccountPreferences.currentEpoch) {
+        return;
+      }
+      final alreadyFocused = _textInputFocusNode.hasFocus;
+      _textInputFocusNode.requestFocus();
+      if (!alreadyFocused) return;
+      // If the IME was dismissed (e.g. Android Back) while keeping focus,
+      // requestFocus() alone is a no-op, so explicitly ask to show it.
+      if (deferKeyboardShow) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(_showSoftKeyboardIfFocused(epoch));
+        });
+      } else {
+        unawaited(_showSoftKeyboardIfFocused(epoch));
+      }
+    }
+
+    if (_textInputFocusNode.context != null) {
+      request(deferKeyboardShow: true);
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => request(deferKeyboardShow: false),
+      );
+    }
+  }
+
+  String? _avoidedSemanticsHint(String code) {
+    if (!_textAvoidedFocus.contains(code)) return null;
+    if (_manualAvoidedFocus.contains(code)) {
+      return '点按关闭手动选项，再修改下方文字解除限制';
+    }
+    return '来自文字补充，点按编辑原文';
+  }
+
   void _toggleManualAvoided(String code) {
     AppHaptics.selection();
+    final inManual = _manualAvoidedFocus.contains(code);
+    final inText = _textAvoidedFocus.contains(code);
+    if (!inText) {
+      setState(() {
+        if (inManual) {
+          _manualAvoidedFocus.remove(code);
+        } else {
+          _manualAvoidedFocus.add(code);
+        }
+        _avoidedInputNotice = null;
+        _avoidedNoticeCode = null;
+      });
+      return;
+    }
     setState(() {
-      if (_manualAvoidedFocus.contains(code)) {
+      if (inManual) {
+        // Turn off the manual toggle while keeping text-derived protection.
         _manualAvoidedFocus.remove(code);
-      } else if (!_textAvoidedFocus.contains(code)) {
-        // Avoid secretly pinning text-derived constraints into manual state.
-        _manualAvoidedFocus.add(code);
       }
+      _showTextInput = true;
+      _avoidedNoticeCode = code;
+      _avoidedInputNotice = inManual
+          ? '已关闭手动选项，修改下方文字才能解除限制'
+          : '这项限制来自下方文字，修改后即可取消';
     });
+    _focusTextInput();
   }
 
   Future<void> _startVoiceCheckIn() async {
@@ -2159,7 +2260,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             GestureDetector(
               onTap: () {
                 AppHaptics.selection();
-                setState(() => _showTextInput = !_showTextInput);
+                setState(() {
+                  _showTextInput = !_showTextInput;
+                  if (!_showTextInput) {
+                    _avoidedInputNotice = null;
+                    _avoidedNoticeCode = null;
+                  }
+                });
               },
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
@@ -2219,11 +2326,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _FocusPill(
               label: _isAvoidedActive('legs') ? '✓ 不练腿' : '不练腿',
               selected: _isAvoidedActive('legs'),
+              semanticsHint: _avoidedSemanticsHint('legs'),
               onTap: () => _toggleManualAvoided('legs'),
             ),
             _FocusPill(
               label: _isAvoidedActive('cardio') ? '✓ 不做有氧' : '不做有氧',
               selected: _isAvoidedActive('cardio'),
+              semanticsHint: _avoidedSemanticsHint('cardio'),
               onTap: () => _toggleManualAvoided('cardio'),
             ),
           ],
@@ -2231,9 +2340,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
         if (_showTextInput) ...[
           const SizedBox(height: 12),
+          if (_effectiveAvoidedNotice case final avoidedNotice?) ...[
+            Semantics(
+              liveRegion: true,
+              child: Row(
+                key: const ValueKey('home_avoided_input_notice'),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1.5),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 14,
+                      color: c.muted,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      avoidedNotice,
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
           TextField(
             key: const ValueKey('home_checkin_text_input'),
             controller: _controller,
+            focusNode: _textInputFocusNode,
             maxLines: 2,
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _generate(),
@@ -2334,11 +2475,13 @@ class _FocusPill extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.semanticsHint,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final String? semanticsHint;
 
   @override
   Widget build(BuildContext context) {
@@ -2346,6 +2489,7 @@ class _FocusPill extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
+      hint: semanticsHint,
       child: Material(
         color: selected ? c.text : c.panelSoft,
         borderRadius: BorderRadius.circular(AppRadius.pill),

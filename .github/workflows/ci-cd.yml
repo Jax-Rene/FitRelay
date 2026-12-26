@@ -124,6 +124,7 @@ jobs:
     name: Publish APK to GitHub Releases
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs:
+      - backend
       - android
     runs-on: ubuntu-latest
     permissions:
@@ -198,6 +199,7 @@ jobs:
     needs:
       - backend
       - android
+      - publish_apk
     runs-on: ubuntu-latest
     environment: production
     steps:

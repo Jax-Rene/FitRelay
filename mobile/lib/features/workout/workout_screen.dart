@@ -1017,12 +1017,14 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     };
     final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
     final isHome = isHomeTrainingEnvironment(profile.defaultEnvironment);
+    final avoidRunning = hasAvoidRunningPreference(profile, memories);
     final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
       current: current,
       excludeSlugs: exclude,
       frequentSlugs: prefs.frequentSlugs,
       constraints: constraints,
-      homeOnly: isHomeTrainingEnvironment(profile.defaultEnvironment),
+      homeOnly: isHome,
+      avoidRunning: avoidRunning,
       limit: 3,
     );
 
@@ -1589,6 +1591,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       capabilities: _capabilities,
       exercisePresets: presets,
       homeOnly: isHomeTrainingEnvironment(profile.defaultEnvironment),
+      avoidRunning: hasAvoidRunningPreference(profile, memories),
     );
     if (!mounted || _adjusting) return;
     if (replacement != null) {

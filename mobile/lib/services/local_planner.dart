@@ -40,6 +40,7 @@ class WorkoutAdjustmentRequest {
     this.avoidArea,
     this.rawText,
     this.homeOnly = false,
+    this.avoidRunning = false,
   });
 
   final String type;
@@ -48,6 +49,108 @@ class WorkoutAdjustmentRequest {
   final String? avoidArea;
   final String? rawText;
   final bool homeOnly;
+  final bool avoidRunning;
+}
+
+final _avoidRunningPreferencePattern = RegExp(
+  r'(?:不喜欢|讨厌|不想(?:做|练|要)?|不要|别(?:排|安排|加|做|练)?|跳过|避开|不(?:做|练|爱)?)\s*跑步|avoid[_\s-]*running|no[_\s-]*running|dislike[_\s-]*running',
+  caseSensitive: false,
+);
+
+bool isAvoidRunningPreference(String rawText) {
+  final text = rawText.trim();
+  if (text.isEmpty) return false;
+  return _avoidRunningPreferencePattern.hasMatch(text);
+}
+
+bool hasAvoidRunningInPreferences(Iterable<String> preferences) =>
+    preferences.any(isAvoidRunningPreference);
+
+/// Collects safe preference tokens from profile notes and confirmed preference
+/// memories without exposing raw profile notes to remote AI payloads.
+List<String> collectProfilePreferences(
+  UserProfile profile,
+  Iterable<CoachMemory> memories,
+) {
+  final note = profile.spokenIntroduction?.trim() ?? '';
+  final prefs = <String>{};
+  if (note.contains('器械') || note.toLowerCase().contains('machine')) {
+    prefs.add('machine_training');
+  }
+  if (note.contains('有氧')) {
+    prefs.add('cardio_after_strength');
+  }
+  if (isAvoidRunningPreference(note)) {
+    prefs.add('avoid_running');
+  }
+  for (final memory in memories) {
+    if (memory.status != 'confirmed' || memory.type != MemoryType.preference) {
+      continue;
+    }
+    final content = memory.content.trim();
+    if (content.isEmpty) continue;
+    prefs.add(content);
+    if (isAvoidRunningPreference(content)) {
+      prefs.add('avoid_running');
+    }
+  }
+  return prefs.toList();
+}
+
+bool hasAvoidRunningPreference(
+  UserProfile profile,
+  Iterable<CoachMemory> memories,
+) {
+  final note = profile.spokenIntroduction?.trim() ?? '';
+  if (isAvoidRunningPreference(note)) return true;
+  return memories.any(
+    (m) =>
+        m.status == 'confirmed' &&
+        m.type == MemoryType.preference &&
+        isAvoidRunningPreference(m.content),
+  );
+}
+
+bool isRunningText(String rawText) {
+  final text = rawText.trim();
+  if (text.isEmpty) return false;
+  if (containsRunningWord(text)) return true;
+  if (text.contains('慢跑')) return true;
+  return text.contains('跑步') && !text.contains('快走');
+}
+
+bool isRunningCatalogEntry(ExerciseCatalogEntry entry) =>
+    isRunningText(entry.slug) ||
+    isRunningText(entry.name) ||
+    isRunningText(exerciseDisplayNameForEntry(entry));
+
+bool isRunningExercise(WorkoutExercise exercise) {
+  if (isRunningText(exercise.slug) || isRunningText(exercise.name)) {
+    return true;
+  }
+  final entry = catalogEntryForSlug(exercise.slug);
+  return entry != null && isRunningCatalogEntry(entry);
+}
+
+/// Extracts an explicit target duration (in minutes) from a shorten adjustment
+/// phrase while ignoring rest intervals, sleep/background durations, and
+/// already-elapsed workout time.
+int? extractShortenRequestMinutes(String rawText) =>
+    CheckInParser.parseRemainingMinutes(rawText);
+
+/// Resolves the unified maximum remaining-minutes budget for an adjustment
+/// request, covering both explicit shorten calls and free-text shorten phrases.
+int? resolveAdjustmentMaxMinutes({
+  required String type,
+  int? remainingMinutes,
+  String? rawText,
+}) {
+  if (remainingMinutes != null && remainingMinutes > 0) {
+    return remainingMinutes.clamp(5, 180);
+  }
+  final raw = rawText?.trim() ?? '';
+  if (raw.isEmpty) return null;
+  return extractShortenRequestMinutes(raw);
 }
 
 abstract interface class WorkoutPlanner {
@@ -95,22 +198,14 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     };
     final blockedTags = normalizeAreaToRiskTags(constraints);
 
-    final preferences = <String>[
-      if (context.profile.spokenIntroduction != null &&
-          context.profile.spokenIntroduction!.isNotEmpty)
-        context.profile.spokenIntroduction!,
-      ...context.memories
-          .where(
-            (m) => m.status == 'confirmed' && m.type == MemoryType.preference,
-          )
-          .map((m) => m.content),
-    ];
+    final preferences = collectProfilePreferences(
+      context.profile,
+      context.memories,
+    );
     final preferMachine = preferences.any(
       (p) => p.contains('器械') || p.contains('machine'),
     );
-    final avoidRunning = preferences.any(
-      (p) => p.contains('不喜欢跑步') || p.contains('avoid_running'),
-    );
+    final avoidRunning = hasAvoidRunningInPreferences(preferences);
     final explicitCardio =
         !checkin.avoidedFocus.contains('cardio') &&
         checkin.wantedFocus.contains('cardio');
@@ -257,7 +352,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               entry.category == ExerciseCategory.cardio &&
               !context.dislikedSlugs.contains(entry.slug) &&
               (!homeOnly || isHomeBodyweightExerciseSlug(entry.slug)) &&
-              !(avoidRunning && containsRunningWord(entry.slug)) &&
+              !(avoidRunning && isRunningCatalogEntry(entry)) &&
               blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
         );
         if (altCardio.isNotEmpty) {
@@ -450,8 +545,15 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final raw = adjustment.rawText?.trim() ?? '';
 
     final parsedRaw = raw.isNotEmpty ? CheckInParser.parse(raw) : null;
+    final explicitShortenMinutes = resolveAdjustmentMaxMinutes(
+      type: adjustment.type,
+      remainingMinutes: adjustment.remainingMinutes,
+      rawText: raw,
+    );
+    final avoidRunning =
+        adjustment.avoidRunning || isAvoidRunningPreference(raw);
     if (effectiveType == 'free_text' && raw.isNotEmpty) {
-      if (raw.contains('分钟') || raw.contains('半小时') || raw.contains('赶时间')) {
+      if (explicitShortenMinutes != null || raw.contains('赶时间')) {
         effectiveType = 'shorten';
       } else if (raw.contains('太重') ||
           raw.contains('累') ||
@@ -504,7 +606,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       if (blockedTags.isEmpty &&
           avoidedMuscles.isEmpty &&
           dislikedSlugs.isEmpty &&
-          !adjustment.homeOnly) {
+          !adjustment.homeOnly &&
+          !avoidRunning) {
         return (modified: false, replaced: 0, dropped: 0);
       }
       final usedSlugs = {
@@ -518,13 +621,14 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       for (final entry in entries) {
         final ex = entry.exercise;
         if (entry.completed ||
-            (!adjustment.homeOnly || isHomeBodyweightExerciseSlug(ex.slug)) &&
+            ((!adjustment.homeOnly || isHomeBodyweightExerciseSlug(ex.slug)) &&
+                !(avoidRunning && isRunningExercise(ex)) &&
                 !isExerciseBlocked(
                   ex,
                   blockedTags: blockedTags,
                   avoidedMuscles: avoidedMuscles,
                   dislikedSlugs: dislikedSlugs,
-                )) {
+                ))) {
           sanitized.add(entry);
           continue;
         }
@@ -540,12 +644,13 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             muscle: m,
             blockedTags: blockedTags,
             preferMachine: true,
-            avoidRunning: true,
+            avoidRunning: avoidRunning,
             excludeSlugs: usedSlugs,
             frequentSlugs: frequentSlugs,
             homeOnly: adjustment.homeOnly,
           );
           if (candidate != null &&
+              !(avoidRunning && isRunningExercise(candidate)) &&
               !isExerciseBlocked(
                 candidate,
                 blockedTags: blockedTags,
@@ -592,12 +697,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
 
     switch (effectiveType) {
       case 'shorten':
-        final cap =
-            adjustment.remainingMinutes ??
-            ((raw.contains('分钟') || raw.contains('半小时'))
-                ? parsedRaw?.availableMinutes
-                : null);
-        final target = (cap ?? 20).clamp(5, 180);
+        final target = (explicitShortenMinutes ?? 20).clamp(5, 180);
         final hasDone = entries.any((e) => e.completed);
         int uncompletedCount() => entries.where((e) => !e.completed).length;
         int leftMins() => estimatePlanMinutes([
@@ -769,13 +869,14 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
                   muscle: targetMuscle,
                   blockedTags: blockedTags,
                   preferMachine: false,
-                  avoidRunning: false,
+                  avoidRunning: avoidRunning,
                   excludeSlugs: usedSlugs,
                   frequentSlugs: frequentSlugs,
                   homeOnly: adjustment.homeOnly,
                 );
           final replacement =
               candidate != null &&
+                  !(avoidRunning && isRunningExercise(candidate)) &&
                   !isExerciseBlocked(
                     candidate,
                     blockedTags: blockedTags,
@@ -864,6 +965,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
 
   WorkoutExercise? pickReplacementExercise({
     bool homeOnly = false,
+    bool avoidRunning = false,
     required WorkoutExercise current,
     required Set<String> excludeSlugs,
     Set<String> frequentSlugs = const {},
@@ -878,7 +980,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       homeOnly: homeOnly,
       blockedTags: blockedTags,
       preferMachine: true,
-      avoidRunning: false,
+      avoidRunning: avoidRunning,
       excludeSlugs: mergedExclude,
       frequentSlugs: frequentSlugs,
     );
@@ -914,6 +1016,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
   /// for instant 1-tap swap inside a bottom sheet (avoiding full-library search).
   List<QuickSwapCandidate> pickQuickSwapCandidates({
     bool homeOnly = false,
+    bool avoidRunning = false,
     required WorkoutExercise current,
     required Set<String> excludeSlugs,
     Set<String> frequentSlugs = const {},
@@ -931,6 +1034,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       if (excludeSlugs.contains(entry.slug) || entry.slug == current.slug) {
         return false;
       }
+      if (avoidRunning && isRunningCatalogEntry(entry)) return false;
       if (current.isCardio) {
         if (entry.category != ExerciseCategory.cardio) return false;
       } else {
@@ -996,7 +1100,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             (entry) =>
                 entry.category == ExerciseCategory.cardio &&
                 !excluded(entry.slug) &&
-                !(avoidRunning && containsRunningWord(entry.slug)) &&
+                !(avoidRunning && isRunningCatalogEntry(entry)) &&
                 blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
           )
           .toList();
@@ -1032,7 +1136,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             entry.category != ExerciseCategory.strength) {
           continue;
         }
-        if (avoidRunning && containsRunningWord(entry.slug)) continue;
+        if (avoidRunning && isRunningCatalogEntry(entry)) continue;
         if (blockedTags.intersection(riskTagsForEntry(entry)).isNotEmpty) {
           continue;
         }
@@ -1089,7 +1193,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               entry.muscle == muscle &&
               entry.category == ExerciseCategory.strength &&
               !excluded(entry.slug) &&
-              !(avoidRunning && containsRunningWord(entry.slug)) &&
+              !(avoidRunning && isRunningCatalogEntry(entry)) &&
               blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
         )
         .toList();

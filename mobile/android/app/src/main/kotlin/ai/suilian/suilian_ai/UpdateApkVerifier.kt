@@ -26,6 +26,7 @@ internal object UpdateApkVerifier {
     private const val MAX_EXTERNAL_URL_LENGTH: Int = 2048
     private const val HASH_BUFFER_SIZE_BYTES: Int = 64 * 1024
     private const val UPDATES_DIR_NAME: String = "updates"
+    private const val ARM64_V8A_ABI: String = "arm64-v8a"
 
     private val APK_FILENAME_REGEX = Regex("^FitRelay-([1-9][0-9]*)\\.apk$")
     private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
@@ -143,7 +144,13 @@ internal object UpdateApkVerifier {
 
         val installedVersionCode = PackageInfoCompat.getLongVersionCode(installedInfo)
         val candidateVersionCode = PackageInfoCompat.getLongVersionCode(archiveInfo)
-        if (!validateVersionUpgrade(installedVersionCode, candidateVersionCode, expectedFilenameVersionCode)) {
+        if (!validateVersionUpgrade(
+                installedVersionCode = installedVersionCode,
+                candidateVersionCode = candidateVersionCode,
+                expectedFilenameVersionCode = expectedFilenameVersionCode,
+                supportsArm64Abi = ARM64_V8A_ABI in Build.SUPPORTED_ABIS,
+            )
+        ) {
             safeDelete(apkFile)
             return VerificationResult.Invalid("VERSION_INVALID", "安装包版本无效或架构不匹配，无法安装")
         }
@@ -222,25 +229,37 @@ internal object UpdateApkVerifier {
     }
 
     /**
-     * Enforces strictly increasing raw and logical version codes, identical ABI split lanes,
-     * and consistency with the `FitRelay-<versionCode>.apk` private filename convention.
+     * Enforces strictly increasing raw and logical version codes, identical ABI split lanes
+     * (except one-way migration from legacy unsplit `RAW` `1..999` builds to `ARM64_V8A` `2xxx`
+     * when [supportsArm64Abi] is true), and consistency with the `FitRelay-<versionCode>.apk`
+     * private filename convention.
      */
     fun validateVersionUpgrade(
         installedVersionCode: Long,
         candidateVersionCode: Long,
         expectedFilenameVersionCode: Long,
+        supportsArm64Abi: Boolean = false,
     ): Boolean {
         val installed = parseVersionCode(installedVersionCode) ?: return false
         val candidate = parseVersionCode(candidateVersionCode) ?: return false
         if (expectedFilenameVersionCode <= 0L) return false
         if (candidate.rawCode <= installed.rawCode) return false
-        if (candidate.abiLane != installed.abiLane) return false
         if (candidate.logicalBuild <= installed.logicalBuild) return false
 
-        return expectedFilenameVersionCode == candidate.rawCode ||
-            (expectedFilenameVersionCode in 1L..999L &&
-                candidate.abiLane != AbiLane.RAW &&
-                expectedFilenameVersionCode == candidate.logicalBuild)
+        if (candidate.abiLane == installed.abiLane) {
+            return expectedFilenameVersionCode == candidate.rawCode ||
+                (expectedFilenameVersionCode in 1L..999L &&
+                    candidate.abiLane != AbiLane.RAW &&
+                    expectedFilenameVersionCode == candidate.logicalBuild)
+        }
+
+        val isLegacyRawToArm64Migration = supportsArm64Abi &&
+            installed.abiLane == AbiLane.RAW &&
+            installed.rawCode in 1L..999L &&
+            candidate.abiLane == AbiLane.ARM64_V8A &&
+            candidate.rawCode in 2000L..2999L
+
+        return isLegacyRawToArm64Migration && expectedFilenameVersionCode == candidate.rawCode
     }
 
     /**

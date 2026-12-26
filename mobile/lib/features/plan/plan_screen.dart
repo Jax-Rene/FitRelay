@@ -240,12 +240,14 @@ class _PlanScreenState extends State<PlanScreen> {
       ...prefs.dislikedSlugs,
     };
     final isHome = isHomeTrainingEnvironment(profile.defaultEnvironment);
+    final avoidRunning = hasAvoidRunningPreference(profile, memories);
     final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
       current: target,
       excludeSlugs: exclude,
       frequentSlugs: prefs.frequentSlugs,
       constraints: constraints,
       homeOnly: isHome,
+      avoidRunning: avoidRunning,
       limit: 3,
     );
 
@@ -838,6 +840,7 @@ class _PlanScreenState extends State<PlanScreen> {
       capabilities: capabilities,
       exercisePresets: presets,
       homeOnly: isHomeTrainingEnvironment(profile.defaultEnvironment),
+      avoidRunning: hasAvoidRunningPreference(profile, memories),
     );
     if (!mounted) return;
     final exercises = [..._plan.exercises];

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -174,6 +175,56 @@ void main() {
             isNull,
             reason: 'Expected null explicit minutes for "$backgroundOnly"',
           );
+        }
+      },
+    );
+
+    test(
+      'handles expanded Chinese avoidance triggers, transitions, and non-workout negations',
+      () {
+        final cases = <(String, int?, List<String>, List<String>)>[
+          // Regression blockers: prohibition/inability must avoid, not promote.
+          ('今天只有25分钟，不能练腿', 25, ['legs'], ['full_body']),
+          ('这周不能练肩，30分钟', 30, ['shoulders'], ['full_body']),
+          ('不能练腹，25分钟', 25, ['core'], ['full_body']),
+          ('今天35分钟，不能做有氧', 35, ['cardio'], ['full_body']),
+          // Expanded Chinese triggers and topic-first forms.
+          ('今天不可以练腿', null, ['legs'], ['full_body']),
+          ('今天不适合做有氧', null, ['cardio'], ['full_body']),
+          ('今天不宜练肩', null, ['shoulders'], ['full_body']),
+          ('禁止练腿', null, ['legs'], ['full_body']),
+          ('不能再练腿', null, ['legs'], ['full_body']),
+          ('今天不想再做有氧', null, ['cardio'], ['full_body']),
+          ('今天练不了腿', null, ['legs'], ['full_body']),
+          ('腿不能练', null, ['legs'], ['full_body']),
+          ('腿部今天不能练', null, ['legs'], ['full_body']),
+          ('肩膀先不练', null, ['shoulders'], ['full_body']),
+          ('暂时不练腿', null, ['legs'], ['full_body']),
+          ('腿部暂时不练', null, ['legs'], ['full_body']),
+          ('腿先别练', null, ['legs'], ['full_body']),
+          ('不要练腿和肩', null, ['legs', 'shoulders'], ['full_body']),
+          ('不要练腿改练胸', null, ['legs'], ['chest']),
+          // Mid-sentence transitions preserving positive targets.
+          ('今天不能练腿，想练胸', null, ['legs'], ['chest']),
+          ('不能练腿只练胸', null, ['legs'], ['chest']),
+          ('不能跑步但想练背', null, ['cardio'], ['back']),
+          ('练胸不练腿', null, ['legs'], ['chest']),
+          // Non-workout / sleep / positive-emphasis false-positive guards.
+          ('不能熬夜，今天练腿', null, [], ['legs']),
+          ('不想熬夜，今天练背', null, [], ['back']),
+          ('今天特别想练腿', null, [], ['legs']),
+          ('不能熬夜今天练腿', null, [], ['legs']),
+          ('昨晚睡不够，今天练胸', null, [], ['chest']),
+          ('不想久坐，今天练肩', null, [], ['shoulders']),
+        ];
+
+        for (final (text, expectedMinutes, avoided, wanted) in cases) {
+          final parsed = CheckInParser.parse(text);
+          if (expectedMinutes != null) {
+            expect(parsed.availableMinutes, expectedMinutes, reason: text);
+          }
+          expect(parsed.avoidedFocus, unorderedEquals(avoided), reason: text);
+          expect(parsed.wantedFocus, unorderedEquals(wanted), reason: text);
         }
       },
     );
@@ -374,6 +425,202 @@ void main() {
         final plan = tester.widget<PlanScreen>(find.byType(PlanScreen)).plan;
         expect(plan.estimatedMinutes, lessThanOrEqualTo(30));
         expect(plan.exercises.where((e) => e.isCardio), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'tapping text-derived avoided pill gives feedback, focuses text input, and keeps manual toggle transparent',
+      (tester) async {
+        final (store, api, sent) = await buildHarness();
+        await pumpHome(tester, store: store, api: api);
+
+        final inputFinder = find.byKey(
+          const ValueKey('home_checkin_text_input'),
+        );
+        await tapText(tester, '文字补充');
+        await tester.enterText(inputFinder, '今天只有25分钟，不能练腿');
+        await tester.pumpAndSettle();
+        expect(find.text('✓ 不练腿'), findsOneWidget);
+        expect(find.textContaining('直接开始 · 25 分钟'), findsOneWidget);
+
+        // Collapse text input, then tap the text-derived constraint pill.
+        await tapText(tester, '收起输入');
+        expect(inputFinder, findsNothing);
+
+        final noticeFinder = find.byKey(
+          const ValueKey('home_avoided_input_notice'),
+        );
+        await tapText(tester, '✓ 不练腿');
+        expect(find.text('✓ 不练腿'), findsOneWidget);
+        expect(find.text('这项限制来自下方文字，修改后即可取消'), findsOneWidget);
+        expect(inputFinder, findsOneWidget);
+        expect(
+          tester.getBottomLeft(noticeFinder).dy,
+          lessThan(tester.getTopLeft(inputFinder).dy),
+        );
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isTrue,
+        );
+        expect(sent, isEmpty);
+
+        // Clearing text removes the constraint, confirming tap did not lock it.
+        await tester.enterText(inputFinder, '');
+        await tester.pumpAndSettle();
+        expect(find.text('✓ 不练腿'), findsNothing);
+        expect(noticeFinder, findsNothing);
+
+        // When selected by both manual toggle and text, user sees overlap and
+        // tapping once clears manual state with explicit feedback while keeping
+        // the text-derived protection active.
+        await tapText(tester, '不练腿');
+        await tester.enterText(inputFinder, '今天不能练腿，30分钟');
+        await tester.pumpAndSettle();
+        expect(find.text('这项限制也写在下方，关闭选项后仍需修改文字'), findsOneWidget);
+        expect(
+          tester.getBottomLeft(noticeFinder).dy,
+          lessThan(tester.getTopLeft(inputFinder).dy),
+        );
+
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isFalse,
+        );
+
+        await tapText(tester, '✓ 不练腿');
+        expect(find.text('✓ 不练腿'), findsOneWidget);
+        expect(find.text('已关闭手动选项，修改下方文字才能解除限制'), findsOneWidget);
+        expect(
+          tester.getBottomLeft(noticeFinder).dy,
+          lessThan(tester.getTopLeft(inputFinder).dy),
+        );
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isTrue,
+        );
+        expect(sent, isEmpty);
+
+        // A second tap keeps manual off and switches to the text-only hint.
+        await tapText(tester, '✓ 不练腿');
+        expect(find.text('这项限制来自下方文字，修改后即可取消'), findsOneWidget);
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isTrue,
+        );
+
+        // Removing the text constraint now clears the pill completely.
+        await tester.enterText(inputFinder, '');
+        await tester.pumpAndSettle();
+        expect(find.text('✓ 不练腿'), findsNothing);
+
+        // Legacy fallback preserved: if manual toggle was not turned off,
+        // clearing the text keeps the explicit manual selection.
+        await tapText(tester, '不练腿');
+        await tester.enterText(inputFinder, '今天不能练腿，30分钟');
+        await tester.pumpAndSettle();
+        await tester.enterText(inputFinder, '');
+        await tester.pumpAndSettle();
+        expect(find.text('✓ 不练腿'), findsOneWidget);
+        expect(sent, isEmpty);
+      },
+    );
+
+    testWidgets(
+      're-tapping text-derived avoided pill while focused re-shows hidden keyboard and places notice above input',
+      (tester) async {
+        final (store, api, sent) = await buildHarness();
+        await pumpHome(tester, store: store, api: api);
+
+        final inputFinder = find.byKey(
+          const ValueKey('home_checkin_text_input'),
+        );
+        final noticeFinder = find.byKey(
+          const ValueKey('home_avoided_input_notice'),
+        );
+
+        await tapText(tester, '文字补充');
+        await tester.enterText(inputFinder, '今天腿先别练，来套核心，25分钟');
+        await tester.pumpAndSettle();
+        expect(find.text('✓ 不练腿'), findsOneWidget);
+        expect(find.textContaining('直接开始 · 25 分钟'), findsOneWidget);
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isTrue,
+        );
+        expect(tester.testTextInput.isVisible, isTrue);
+
+        // Simulate Android Back dismissing the IME while the input keeps focus.
+        await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+        await tester.pump();
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isTrue,
+        );
+        expect(tester.testTextInput.isVisible, isFalse);
+
+        final showCallsBefore = tester.testTextInput.log
+            .where((call) => call.method == 'TextInput.show')
+            .length;
+
+        await tapText(tester, '✓ 不练腿');
+        expect(find.text('✓ 不练腿'), findsOneWidget);
+        expect(find.text('这项限制来自下方文字，修改后即可取消'), findsOneWidget);
+        expect(noticeFinder, findsOneWidget);
+        expect(
+          tester.getBottomLeft(noticeFinder).dy,
+          lessThan(tester.getTopLeft(inputFinder).dy),
+        );
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isTrue,
+        );
+        expect(tester.testTextInput.isVisible, isTrue);
+        final showCallsAfter = tester.testTextInput.log
+            .where((call) => call.method == 'TextInput.show')
+            .length;
+        expect(showCallsAfter, greaterThan(showCallsBefore));
+        expect(sent, isEmpty);
+
+        // Unrelated manual toggles must not steal focus or show the keyboard.
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        final showCallsBeforeManualTap = tester.testTextInput.log
+            .where((call) => call.method == 'TextInput.show')
+            .length;
+        await tapText(tester, '不做有氧');
+        expect(find.text('✓ 不做有氧'), findsOneWidget);
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isFalse,
+        );
+        expect(
+          tester.testTextInput.log
+              .where((call) => call.method == 'TextInput.show')
+              .length,
+          showCallsBeforeManualTap,
+        );
+
+        // Tapping the text-derived pill while unfocused focuses and shows IME.
+        await tapText(tester, '✓ 不练腿');
+        expect(find.text('✓ 不练腿'), findsOneWidget);
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
+          isTrue,
+        );
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(
+          tester.testTextInput.log
+              .where((call) => call.method == 'TextInput.show')
+              .length,
+          greaterThan(showCallsBeforeManualTap),
+        );
+        expect(
+          tester.getBottomLeft(noticeFinder).dy,
+          lessThan(tester.getTopLeft(inputFinder).dy),
+        );
+        expect(sent, isEmpty);
       },
     );
   });

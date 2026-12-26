@@ -9,6 +9,7 @@ import '../models/coach_memory.dart';
 import '../models/course_pack.dart';
 import '../models/exercise_catalog.dart';
 import '../models/exercise_preset.dart';
+import '../models/user_profile.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import '../widgets/coach_companion.dart';
@@ -481,9 +482,14 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final preferences = (profileContext['preferences'] as List<dynamic>)
         .map((e) => e.toString())
         .toList();
+    final avoidRunning = hasAvoidRunningInPreferences(preferences);
 
     final frequent = exercisePrefs.frequentSlugsOrdered
-        .where((slug) => !homeOnly || isHomeBodyweightExerciseSlug(slug))
+        .where(
+          (slug) =>
+              (!homeOnly || isHomeBodyweightExerciseSlug(slug)) &&
+              (!avoidRunning || !isRunningText(slug)),
+        )
         .toList();
 
     final candidateSlugs = selectCandidateExerciseSlugs(
@@ -607,6 +613,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         ]),
         avoidedMuscles: normalizeMusclesForAreas(parsed.avoidedFocus),
         homeOnly: homeOnly,
+        avoidRunning: avoidRunning,
         maxMinutes: parsed.availableMinutes,
       );
       if (violation != null) {
@@ -886,13 +893,31 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       ...avoidedAreas,
     ]);
     final avoidedMuscles = normalizeMusclesForAreas(avoidedFocus);
+    final preferences = collectProfilePreferences(profileModel, memories);
+    final avoidRunning =
+        hasAvoidRunningInPreferences(preferences) ||
+        (rawText != null && isAvoidRunningPreference(rawText));
+    final candidatePreferences =
+        avoidRunning && !preferences.contains('avoid_running')
+        ? [...preferences, 'avoid_running']
+        : preferences;
+    final effectiveMaxMinutes = resolveAdjustmentMaxMinutes(
+      type: type,
+      remainingMinutes: remainingMinutes,
+      rawText: rawText,
+    );
+    final isShortenRequest = type == 'shorten' || effectiveMaxMinutes != null;
     final frequent = exercisePrefs.frequentSlugsOrdered
-        .where((slug) => !homeOnly || isHomeBodyweightExerciseSlug(slug))
+        .where(
+          (slug) =>
+              (!homeOnly || isHomeBodyweightExerciseSlug(slug)) &&
+              (!avoidRunning || !isRunningText(slug)),
+        )
         .toList();
     final candidateSlugs = selectCandidateExerciseSlugs(
       avoidedAreas: avoidedAreas,
       constraints: constraints,
-      preferences: const [],
+      preferences: candidatePreferences,
       wantedFocus: const [],
       avoidedFocus: avoidedFocus,
       frequentSlugs: frequent.toSet(),
@@ -958,7 +983,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                 'available_exercise_slugs': candidateSlugs,
                 'adjustment': {
                   'type': type,
-                  'remaining_minutes': ?remainingMinutes,
+                  'remaining_minutes': ?effectiveMaxMinutes,
                   'target_item_id': ?targetItemId,
                   if (avoidArea != null && avoidArea.isNotEmpty)
                     'avoid_area': avoidArea,
@@ -977,7 +1002,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
         final plan = WorkoutPlan.fromEnvelope(body);
         if (plan.source == 'ai' || plan.source == 'repaired_ai') {
-          final hydrated = (type != 'shorten' && type != 'reduce_intensity')
+          final hydrated = (!isShortenRequest && type != 'reduce_intensity')
               ? applyExercisePresetsToPlan(
                   plan,
                   presets: exercisePresets,
@@ -997,7 +1022,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
             blockedTags: blockedTags,
             avoidedMuscles: avoidedMuscles,
             homeOnly: homeOnly,
-            maxMinutes: type == 'shorten' ? remainingMinutes : null,
+            avoidRunning: avoidRunning,
+            maxMinutes: effectiveMaxMinutes,
             checkNominalMinutes: preservedCompletedSlots.isEmpty,
             skip: (i, _) => preservedCompletedSlots.contains(i),
           );
@@ -1029,11 +1055,12 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       current,
       WorkoutAdjustmentRequest(
         type: type,
-        remainingMinutes: remainingMinutes,
+        remainingMinutes: effectiveMaxMinutes ?? remainingMinutes,
         targetItemId: targetItemId,
         avoidArea: avoidArea,
         rawText: rawText,
         homeOnly: homeOnly,
+        avoidRunning: avoidRunning,
       ),
       completedExerciseIndices: effectiveCompletedIndices,
       constraints: {...constraints, ...avoidedAreas},
@@ -1407,22 +1434,17 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   }
 
   static Map<String, dynamic> _profileContext(
-    dynamic profileModel,
+    UserProfile profileModel,
     List<CoachMemory> memories,
   ) {
-    final experience = profileModel.experience as String;
-    final limitation = profileModel.limitation as String;
-    final note = (profileModel.spokenIntroduction as String?) ?? '';
-    final env = (profileModel.defaultEnvironment as String?) ?? '商业健身房';
-    final profilePreferences = <String>{};
-    if (note.contains('器械')) profilePreferences.add('machine_training');
-    if (note.contains('有氧')) profilePreferences.add('cardio_after_strength');
-    if (note.contains('不喜欢跑步')) profilePreferences.add('avoid_running');
-    for (final memory in memories) {
-      if (memory.type == MemoryType.preference && memory.content.isNotEmpty) {
-        profilePreferences.add(memory.content);
-      }
-    }
+    final experience = profileModel.experience;
+    final limitation = profileModel.limitation;
+    final note = profileModel.spokenIntroduction ?? '';
+    final env = profileModel.defaultEnvironment;
+    final profilePreferences = collectProfilePreferences(
+      profileModel,
+      memories,
+    );
     if (profilePreferences.isEmpty) {
       profilePreferences.add('balanced_full_body');
     }
@@ -1495,6 +1517,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     required Set<String> blockedTags,
     required Set<String> avoidedMuscles,
     bool homeOnly = false,
+    bool avoidRunning = false,
     int? maxMinutes,
     bool checkNominalMinutes = true,
     bool Function(int index, WorkoutExercise ex)? skip,
@@ -1508,11 +1531,12 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       if (skip != null && skip(i, ex)) continue;
       checkedExercises.add(ex);
       if (dislikedSlugs.contains(ex.slug)) return 'disliked';
-      if (isExerciseBlocked(
-        ex,
-        blockedTags: blockedTags,
-        avoidedMuscles: avoidedMuscles,
-      )) {
+      if ((avoidRunning && isRunningExercise(ex)) ||
+          isExerciseBlocked(
+            ex,
+            blockedTags: blockedTags,
+            avoidedMuscles: avoidedMuscles,
+          )) {
         hasBlocked = true;
       }
       if (homeOnly && !isHomeBodyweightExerciseSlug(ex.slug)) {
