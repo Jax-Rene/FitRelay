@@ -41,6 +41,7 @@ class WorkoutAdjustmentRequest {
     this.rawText,
     this.homeOnly = false,
     this.avoidRunning = false,
+    this.avoidCardio = false,
   });
 
   final String type;
@@ -50,10 +51,20 @@ class WorkoutAdjustmentRequest {
   final String? rawText;
   final bool homeOnly;
   final bool avoidRunning;
+  final bool avoidCardio;
 }
+
+final _preferenceClauseSplitPattern = RegExp(r'[，。,.；;！？!?\n]');
 
 final _avoidRunningPreferencePattern = RegExp(
   r'(?:不喜欢|讨厌|不想(?:做|练|要)?|不要|别(?:排|安排|加|做|练)?|跳过|避开|不(?:做|练|爱)?)\s*跑步|avoid[_\s-]*running|no[_\s-]*running|dislike[_\s-]*running',
+  caseSensitive: false,
+);
+
+final _avoidCardioPreferencePattern = RegExp(
+  r'(?:(?:不喜欢|不太喜欢|不怎么(?:喜欢|爱|想)|讨厌|不爱|反感|排斥|拒绝|不想再?|不太想再?|不要再?|不能再?|不可以再?|不用|不需要|不再|不适合|不宜|禁止|(?<![特区个分告])别再?|请别再?|无|去掉|跳过|避开|不)(?:(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练|要))?\s*(?:任何)?有氧(?:运动|训练)?'
+  r'|有氧(?:运动|训练)?\s*(?:今天|平时|一般|暂时|先|都|也|就|实在|真的|完全|绝对|千万){0,3}\s*(?:(?:不喜欢|不太喜欢|讨厌|不爱|不想再?|不太想再?|不要再?|不能再?|不用|不需要|不再|(?<![特区个分告])别再?|不)(?:(?:让我|叫我|给我|帮我)?(?:去|继续)?(?:安排|排|加|做|练|训练)?)?|(?:做|练)不了|跳过|避开)'
+  r'|avoid[_\s-]*cardio|no[_\s-]*cardio|dislike[_\s-]*cardio)',
   caseSensitive: false,
 );
 
@@ -66,6 +77,22 @@ bool isAvoidRunningPreference(String rawText) {
 bool hasAvoidRunningInPreferences(Iterable<String> preferences) =>
     preferences.any(isAvoidRunningPreference);
 
+bool isAvoidCardioPreference(String rawText) {
+  final text = rawText.trim();
+  if (text.isEmpty) return false;
+  for (final rawClause in text.split(_preferenceClauseSplitPattern)) {
+    final clause = rawClause.trim();
+    if (clause.isEmpty) continue;
+    if (_avoidCardioPreferencePattern.hasMatch(clause)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasAvoidCardioInPreferences(Iterable<String> preferences) =>
+    preferences.any(isAvoidCardioPreference);
+
 /// Collects safe preference tokens from profile notes and confirmed preference
 /// memories without exposing raw profile notes to remote AI payloads.
 List<String> collectProfilePreferences(
@@ -77,7 +104,9 @@ List<String> collectProfilePreferences(
   if (note.contains('器械') || note.toLowerCase().contains('machine')) {
     prefs.add('machine_training');
   }
-  if (note.contains('有氧')) {
+  if (isAvoidCardioPreference(note)) {
+    prefs.add('avoid_cardio');
+  } else if (note.contains('有氧')) {
     prefs.add('cardio_after_strength');
   }
   if (isAvoidRunningPreference(note)) {
@@ -90,9 +119,15 @@ List<String> collectProfilePreferences(
     final content = memory.content.trim();
     if (content.isEmpty) continue;
     prefs.add(content);
+    if (isAvoidCardioPreference(content)) {
+      prefs.add('avoid_cardio');
+    }
     if (isAvoidRunningPreference(content)) {
       prefs.add('avoid_running');
     }
+  }
+  if (prefs.contains('avoid_cardio')) {
+    prefs.remove('cardio_after_strength');
   }
   return prefs.toList();
 }
@@ -108,6 +143,20 @@ bool hasAvoidRunningPreference(
         m.status == 'confirmed' &&
         m.type == MemoryType.preference &&
         isAvoidRunningPreference(m.content),
+  );
+}
+
+bool hasAvoidCardioPreference(
+  UserProfile profile,
+  Iterable<CoachMemory> memories,
+) {
+  final note = profile.spokenIntroduction?.trim() ?? '';
+  if (isAvoidCardioPreference(note)) return true;
+  return memories.any(
+    (m) =>
+        m.status == 'confirmed' &&
+        (m.type == MemoryType.preference || m.type == MemoryType.constraint) &&
+        isAvoidCardioPreference(m.content),
   );
 }
 
@@ -209,11 +258,26 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final explicitCardio =
         !checkin.avoidedFocus.contains('cardio') &&
         checkin.wantedFocus.contains('cardio');
-    final wantsCardio =
-        explicitCardio ||
-        (!checkin.avoidedFocus.contains('cardio') && minutes >= 50);
+    final profileAvoidsCardio =
+        hasAvoidCardioInPreferences(preferences) ||
+        constraints.any(isAvoidCardioPreference);
+    final avoidCardio =
+        checkin.avoidedFocus.contains('cardio') ||
+        (profileAvoidsCardio && !explicitCardio);
+    final wantsCardio = explicitCardio || (!avoidCardio && minutes >= 50);
 
-    final avoidedMuscles = normalizeMusclesForAreas(checkin.avoidedFocus);
+    final sessionAvoidedFocus = normalizeSessionAvoidedFocus(
+      checkin.avoidedFocus,
+    );
+    final sessionBlockedRiskTags = normalizeSessionBlockedRiskTags(
+      checkin.painAreas,
+    );
+    final sessionMaxMinutes = normalizeSessionMaxMinutes(minutes);
+
+    final avoidedMuscles = normalizeMusclesForAreas([
+      ...sessionAvoidedFocus,
+      if (avoidCardio) 'cardio',
+    ]);
     final wantedMuscles = normalizeMusclesForAreas(checkin.wantedFocus);
 
     // Order target muscle groups by wanted focus first, then muscle state priority.
@@ -525,6 +589,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         source: 'local_fallback',
         fallbackNotice: context.fallbackNotice,
         exercises: chosen,
+        sessionAvoidedFocus: sessionAvoidedFocus,
+        sessionBlockedRiskTags: sessionBlockedRiskTags,
+        sessionMaxMinutes: sessionMaxMinutes,
       ),
     );
   }
@@ -579,15 +646,43 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       }
     }
 
-    final blockedTags = normalizeAreaToRiskTags([
+    final thisAvoidedAreas = <String>[
       if (avoidArea != null && avoidArea.trim().isNotEmpty) avoidArea.trim(),
-      ...constraints,
       ...?parsedRaw?.painAreas,
-    ]);
-    final avoidedMuscles = normalizeMusclesForAreas([
+    ];
+    final thisAvoidedFocus = <String>[
       if (avoidArea != null && avoidArea.trim().isNotEmpty)
         ...CheckInParser.parse('不练${avoidArea.trim()}').avoidedFocus,
       ...?parsedRaw?.avoidedFocus,
+      if (raw.isNotEmpty && isAvoidCardioPreference(raw)) 'cardio',
+    ];
+    final mergedSessionAvoidedFocus = normalizeSessionAvoidedFocus([
+      ...current.sessionAvoidedFocus,
+      ...thisAvoidedFocus,
+    ]);
+    final mergedSessionBlockedRiskTags = normalizeSessionBlockedRiskTags([
+      ...current.sessionBlockedRiskTags,
+      ...thisAvoidedAreas,
+    ]);
+    final inheritedMaxMinutes = normalizeSessionMaxMinutes(
+      current.sessionMaxMinutes,
+    );
+    final nextSessionMaxMinutes = explicitShortenMinutes ?? inheritedMaxMinutes;
+
+    final blockedTags = normalizeAreaToRiskTags([
+      ...constraints,
+      ...mergedSessionBlockedRiskTags,
+    ]);
+    final explicitCardioInRaw =
+        !mergedSessionAvoidedFocus.contains('cardio') &&
+        (parsedRaw?.wantedFocus.contains('cardio') ?? false);
+    final avoidCardio =
+        mergedSessionAvoidedFocus.contains('cardio') ||
+        ((adjustment.avoidCardio || constraints.any(isAvoidCardioPreference)) &&
+            !explicitCardioInRaw);
+    final avoidedMuscles = normalizeMusclesForAreas([
+      ...mergedSessionAvoidedFocus,
+      if (avoidCardio) 'cardio',
     ]);
 
     // Bind completion flags to individual slots so dropping incompatible items
@@ -695,15 +790,80 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         ? (modified: false, replaced: 0, dropped: 0)
         : sanitizeBlockedEntries();
 
+    int uncompletedCount() => entries.where((e) => !e.completed).length;
+    int leftMins() => estimatePlanMinutes([
+      for (final entry in entries)
+        if (!entry.completed) entry.exercise,
+    ]);
+
+    bool shrinkUncompletedToBudget(int target) {
+      if (uncompletedCount() <= 0 || leftMins() <= target) {
+        return false;
+      }
+      var changed = false;
+      // Drop uncompleted cardio from the back first if strength remains, then
+      // trim sets, then drop uncompleted items from the back across all slots
+      // while keeping every completed slot and at least one uncompleted slot.
+      for (var i = entries.length - 1; i >= 0 && leftMins() > target; i--) {
+        if (!entries[i].completed &&
+            entries[i].exercise.isCardio &&
+            uncompletedCount() > 1 &&
+            entries.any((e) => !e.completed && !e.exercise.isCardio)) {
+          entries.removeAt(i);
+          changed = true;
+        }
+      }
+      for (final minSets in const [2, 1]) {
+        for (
+          var i = entries.length - 1;
+          minSets == 1 &&
+              i >= 0 &&
+              uncompletedCount() > 1 &&
+              leftMins() > target;
+          i--
+        ) {
+          if (!entries[i].completed) {
+            entries.removeAt(i);
+            changed = true;
+          }
+        }
+        for (var trimmed = true; trimmed && leftMins() > target;) {
+          trimmed = false;
+          for (var i = entries.length - 1; i >= 0 && leftMins() > target; i--) {
+            if (entries[i].completed) continue;
+            final ex = entries[i].exercise;
+            if (!ex.isCardio && ex.sets > minSets) {
+              entries[i].exercise = ex.copyWith(sets: ex.sets - 1);
+              trimmed = changed = true;
+            } else if (minSets == 1 && ex.isCardio && ex.cardioMinutes > 5) {
+              final next = (ex.cardioMinutes - (leftMins() - target)).clamp(
+                5,
+                ex.cardioMinutes,
+              );
+              if (next < ex.cardioMinutes) {
+                entries[i].exercise = ex.copyWith(
+                  repsMin: next,
+                  repsMax: next,
+                  targetDurationSeconds: next * 60,
+                );
+                trimmed = changed = true;
+              }
+            }
+          }
+        }
+      }
+      return changed;
+    }
+
     switch (effectiveType) {
       case 'shorten':
-        final target = (explicitShortenMinutes ?? 20).clamp(5, 180);
+        final target =
+            (explicitShortenMinutes ??
+                    (inheritedMaxMinutes != null && inheritedMaxMinutes < 20
+                        ? inheritedMaxMinutes
+                        : 20))
+                .clamp(5, 180);
         final hasDone = entries.any((e) => e.completed);
-        int uncompletedCount() => entries.where((e) => !e.completed).length;
-        int leftMins() => estimatePlanMinutes([
-          for (final entry in entries)
-            if (!entry.completed) entry.exercise,
-        ]);
         final beforeMins = leftMins();
         if (uncompletedCount() <= 0 || beforeMins <= target) {
           if (entries.isEmpty) {
@@ -723,62 +883,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           }
           break;
         }
-        var changed = false;
-        // Drop uncompleted cardio from the back first if strength remains, then
-        // trim sets, then drop uncompleted items from the back across all slots
-        // while keeping every completed slot and at least one uncompleted slot.
-        for (var i = entries.length - 1; i >= 0 && leftMins() > target; i--) {
-          if (!entries[i].completed &&
-              entries[i].exercise.isCardio &&
-              uncompletedCount() > 1 &&
-              entries.any((e) => !e.completed && !e.exercise.isCardio)) {
-            entries.removeAt(i);
-            changed = true;
-          }
-        }
-        for (final minSets in const [2, 1]) {
-          for (
-            var i = entries.length - 1;
-            minSets == 1 &&
-                i >= 0 &&
-                uncompletedCount() > 1 &&
-                leftMins() > target;
-            i--
-          ) {
-            if (!entries[i].completed) {
-              entries.removeAt(i);
-              changed = true;
-            }
-          }
-          for (var trimmed = true; trimmed && leftMins() > target;) {
-            trimmed = false;
-            for (
-              var i = entries.length - 1;
-              i >= 0 && leftMins() > target;
-              i--
-            ) {
-              if (entries[i].completed) continue;
-              final ex = entries[i].exercise;
-              if (!ex.isCardio && ex.sets > minSets) {
-                entries[i].exercise = ex.copyWith(sets: ex.sets - 1);
-                trimmed = changed = true;
-              } else if (minSets == 1 && ex.isCardio && ex.cardioMinutes > 5) {
-                final next = (ex.cardioMinutes - (leftMins() - target)).clamp(
-                  5,
-                  ex.cardioMinutes,
-                );
-                if (next < ex.cardioMinutes) {
-                  entries[i].exercise = ex.copyWith(
-                    repsMin: next,
-                    repsMax: next,
-                    targetDurationSeconds: next * 60,
-                  );
-                  trimmed = changed = true;
-                }
-              }
-            }
-          }
-        }
+        final changed = shrinkUncompletedToBudget(target);
         final afterMins = leftMins();
         if (!changed) {
           if (preSanitize.modified) {
@@ -905,6 +1010,12 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         message = entries.isEmpty ? '当前安全条件与偏好下暂无可保留的动作。' : '已根据你的反馈重新整理剩余训练。';
     }
 
+    // Enforce inherited session time cap on non-shorten adjustments without
+    // converting the operation into a shorten request or altering completed slots.
+    if (effectiveType != 'shorten' && nextSessionMaxMinutes != null) {
+      shrinkUncompletedToBudget(nextSessionMaxMinutes);
+    }
+
     final finalExercises = [for (final entry in entries) entry.exercise];
     return current.copyWith(
       title: title,
@@ -912,6 +1023,10 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       estimatedMinutes: estimatePlanMinutes(finalExercises),
       exercises: finalExercises,
       source: 'local_fallback',
+      sessionAvoidedFocus: mergedSessionAvoidedFocus,
+      sessionBlockedRiskTags: mergedSessionBlockedRiskTags,
+      sessionMaxMinutes: nextSessionMaxMinutes,
+      clearSessionMaxMinutes: nextSessionMaxMinutes == null,
     );
   }
 

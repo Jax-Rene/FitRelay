@@ -483,21 +483,61 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         .map((e) => e.toString())
         .toList();
     final avoidRunning = hasAvoidRunningInPreferences(preferences);
+    final explicitCardio =
+        !parsed.avoidedFocus.contains('cardio') &&
+        parsed.wantedFocus.contains('cardio');
+    final profileAvoidsCardio =
+        hasAvoidCardioInPreferences(preferences) ||
+        constraints.any(isAvoidCardioPreference);
+    final effectiveAvoidCardio =
+        parsed.avoidedFocus.contains('cardio') ||
+        (profileAvoidsCardio && !explicitCardio);
+    if (explicitCardio && profileAvoidsCardio) {
+      final adjustedPrefs = preferences
+          .where((p) => p != 'avoid_cardio')
+          .toList();
+      if (adjustedPrefs.isEmpty) {
+        adjustedPrefs.add('balanced_full_body');
+      }
+      profileContext['preferences'] = adjustedPrefs.take(30).toList();
+    }
+    final sessionAvoidedFocus = normalizeSessionAvoidedFocus(
+      parsed.avoidedFocus,
+    );
+    final sessionBlockedRiskTags = normalizeSessionBlockedRiskTags(
+      parsed.painAreas,
+    );
+    final sessionMaxMinutes = normalizeSessionMaxMinutes(
+      parsed.availableMinutes,
+    );
+    final effectiveAvoidedFocus = <String>[
+      ...sessionAvoidedFocus,
+      if (effectiveAvoidCardio && !sessionAvoidedFocus.contains('cardio'))
+        'cardio',
+    ];
+    final blockedTags = normalizeAreaToRiskTags([
+      ...constraints,
+      ...sessionBlockedRiskTags,
+    ]);
+    final avoidedMuscles = normalizeMusclesForAreas(effectiveAvoidedFocus);
 
-    final frequent = exercisePrefs.frequentSlugsOrdered
-        .where(
-          (slug) =>
-              (!homeOnly || isHomeBodyweightExerciseSlug(slug)) &&
-              (!avoidRunning || !isRunningText(slug)),
-        )
-        .toList();
+    final frequent = exercisePrefs.frequentSlugsOrdered.where((slug) {
+      if (homeOnly && !isHomeBodyweightExerciseSlug(slug)) return false;
+      if (avoidRunning && isRunningText(slug)) return false;
+      final muscle = isCardioExercise(slug) ? '有氧' : muscleForExercise(slug);
+      if (avoidedMuscles.contains(muscle)) return false;
+      if (blockedTags.intersection(riskTagsForSlug(slug)).isNotEmpty) {
+        return false;
+      }
+      return true;
+    }).toList();
 
     final candidateSlugs = selectCandidateExerciseSlugs(
       avoidedAreas: parsed.painAreas.toSet(),
       constraints: constraints,
       preferences: preferences,
       wantedFocus: parsed.wantedFocus,
-      avoidedFocus: parsed.avoidedFocus,
+      avoidedFocus: effectiveAvoidedFocus,
       frequentSlugs: frequent.toSet(),
       dislikedSlugs: exercisePrefs.dislikedSlugs,
       homeOnly: homeOnly,
@@ -607,11 +647,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       final violation = _planViolationKind(
         hydrated,
         dislikedSlugs: exercisePrefs.dislikedSlugs,
-        blockedTags: normalizeAreaToRiskTags([
-          ...constraints,
-          ...parsed.painAreas,
-        ]),
-        avoidedMuscles: normalizeMusclesForAreas(parsed.avoidedFocus),
+        blockedTags: blockedTags,
+        avoidedMuscles: avoidedMuscles,
         homeOnly: homeOnly,
         avoidRunning: avoidRunning,
         maxMinutes: parsed.availableMinutes,
@@ -637,7 +674,13 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
               coachMessage: '结合你今天的时间与状态，先以稳定可控的动作找到发力节奏，每组留有余力。',
             )
           : hydrated;
-      return WorkoutPlanResult(sanitized);
+      return WorkoutPlanResult(
+        sanitized.copyWith(
+          sessionAvoidedFocus: sessionAvoidedFocus,
+          sessionBlockedRiskTags: sessionBlockedRiskTags,
+          sessionMaxMinutes: sessionMaxMinutes,
+        ),
+      );
     } catch (error) {
       // Do not swallow server-reported 401 login-expired errors into a fake plan.
       if (serverResponded && error is ApiException && error.statusCode == 401) {
@@ -872,15 +915,24 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final parsedRaw = (rawText != null && rawText.trim().isNotEmpty)
         ? CheckInParser.parse(rawText)
         : null;
-    final avoidedAreas = <String>{
+    final thisAvoidedAreas = <String>{
       if (avoidArea != null && avoidArea.trim().isNotEmpty) avoidArea.trim(),
       ...?parsedRaw?.painAreas,
     };
-    final avoidedFocus = <String>[
+    final thisAvoidedFocus = <String>[
       if (avoidArea != null && avoidArea.trim().isNotEmpty)
         ...CheckInParser.parse('不练${avoidArea.trim()}').avoidedFocus,
       ...?parsedRaw?.avoidedFocus,
+      if (rawText != null && isAvoidCardioPreference(rawText)) 'cardio',
     ];
+    final mergedSessionAvoidedFocus = normalizeSessionAvoidedFocus([
+      ...current.sessionAvoidedFocus,
+      ...thisAvoidedFocus,
+    ]);
+    final mergedSessionBlockedRiskTags = normalizeSessionBlockedRiskTags([
+      ...current.sessionBlockedRiskTags,
+      ...thisAvoidedAreas,
+    ]);
     final constraints = <String>{
       if (profileModel.limitation != '暂无' && profileModel.limitation.isNotEmpty)
         profileModel.limitation,
@@ -890,36 +942,56 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     };
     final blockedTags = normalizeAreaToRiskTags([
       ...constraints,
-      ...avoidedAreas,
+      ...mergedSessionBlockedRiskTags,
     ]);
-    final avoidedMuscles = normalizeMusclesForAreas(avoidedFocus);
     final preferences = collectProfilePreferences(profileModel, memories);
     final avoidRunning =
         hasAvoidRunningInPreferences(preferences) ||
         (rawText != null && isAvoidRunningPreference(rawText));
+    final profileAvoidsCardio =
+        hasAvoidCardioInPreferences(preferences) ||
+        constraints.any(isAvoidCardioPreference);
+    final explicitCardioInAdjust =
+        !mergedSessionAvoidedFocus.contains('cardio') &&
+        (parsedRaw?.wantedFocus.contains('cardio') ?? false);
+    final effectiveAvoidCardio =
+        mergedSessionAvoidedFocus.contains('cardio') ||
+        (profileAvoidsCardio && !explicitCardioInAdjust);
+    final effectiveAvoidedFocus = <String>[
+      ...mergedSessionAvoidedFocus,
+      if (effectiveAvoidCardio && !mergedSessionAvoidedFocus.contains('cardio'))
+        'cardio',
+    ];
+    final avoidedMuscles = normalizeMusclesForAreas(effectiveAvoidedFocus);
     final candidatePreferences =
         avoidRunning && !preferences.contains('avoid_running')
         ? [...preferences, 'avoid_running']
         : preferences;
-    final effectiveMaxMinutes = resolveAdjustmentMaxMinutes(
+    final explicitMaxMinutes = resolveAdjustmentMaxMinutes(
       type: type,
       remainingMinutes: remainingMinutes,
       rawText: rawText,
     );
-    final isShortenRequest = type == 'shorten' || effectiveMaxMinutes != null;
-    final frequent = exercisePrefs.frequentSlugsOrdered
-        .where(
-          (slug) =>
-              (!homeOnly || isHomeBodyweightExerciseSlug(slug)) &&
-              (!avoidRunning || !isRunningText(slug)),
-        )
-        .toList();
+    final nextSessionMaxMinutes =
+        explicitMaxMinutes ??
+        normalizeSessionMaxMinutes(current.sessionMaxMinutes);
+    final isShortenRequest = type == 'shorten' || explicitMaxMinutes != null;
+    final frequent = exercisePrefs.frequentSlugsOrdered.where((slug) {
+      if (homeOnly && !isHomeBodyweightExerciseSlug(slug)) return false;
+      if (avoidRunning && isRunningText(slug)) return false;
+      final muscle = isCardioExercise(slug) ? '有氧' : muscleForExercise(slug);
+      if (avoidedMuscles.contains(muscle)) return false;
+      if (blockedTags.intersection(riskTagsForSlug(slug)).isNotEmpty) {
+        return false;
+      }
+      return true;
+    }).toList();
     final candidateSlugs = selectCandidateExerciseSlugs(
-      avoidedAreas: avoidedAreas,
+      avoidedAreas: {...thisAvoidedAreas, ...mergedSessionBlockedRiskTags},
       constraints: constraints,
       preferences: candidatePreferences,
       wantedFocus: const [],
-      avoidedFocus: avoidedFocus,
+      avoidedFocus: effectiveAvoidedFocus,
       frequentSlugs: frequent.toSet(),
       dislikedSlugs: exercisePrefs.dislikedSlugs,
       homeOnly: homeOnly,
@@ -965,7 +1037,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
               body: jsonEncode({
                 'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
                 'catalog_version': 2,
-                'current_plan': current.toJson(),
+                'current_plan': current.toJson(includeLocal: false),
                 'completed_item_ids': completedItemIds,
                 'exercise_capabilities': _buildApiCapabilities(
                   capabilities,
@@ -983,7 +1055,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                 'available_exercise_slugs': candidateSlugs,
                 'adjustment': {
                   'type': type,
-                  'remaining_minutes': ?effectiveMaxMinutes,
+                  'remaining_minutes': ?explicitMaxMinutes,
                   'target_item_id': ?targetItemId,
                   if (avoidArea != null && avoidArea.isNotEmpty)
                     'avoid_area': avoidArea,
@@ -1023,11 +1095,18 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
             avoidedMuscles: avoidedMuscles,
             homeOnly: homeOnly,
             avoidRunning: avoidRunning,
-            maxMinutes: effectiveMaxMinutes,
+            maxMinutes: nextSessionMaxMinutes,
             checkNominalMinutes: preservedCompletedSlots.isEmpty,
             skip: (i, _) => preservedCompletedSlots.contains(i),
           );
-          if (violation == null) return hydrated;
+          if (violation == null) {
+            return hydrated.copyWith(
+              sessionAvoidedFocus: mergedSessionAvoidedFocus,
+              sessionBlockedRiskTags: mergedSessionBlockedRiskTags,
+              sessionMaxMinutes: nextSessionMaxMinutes,
+              clearSessionMaxMinutes: nextSessionMaxMinutes == null,
+            );
+          }
           fallbackKind = violation;
         } else {
           fallbackKind = 'rule';
@@ -1055,15 +1134,20 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       current,
       WorkoutAdjustmentRequest(
         type: type,
-        remainingMinutes: effectiveMaxMinutes ?? remainingMinutes,
+        remainingMinutes: explicitMaxMinutes ?? remainingMinutes,
         targetItemId: targetItemId,
         avoidArea: avoidArea,
         rawText: rawText,
         homeOnly: homeOnly,
         avoidRunning: avoidRunning,
+        avoidCardio: effectiveAvoidCardio,
       ),
       completedExerciseIndices: effectiveCompletedIndices,
-      constraints: {...constraints, ...avoidedAreas},
+      constraints: {
+        ...constraints,
+        ...thisAvoidedAreas,
+        ...mergedSessionBlockedRiskTags,
+      },
       capabilities: capabilities,
       exercisePresets: exercisePresets,
       frequentSlugs: frequent.toSet(),
@@ -1071,6 +1155,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     );
     return adjusted.copyWith(
       fallbackNotice: _localPlanNotice(fallbackKind, isAdjust: true),
+      sessionAvoidedFocus: mergedSessionAvoidedFocus,
+      sessionBlockedRiskTags: mergedSessionBlockedRiskTags,
+      sessionMaxMinutes: nextSessionMaxMinutes,
+      clearSessionMaxMinutes: nextSessionMaxMinutes == null,
     );
   }
 

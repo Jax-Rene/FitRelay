@@ -131,7 +131,8 @@ class WorkoutExercise {
           (blockType == 'cardio' ? 1 : defaultStrengthSets),
       repsMin: (json['reps_min'] as num?)?.toInt() ?? repsMinDefault,
       repsMax: (json['reps_max'] as num?)?.toInt() ?? repsMaxDefault,
-      restSeconds: (json['rest_seconds'] as num?)?.toInt() ??
+      restSeconds:
+          (json['rest_seconds'] as num?)?.toInt() ??
           (blockType == 'cardio' ? 0 : 90),
       loadKg: (json['suggested_load_kg'] as num?)?.toDouble() ?? 0,
       cue: json['cue'] as String? ?? '',
@@ -149,6 +150,92 @@ class WorkoutExercise {
   }
 }
 
+const Set<String> _canonicalSessionFocusCodes = {
+  'chest',
+  'back',
+  'legs',
+  'shoulders',
+  'arms',
+  'biceps',
+  'triceps',
+  'core',
+  'cardio',
+};
+
+const Map<String, String> _sessionFocusAliases = {
+  'chest': 'chest',
+  '胸': 'chest',
+  '胸部': 'chest',
+  '胸肌': 'chest',
+  'back': 'back',
+  '背': 'back',
+  '背部': 'back',
+  '背肌': 'back',
+  'legs': 'legs',
+  'lower_body': 'legs',
+  '腿': 'legs',
+  '腿部': 'legs',
+  '下肢': 'legs',
+  'shoulders': 'shoulders',
+  '肩': 'shoulders',
+  '肩部': 'shoulders',
+  '肩膀': 'shoulders',
+  'arms': 'arms',
+  '手臂': 'arms',
+  'biceps': 'biceps',
+  '二头': 'biceps',
+  'triceps': 'triceps',
+  '三头': 'triceps',
+  'core': 'core',
+  '核心': 'core',
+  '腹': 'core',
+  '腹部': 'core',
+  '腹肌': 'core',
+  'cardio': 'cardio',
+  '有氧': 'cardio',
+};
+
+const Set<String> _canonicalSessionRiskTags = {
+  'lower_back_load',
+  'knee_stress',
+  'shoulder_overhead',
+  'wrist_load',
+};
+
+/// Normalizes explicit avoided focus inputs into canonical focus codes so raw
+/// user text is never persisted in local plan context.
+List<String> normalizeSessionAvoidedFocus(Iterable<String> rawCodes) {
+  final normalized = <String>[];
+  final seen = <String>{};
+  for (final raw in rawCodes) {
+    final key = raw.trim().toLowerCase();
+    final canonical = _sessionFocusAliases[key];
+    if (canonical != null &&
+        _canonicalSessionFocusCodes.contains(canonical) &&
+        seen.add(canonical)) {
+      normalized.add(canonical);
+    }
+  }
+  return normalized;
+}
+
+/// Normalizes temporary discomfort areas or risk tags into canonical risk tags.
+List<String> normalizeSessionBlockedRiskTags(Iterable<String> rawAreasOrTags) {
+  final tags = normalizeAreaToRiskTags(rawAreasOrTags);
+  return [
+    for (final tag in tags)
+      if (_canonicalSessionRiskTags.contains(tag)) tag,
+  ];
+}
+
+/// Normalizes an optional session minute cap into a valid positive range.
+int? normalizeSessionMaxMinutes(num? rawMinutes) {
+  if (rawMinutes == null || !rawMinutes.isFinite) return null;
+  final value = rawMinutes.round();
+  if (value <= 0) return null;
+  return value.clamp(5, 180);
+}
+
 class WorkoutPlan {
   const WorkoutPlan({
     required this.id,
@@ -161,6 +248,9 @@ class WorkoutPlan {
     this.sessionType = 'full_body',
     this.intensityGuidance = '',
     this.fallbackNotice,
+    this.sessionAvoidedFocus = const [],
+    this.sessionBlockedRiskTags = const [],
+    this.sessionMaxMinutes,
   });
 
   final String id;
@@ -173,6 +263,10 @@ class WorkoutPlan {
   final String sessionType;
   final String intensityGuidance;
   final String? fallbackNotice;
+  // Local-only session context persisted in cache and excluded from HTTP payloads.
+  final List<String> sessionAvoidedFocus;
+  final List<String> sessionBlockedRiskTags;
+  final int? sessionMaxMinutes;
 
   WorkoutPlan copyWith({
     String? id,
@@ -185,6 +279,10 @@ class WorkoutPlan {
     String? sessionType,
     String? intensityGuidance,
     String? fallbackNotice,
+    List<String>? sessionAvoidedFocus,
+    List<String>? sessionBlockedRiskTags,
+    int? sessionMaxMinutes,
+    bool clearSessionMaxMinutes = false,
   }) => WorkoutPlan(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -196,35 +294,122 @@ class WorkoutPlan {
     sessionType: sessionType ?? this.sessionType,
     intensityGuidance: intensityGuidance ?? this.intensityGuidance,
     fallbackNotice: fallbackNotice ?? this.fallbackNotice,
+    sessionAvoidedFocus: sessionAvoidedFocus == null
+        ? this.sessionAvoidedFocus
+        : normalizeSessionAvoidedFocus(sessionAvoidedFocus),
+    sessionBlockedRiskTags: sessionBlockedRiskTags == null
+        ? this.sessionBlockedRiskTags
+        : normalizeSessionBlockedRiskTags(sessionBlockedRiskTags),
+    sessionMaxMinutes: clearSessionMaxMinutes
+        ? null
+        : (sessionMaxMinutes == null
+              ? this.sessionMaxMinutes
+              : normalizeSessionMaxMinutes(sessionMaxMinutes)),
   );
 
-  Map<String, dynamic> toJson() => {
-    'plan_id': id,
-    'title': title,
-    'session_type': sessionType,
-    'goal_summary': goalSummary,
-    'coach_message': coachMessage,
-    'estimated_minutes': estimatedMinutes,
-    'intensity_guidance': intensityGuidance,
-    'source': source,
-    if (fallbackNotice != null) 'fallback_notice': fallbackNotice,
-    'exercises': exercises.map((item) => item.toJson()).toList(),
-  };
+  Map<String, dynamic> toJson({bool includeLocal = true}) {
+    final avoidedFocus = includeLocal
+        ? normalizeSessionAvoidedFocus(sessionAvoidedFocus)
+        : const <String>[];
+    final blockedRiskTags = includeLocal
+        ? normalizeSessionBlockedRiskTags(sessionBlockedRiskTags)
+        : const <String>[];
+    final maxMinutes = includeLocal
+        ? normalizeSessionMaxMinutes(sessionMaxMinutes)
+        : null;
+    return {
+      'plan_id': id,
+      'title': title,
+      'session_type': sessionType,
+      'goal_summary': goalSummary,
+      'coach_message': coachMessage,
+      'estimated_minutes': estimatedMinutes,
+      'intensity_guidance': intensityGuidance,
+      'source': source,
+      if (fallbackNotice != null) 'fallback_notice': fallbackNotice,
+      'exercises': exercises.map((item) => item.toJson()).toList(),
+      if (includeLocal &&
+          (avoidedFocus.isNotEmpty ||
+              blockedRiskTags.isNotEmpty ||
+              maxMinutes != null))
+        'local_context': {
+          if (avoidedFocus.isNotEmpty) 'avoided_focus': avoidedFocus,
+          if (blockedRiskTags.isNotEmpty) 'blocked_risk_tags': blockedRiskTags,
+          'max_minutes': ?maxMinutes,
+        },
+    };
+  }
 
-  factory WorkoutPlan.fromJson(Map<String, dynamic> json) => WorkoutPlan(
-    id: (json['plan_id'] as String?) ?? 'plan_local',
-    title: (json['title'] as String?) ?? '今日训练',
-    sessionType: (json['session_type'] as String?) ?? 'full_body',
-    goalSummary: (json['goal_summary'] as String?) ?? '',
-    coachMessage: (json['coach_message'] as String?) ?? '',
-    estimatedMinutes: (json['estimated_minutes'] as num?)?.toInt() ?? 40,
-    intensityGuidance: (json['intensity_guidance'] as String?) ?? '',
-    source: (json['source'] as String?) ?? 'local_fallback',
-    fallbackNotice: json['fallback_notice'] as String?,
-    exercises: ((json['exercises'] as List<dynamic>?) ?? const [])
-        .map((item) => WorkoutExercise.fromJson(item as Map<String, dynamic>))
-        .toList(),
-  );
+  static ({
+    List<String> avoidedFocus,
+    List<String> blockedRiskTags,
+    int? maxMinutes,
+  })
+  _parseLocalContext(Object? rawContext) {
+    if (rawContext is! Map) {
+      return (
+        avoidedFocus: const [],
+        blockedRiskTags: const [],
+        maxMinutes: null,
+      );
+    }
+    List<String> readStrings(Object? value) {
+      if (value is! List) return const [];
+      return [
+        for (final item in value)
+          if (item is String) item,
+      ];
+    }
+
+    final avoidedFocus = <String>[];
+    final seenFocus = <String>{};
+    for (final item in readStrings(rawContext['avoided_focus'])) {
+      final code = item.trim().toLowerCase();
+      if (_canonicalSessionFocusCodes.contains(code) && seenFocus.add(code)) {
+        avoidedFocus.add(code);
+      }
+    }
+
+    final blockedRiskTags = <String>[];
+    final seenTags = <String>{};
+    for (final item in readStrings(rawContext['blocked_risk_tags'])) {
+      final tag = item.trim().toLowerCase();
+      if (_canonicalSessionRiskTags.contains(tag) && seenTags.add(tag)) {
+        blockedRiskTags.add(tag);
+      }
+    }
+
+    final rawMax = rawContext['max_minutes'];
+    final maxMinutes = rawMax is num
+        ? normalizeSessionMaxMinutes(rawMax)
+        : null;
+    return (
+      avoidedFocus: avoidedFocus,
+      blockedRiskTags: blockedRiskTags,
+      maxMinutes: maxMinutes,
+    );
+  }
+
+  factory WorkoutPlan.fromJson(Map<String, dynamic> json) {
+    final localContext = _parseLocalContext(json['local_context']);
+    return WorkoutPlan(
+      id: (json['plan_id'] as String?) ?? 'plan_local',
+      title: (json['title'] as String?) ?? '今日训练',
+      sessionType: (json['session_type'] as String?) ?? 'full_body',
+      goalSummary: (json['goal_summary'] as String?) ?? '',
+      coachMessage: (json['coach_message'] as String?) ?? '',
+      estimatedMinutes: (json['estimated_minutes'] as num?)?.toInt() ?? 40,
+      intensityGuidance: (json['intensity_guidance'] as String?) ?? '',
+      source: (json['source'] as String?) ?? 'local_fallback',
+      fallbackNotice: json['fallback_notice'] as String?,
+      exercises: ((json['exercises'] as List<dynamic>?) ?? const [])
+          .map((item) => WorkoutExercise.fromJson(item as Map<String, dynamic>))
+          .toList(),
+      sessionAvoidedFocus: localContext.avoidedFocus,
+      sessionBlockedRiskTags: localContext.blockedRiskTags,
+      sessionMaxMinutes: localContext.maxMinutes,
+    );
+  }
 
   factory WorkoutPlan.fromEnvelope(Map<String, dynamic> json) {
     final plan = json['plan'] as Map<String, dynamic>;
