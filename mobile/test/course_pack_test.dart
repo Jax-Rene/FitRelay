@@ -456,6 +456,121 @@ void main() {
       expect(saved, hasLength(1));
       expect(saved.single.name, '肩背训练');
     });
+
+    testWidgets(
+      'PlanScreen edits cardio duration and syncs built-in title after cancelling cardio',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final store = FitRelayStore();
+        final starter = buildStarterCoursePacks().firstWhere(
+          (p) => p.id == 'builtin_lower_body',
+        );
+        final plan = starter.toWorkoutPlan();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: PlanScreen(plan: plan, store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('下肢力量 + 有氧'), findsOneWidget);
+        expect(find.text('15 分钟 · 稳态有氧'), findsOneWidget);
+
+        // Cardio menu exposes duration editing without strength fields.
+        await tester.tap(find.byTooltip('调整跑步机快走'));
+        await tester.pumpAndSettle();
+        expect(find.text('调整时长'), findsOneWidget);
+        expect(find.text('调整重量或组数'), findsNothing);
+
+        await tester.tap(find.text('调整时长'));
+        await tester.pumpAndSettle();
+        expect(find.text('训练时长'), findsOneWidget);
+        expect(find.text('15 分钟'), findsOneWidget);
+        expect(find.text('训练组数'), findsNothing);
+        expect(find.text('建议重量'), findsNothing);
+        expect(find.textContaining('kg'), findsNothing);
+        expect(find.textContaining('步进'), findsNothing);
+        expect(find.textContaining('组间休息'), findsNothing);
+
+        // Adjust by +1 twice and -1 once -> 16 minutes.
+        await tester.tap(find.byTooltip('增加训练时长'));
+        await tester.tap(find.byTooltip('增加训练时长'));
+        await tester.tap(find.byTooltip('减少训练时长'));
+        await tester.pumpAndSettle();
+        expect(find.text('16 分钟'), findsOneWidget);
+
+        await tester.tap(find.text('保存调整'));
+        await tester.pumpAndSettle();
+        expect(find.text('16 分钟 · 稳态有氧'), findsOneWidget);
+        expect(find.text('下肢力量 + 有氧'), findsOneWidget);
+        expect(await store.loadExercisePresets(), isEmpty);
+
+        // Verify persisted exercise fields via saving current plan snapshot.
+        await tester.tap(find.byTooltip('保存为课程包'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('保存课程包'));
+        await tester.pumpAndSettle();
+        final savedPacks = await store.loadCoursePacks();
+        expect(savedPacks.single.exercises, hasLength(3));
+        final editedCardio = savedPacks.single.exercises.last;
+        expect(editedCardio.itemId, 'item_3');
+        expect(editedCardio.sets, 1);
+        expect(editedCardio.loadKg, 0);
+        expect(editedCardio.restSeconds, 0);
+        expect(editedCardio.targetDurationSeconds, 960);
+        expect(editedCardio.repsMin, 16);
+        expect(editedCardio.repsMax, 16);
+
+        // Verify clamping and itemId preservation on helper directly.
+        final customCardio = editedCardio.copyWith(itemId: 'cardio_custom');
+        final clampedLow = applyCardioDurationMinutes(customCardio, 0);
+        expect(clampedLow.itemId, 'cardio_custom');
+        expect(clampedLow.targetDurationSeconds, 60);
+        expect(clampedLow.repsMin, 1);
+        expect(clampedLow.repsMax, 1);
+        final clampedHigh = applyCardioDurationMinutes(customCardio, 240);
+        expect(clampedHigh.targetDurationSeconds, 10800);
+        expect(clampedHigh.repsMin, 180);
+        expect(clampedHigh.repsMax, 180);
+
+        ScaffoldMessenger.of(
+          tester.element(find.byType(PlanScreen)),
+        ).hideCurrentSnackBar();
+        await tester.pumpAndSettle();
+
+        // Removing the last cardio exercise updates built-in title without
+        // mutating the starter course pack or custom titles.
+        await tester.scrollUntilVisible(
+          find.text('取消有氧'),
+          150,
+          scrollable: find.descendant(
+            of: find.byType(PlanScreen),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('取消有氧'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('跑步机快走'), findsNothing);
+        expect(find.text('下肢力量 + 有氧'), findsNothing);
+        expect(find.text('下肢力量训练'), findsOneWidget);
+        expect(
+          buildStarterCoursePacks()
+              .firstWhere((p) => p.id == 'builtin_lower_body')
+              .name,
+          '下肢力量 + 有氧',
+        );
+        await tester.ensureVisible(find.text('＋ 有氧'));
+        await tester.tap(find.text('＋ 有氧'));
+        await tester.pumpAndSettle();
+        expect(find.text('下肢力量 + 有氧'), findsOneWidget);
+      },
+    );
   });
 
   group('Avoid-cardio constraint workout start guard', () {
@@ -647,6 +762,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('取消有氧'));
         await tester.pumpAndSettle();
+        expect(find.text('旧下肢有氧'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('plan_slide_start_button')));
         await tester.pumpAndSettle();
         expect(find.byType(WorkoutScreen), findsOneWidget);

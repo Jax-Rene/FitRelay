@@ -49,6 +49,44 @@ String workoutStartCardioConflictMessage(WorkoutStartCardioConflict conflict) =>
         '$workoutStartCardioConflictNotice请先添加其他动作，再取消有氧。',
     };
 
+// Preserve custom names, even if a user happened to use a template title.
+String _titleForExercises(WorkoutPlan plan, bool includesCardio) {
+  if (plan.id.startsWith('pack_builtin_lower_body_') &&
+      (plan.title == '下肢力量 + 有氧' || plan.title == '下肢力量训练')) {
+    return includesCardio ? '下肢力量 + 有氧' : '下肢力量训练';
+  }
+  if (plan.sessionType == 'course_pack' || plan.source == 'course_pack') {
+    return plan.title;
+  }
+  if (plan.title == '力量 + 有氧训练' ||
+      plan.title == '有氧训练' ||
+      plan.title == '力量训练') {
+    if (!includesCardio) return '力量训练';
+    return plan.exercises.every((exercise) => exercise.isCardio)
+        ? '有氧训练'
+        : '力量 + 有氧训练';
+  }
+  return plan.title;
+}
+
+/// Updates a cardio exercise's target duration in minutes (1..180) while
+/// keeping its itemId and canonical cardio fields intact.
+WorkoutExercise applyCardioDurationMinutes(
+  WorkoutExercise exercise,
+  int minutes,
+) {
+  final clamped = minutes.clamp(1, 180);
+  return exercise.copyWith(
+    sets: 1,
+    repsMin: clamped,
+    repsMax: clamped,
+    targetDurationSeconds: clamped * 60,
+    restSeconds: 0,
+    loadKg: 0,
+    loadBasis: 'explore',
+  );
+}
+
 /// Direction B ("专注教练" Focus Coach) Plan Screen:
 /// - Vertical timeline with per-exercise estimated minutes
 /// - "为什么这样排" rationale card
@@ -159,9 +197,18 @@ class _PlanScreenState extends State<PlanScreen> {
 
   void _updatePlan(WorkoutPlan next) {
     final hadExercises = _plan.exercises.isNotEmpty;
-    setState(() => _plan = next);
-    if (next.exercises.isNotEmpty) {
-      unawaited(_store.saveTodayCachedPlan(next));
+    final hadCardio = _plan.exercises.any((exercise) => exercise.isCardio);
+    final hasCardio = next.exercises.any((exercise) => exercise.isCardio);
+    var updated = next;
+    if (hadCardio != hasCardio && next.exercises.isNotEmpty) {
+      final syncedTitle = _titleForExercises(next, hasCardio);
+      if (syncedTitle != next.title) {
+        updated = next.copyWith(title: syncedTitle);
+      }
+    }
+    setState(() => _plan = updated);
+    if (updated.exercises.isNotEmpty) {
+      unawaited(_store.saveTodayCachedPlan(updated));
     } else if (hadExercises) {
       unawaited(_store.clearTodayCachedPlan());
     }
@@ -1396,7 +1443,7 @@ class _TimelineExerciseRow extends StatelessWidget {
               ),
               ListTile(
                 leading: Icon(Icons.tune_rounded, color: c.textSecondary),
-                title: const Text('调整重量或组数'),
+                title: Text(exercise.isCardio ? '调整时长' : '调整重量或组数'),
                 subtitle: Text(exercise.isCardio ? '只修改这个动作' : '会记住重量、组数和组间休息'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _openAdjustment(context, sheetContext),
@@ -1441,6 +1488,8 @@ class _TimelineExerciseRow extends StatelessWidget {
     BuildContext sheetContext,
   ) async {
     Navigator.pop(sheetContext);
+    final isCardio = exercise.isCardio;
+    var minutes = exercise.cardioMinutes;
     var sets = exercise.sets;
     var load = exercise.loadKg;
     var step = load < 20 ? 2.5 : 5.0;
@@ -1464,7 +1513,7 @@ class _TimelineExerciseRow extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-                if (!exercise.isCardio) ...[
+                if (!isCardio) ...[
                   const SizedBox(height: 4),
                   Text(
                     '保存后会记住此动作的重量、组数和组间休息',
@@ -1472,34 +1521,46 @@ class _TimelineExerciseRow extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 16),
-                _AdjustmentRow(
-                  label: '训练组数',
-                  value: '$sets 组',
-                  onMinus: () =>
-                      setSheetState(() => sets = (sets - 1).clamp(1, 8)),
-                  onPlus: () =>
-                      setSheetState(() => sets = (sets + 1).clamp(1, 8)),
-                ),
-                const SizedBox(height: 10),
-                _AdjustmentRow(
-                  label: '建议重量',
-                  value: '${_formatWeight(load)} kg',
-                  onMinus: () =>
-                      setSheetState(() => load = (load - step).clamp(0, 500)),
-                  onPlus: () => setSheetState(() => load += step),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  children: [1.0, 2.5, 5.0].map((candidate) {
-                    return ChoiceChip(
-                      label: Text('步进 ${_formatWeight(candidate)} kg'),
-                      selected: step == candidate,
-                      onSelected: (_) => setSheetState(() => step = candidate),
-                    );
-                  }).toList(),
-                ),
-                if (!exercise.isCardio) ...[
+                if (isCardio)
+                  _AdjustmentRow(
+                    label: '训练时长',
+                    value: '$minutes 分钟',
+                    onMinus: () => setSheetState(
+                      () => minutes = (minutes - 1).clamp(1, 180),
+                    ),
+                    onPlus: () => setSheetState(
+                      () => minutes = (minutes + 1).clamp(1, 180),
+                    ),
+                  )
+                else ...[
+                  _AdjustmentRow(
+                    label: '训练组数',
+                    value: '$sets 组',
+                    onMinus: () =>
+                        setSheetState(() => sets = (sets - 1).clamp(1, 8)),
+                    onPlus: () =>
+                        setSheetState(() => sets = (sets + 1).clamp(1, 8)),
+                  ),
+                  const SizedBox(height: 10),
+                  _AdjustmentRow(
+                    label: '建议重量',
+                    value: '${_formatWeight(load)} kg',
+                    onMinus: () =>
+                        setSheetState(() => load = (load - step).clamp(0, 500)),
+                    onPlus: () => setSheetState(() => load += step),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    children: [1.0, 2.5, 5.0].map((candidate) {
+                      return ChoiceChip(
+                        label: Text('步进 ${_formatWeight(candidate)} kg'),
+                        selected: step == candidate,
+                        onSelected: (_) =>
+                            setSheetState(() => step = candidate),
+                      );
+                    }).toList(),
+                  ),
                   const SizedBox(height: 14),
                   Text(
                     '组间休息 · $restSeconds 秒',
@@ -1528,12 +1589,14 @@ class _TimelineExerciseRow extends StatelessWidget {
                 FilledButton(
                   onPressed: () => Navigator.pop(
                     context,
-                    exercise.copyWith(
-                      sets: sets,
-                      loadKg: load,
-                      loadBasis: load > 0 ? 'user_input' : 'explore',
-                      restSeconds: exercise.isCardio ? 0 : restSeconds,
-                    ),
+                    isCardio
+                        ? applyCardioDurationMinutes(exercise, minutes)
+                        : exercise.copyWith(
+                            sets: sets,
+                            loadKg: load,
+                            loadBasis: load > 0 ? 'user_input' : 'explore',
+                            restSeconds: restSeconds,
+                          ),
                   ),
                   child: const Text('保存调整'),
                 ),
@@ -1758,7 +1821,11 @@ class _AdjustmentRow extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
         ),
-        IconButton(onPressed: onMinus, icon: const Icon(Icons.remove)),
+        IconButton(
+          tooltip: '减少$label',
+          onPressed: onMinus,
+          icon: const Icon(Icons.remove),
+        ),
         SizedBox(
           width: 72,
           child: Text(
@@ -1770,7 +1837,11 @@ class _AdjustmentRow extends StatelessWidget {
             ),
           ),
         ),
-        IconButton(onPressed: onPlus, icon: const Icon(Icons.add)),
+        IconButton(
+          tooltip: '增加$label',
+          onPressed: onPlus,
+          icon: const Icon(Icons.add),
+        ),
       ],
     ),
   );
