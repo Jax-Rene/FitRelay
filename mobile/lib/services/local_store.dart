@@ -41,7 +41,13 @@ class FitRelayStore {
   static const _dirtyMemoriesKey = 'dirty_coach_memories_v1';
   static const _deletedMemoriesKey = 'deleted_coach_memories_v1';
   static const _todayCachedPlanKey = 'today_cached_plan_v1';
-  static const _weatherSyncEnabledKey = 'weather_sync_enabled_v1';
+  static const weatherSyncEnabledKey = 'weather_sync_enabled_v1';
+  static const environmentCacheKeys = [
+    'environment_location',
+    'environment_weather',
+    'environment_humidity',
+    'environment_updated_at_ms',
+  ];
   static const healthCloudSharingEnabledKey = 'health_cloud_sharing_enabled_v1';
   static const _promptedUpdateCodeKey = 'prompted_update_version_code_v1';
 
@@ -115,10 +121,21 @@ class FitRelayStore {
     );
   }
 
+  static String _normalizeLimitation(String? value) {
+    final trimmed = value?.trim() ?? '';
+    return trimmed.isEmpty ? '暂无' : trimmed;
+  }
+
   Future<void> saveProfile(UserProfile profile) async {
-    final prefs = await AccountPreferences.resolve();
-    if (!prefs.canWrite || !prefs.isStillActive()) return;
-    await Future.wait([
+    final startEpoch = AccountPreferences.currentEpoch;
+    final rawPrefs = await SharedPreferences.getInstance();
+    if (startEpoch != AccountPreferences.currentEpoch) return;
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    final limitationChanged =
+        _normalizeLimitation(prefs.getString('profile_limitation')) !=
+        _normalizeLimitation(profile.limitation);
+    final results = await Future.wait([
       prefs.setString('profile_sex', profile.sex),
       prefs.setInt(
         'profile_birthday_ms',
@@ -132,6 +149,19 @@ class FitRelayStore {
       prefs.setString('profile_coaching_tone', profile.coachingTone),
       prefs.setString('profile_note', profile.spokenIntroduction ?? ''),
     ]);
+    if (results.any((saved) => !saved) ||
+        startEpoch != AccountPreferences.currentEpoch ||
+        !prefs.isStillActive(rawPrefs)) {
+      return;
+    }
+    if (limitationChanged) {
+      await prefs.remove(_todayCachedPlanKey);
+    }
+    if (startEpoch != AccountPreferences.currentEpoch ||
+        !prefs.isStillActive(rawPrefs)) {
+      return;
+    }
+    revision.value++;
   }
 
   List<CoachMemory> _loadMemoriesFrom(AccountPreferences prefs) {
@@ -514,24 +544,38 @@ class FitRelayStore {
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   Future<void> saveTodayCachedPlan(WorkoutPlan plan, {DateTime? now}) async {
+    final epoch = AccountPreferences.currentEpoch;
     final prefs = await AccountPreferences.resolve();
+    if (epoch != AccountPreferences.currentEpoch) return;
     if (!prefs.canWrite || !prefs.isStillActive()) return;
     final day = _dayStamp(now ?? DateTime.now());
-    await prefs.setString(
+    final limit = _normalizeLimitation(prefs.getString('profile_limitation'));
+    final saved = await prefs.setString(
       _todayCachedPlanKey,
-      jsonEncode({'day': day, 'plan': plan.toJson()}),
+      jsonEncode({'day': day, 'limitation': limit, 'plan': plan.toJson()}),
     );
+    if (!saved || epoch != AccountPreferences.currentEpoch) return;
+    if (!prefs.isStillActive()) return;
     revision.value++;
   }
 
   Future<WorkoutPlan?> loadTodayCachedPlan({DateTime? now}) async {
+    final epoch = AccountPreferences.currentEpoch;
     final prefs = await AccountPreferences.resolve();
-    final raw = prefs.getString(_todayCachedPlanKey);
-    if (raw == null || raw.isEmpty) return null;
+    if (epoch != AccountPreferences.currentEpoch || !prefs.isStillActive()) {
+      return null;
+    }
     try {
+      final raw = prefs.getString(_todayCachedPlanKey);
+      if (raw == null || raw.isEmpty) return null;
       final map = jsonDecode(raw) as Map<String, dynamic>;
       final expectedDay = _dayStamp(now ?? DateTime.now());
       if (map['day'] != expectedDay) return null;
+      final limit = _normalizeLimitation(prefs.getString('profile_limitation'));
+      final cached = map['limitation'];
+      // Legacy caches without a limitation tag are only valid when unset.
+      if (map.containsKey('limitation') && cached is! String) return null;
+      if (_normalizeLimitation(cached as String?) != limit) return null;
       final planJson = map['plan'];
       if (planJson is! Map<String, dynamic>) return null;
       final plan = WorkoutPlan.fromJson(planJson);
@@ -552,14 +596,45 @@ class FitRelayStore {
 
   Future<bool> loadWeatherSyncEnabled() async {
     final prefs = await AccountPreferences.resolve();
-    return prefs.getBool(_weatherSyncEnabledKey) ?? false;
+    return prefs.getBool(weatherSyncEnabledKey) ?? false;
   }
 
-  Future<void> saveWeatherSyncEnabled(bool enabled) async {
-    final prefs = await AccountPreferences.resolve();
-    if (!prefs.canWrite || !prefs.isStillActive()) return;
-    await prefs.setBool(_weatherSyncEnabledKey, enabled);
-    revision.value++;
+  Future<bool> saveWeatherSyncEnabled(
+    bool enabled, {
+    int? expectedEpoch,
+  }) async {
+    final startEpoch = expectedEpoch ?? AccountPreferences.currentEpoch;
+    bool stale() => startEpoch != AccountPreferences.currentEpoch;
+    if (stale()) return false;
+    try {
+      final rawPrefs = await SharedPreferences.getInstance();
+      if (stale()) return false;
+      final prefs = await AccountPreferences.resolve(rawPrefs);
+      if (stale() || !prefs.canWrite || !prefs.isStillActive(rawPrefs)) {
+        return false;
+      }
+      var saved = false;
+      try {
+        saved = await prefs.setBool(weatherSyncEnabledKey, enabled);
+      } finally {
+        if (!saved) await rawPrefs.reload();
+      }
+      if (!saved || stale() || !prefs.isStillActive(rawPrefs)) return false;
+      if (!enabled) {
+        // Notify listeners even if removal of one old entry fails. The
+        // disabled preference always takes precedence over the cache.
+        for (final key in [...environmentCacheKeys, _coachGreetingCacheKey]) {
+          try {
+            await prefs.remove(key);
+          } catch (_) {}
+        }
+      }
+      if (stale() || !prefs.isStillActive(rawPrefs)) return false;
+      revision.value++;
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> loadHealthCloudSharingEnabled() async {

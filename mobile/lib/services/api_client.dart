@@ -727,6 +727,25 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     };
   }
 
+  /// Evaluates current-account weather opt-in immediately before use so a
+  /// greeting never transmits or renders weather after opt-out or account switch.
+  Future<String? Function()> _resolveWeatherForRequest(
+    String? rawWeather,
+  ) async {
+    final trimmed = rawWeather?.trim();
+    if (trimmed == null || trimmed.isEmpty) return () => null;
+    final epoch = AccountPreferences.currentEpoch;
+    final prefs = await SharedPreferences.getInstance();
+    final acct = await AccountPreferences.resolve(prefs);
+    return () =>
+        !acct.isSignedOut &&
+            acct.isStillActive(prefs) &&
+            epoch == AccountPreferences.currentEpoch &&
+            acct.getBool(FitRelayStore.weatherSyncEnabledKey) == true
+        ? trimmed
+        : null;
+  }
+
   Future<CoachGreetingResult> fetchCoachGreeting({
     required int localHour,
     required bool hasTodayWorkout,
@@ -740,11 +759,12 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       healthContext,
       healthService: healthService,
     );
-    final fallback = buildLocalCoachGreeting(
+    final weatherGate = await _resolveWeatherForRequest(weather);
+    CoachGreetingResult buildFallback() => buildLocalCoachGreeting(
       localHour: localHour,
       hasTodayWorkout: hasTodayWorkout,
       daysSinceLastWorkout: daysSinceLastWorkout,
-      weather: weather,
+      weather: weatherGate(),
       sleepMinutes: healthGate.localSleep
           ? (healthContext?['sleep_minutes'] as num?)?.toInt()
           : null,
@@ -755,6 +775,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     try {
       final response = await _sendAuthed((token) {
         final health = healthGate.cloud?.call();
+        final effectiveWeather = weatherGate();
         return _client
             .post(
               _endpointUri(const ['v1', 'coach', 'greeting']),
@@ -768,7 +789,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                 'local_hour': localHour,
                 'has_today_workout': hasTodayWorkout,
                 'days_since_last_workout': ?daysSinceLastWorkout,
-                if (weather != null && weather.isNotEmpty) 'weather': weather,
+                'weather': ?effectiveWeather,
                 'health_context': ?health,
                 'last_workout': ?lastWorkout,
               }),
@@ -782,12 +803,11 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         final decoded = jsonDecode(response.body) as Map<String, dynamic>;
         final greeting = (decoded['greeting'] as String?)?.trim() ?? '';
         if (greeting.isNotEmpty) {
+          final tag = (decoded['tag'] as String?)?.trim();
           return CoachGreetingResult(
             greeting: greeting,
             mood: CoachMood.fromCode(decoded['mood'] as String?),
-            tag: (decoded['tag'] as String?)?.trim().isNotEmpty == true
-                ? (decoded['tag'] as String).trim()
-                : fallback.tag,
+            tag: tag != null && tag.isNotEmpty ? tag : buildFallback().tag,
             source: (decoded['source'] as String?) ?? 'ai',
           );
         }
@@ -795,7 +815,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     } catch (error) {
       onFallback?.call(error);
     }
-    return fallback;
+    return buildFallback();
   }
 
   Future<WorkoutPlan> adjustPlan(

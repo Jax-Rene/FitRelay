@@ -9,6 +9,7 @@ import '../../models/exercise_preferences.dart';
 import '../../models/user_profile.dart';
 import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
+import '../../services/environment_service.dart';
 import '../../services/health_connect_service.dart';
 import '../../services/local_store.dart';
 import '../../services/update_service.dart';
@@ -28,6 +29,7 @@ class AccountScreen extends StatefulWidget {
     this.apiClient,
     this.updateService,
     this.healthService,
+    this.requestWeatherLocationAccess,
   });
 
   final Future<void> Function() onLogout;
@@ -35,6 +37,7 @@ class AccountScreen extends StatefulWidget {
   final ApiClient? apiClient;
   final UpdateService? updateService;
   final HealthConnectService? healthService;
+  final Future<void> Function()? requestWeatherLocationAccess;
 
   @override
   State<AccountScreen> createState() => _AccountScreenState();
@@ -64,6 +67,8 @@ class _AccountScreenState extends State<AccountScreen>
   int _healthCloudSharingSeq = 0;
   int _loadedAccountEpoch = AccountPreferences.currentEpoch;
   bool _weatherSyncEnabled = false;
+  bool _savingWeatherSync = false;
+  int _weatherSyncSeq = 0;
   int _loadSeq = 0;
   bool _loggingOut = false;
   int _healthLoadSeq = 0;
@@ -237,6 +242,7 @@ class _AccountScreenState extends State<AccountScreen>
     final epoch = AccountPreferences.currentEpoch;
     final requestSeq = ++_loadSeq;
     final sharingSeq = _healthCloudSharingSeq;
+    final weatherSeq = _weatherSyncSeq;
     final healthFuture = _refreshHealthData();
     final results = await Future.wait([
       _store.loadProfile(),
@@ -263,7 +269,14 @@ class _AccountScreenState extends State<AccountScreen>
       _maskedApiKey = masked;
       _exercisePrefs = results[3] as ExercisePreferences;
       _coursePackCount = (results[4] as List).length;
-      _weatherSyncEnabled = results[5] as bool;
+      if (accountChanged) {
+        _savingWeatherSync = false;
+        _weatherSyncSeq++;
+      }
+      if (accountChanged ||
+          (!_savingWeatherSync && weatherSeq == _weatherSyncSeq)) {
+        _weatherSyncEnabled = results[5] as bool;
+      }
       if (accountChanged ||
           (!_savingHealthCloudSharing &&
               sharingSeq == _healthCloudSharingSeq)) {
@@ -316,10 +329,65 @@ class _AccountScreenState extends State<AccountScreen>
     }
   }
 
+  Future<void> _requestWeatherLocationAccess() =>
+      widget.requestWeatherLocationAccess?.call() ??
+      LiveEnvironmentService.ensureLocationAccess(requestPermission: true);
+
   Future<void> _toggleWeatherSync(bool next) async {
+    if (_loggingOut || _savingWeatherSync) return;
+    final epoch = _loadedAccountEpoch;
+    if (epoch != AccountPreferences.currentEpoch) {
+      unawaited(_load());
+      return;
+    }
     AppHaptics.selection();
-    setState(() => _weatherSyncEnabled = next);
-    await _store.saveWeatherSyncEnabled(next);
+    _savingWeatherSync = true;
+    final opSeq = ++_weatherSyncSeq;
+    bool stale() {
+      if (_loggingOut || opSeq != _weatherSyncSeq) return true;
+      if (epoch == AccountPreferences.currentEpoch) return false;
+      if (_loadedAccountEpoch != AccountPreferences.currentEpoch) {
+        unawaited(_load());
+      }
+      return true;
+    }
+
+    try {
+      if (next) {
+        try {
+          await _requestWeatherLocationAccess();
+        } catch (error) {
+          if (!mounted || stale()) return;
+          final message = error is EnvironmentException
+              ? error.message
+              : '定位权限不可用，已保持关闭';
+          setState(() => _weatherSyncEnabled = false);
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(content: Text(message)));
+          return;
+        }
+        if (!mounted || stale()) return;
+      }
+
+      final saved = await _store.saveWeatherSyncEnabled(
+        next,
+        expectedEpoch: epoch,
+      );
+      if (!mounted || stale()) return;
+      if (saved) {
+        setState(() => _weatherSyncEnabled = next);
+        return;
+      }
+      final persisted = await _store.loadWeatherSyncEnabled();
+      if (!mounted || stale()) return;
+      setState(() => _weatherSyncEnabled = persisted);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('设置保存失败，请重试')));
+    } finally {
+      if (opSeq == _weatherSyncSeq) _savingWeatherSync = false;
+    }
   }
 
   void _openAdvancedConnectionPage() {
@@ -390,6 +458,8 @@ class _AccountScreenState extends State<AccountScreen>
   }
 
   Future<void> _editProfile() async {
+    if (_loggingOut) return;
+    final epoch = _loadedAccountEpoch;
     final current = _profile ?? UserProfile();
     var sex = current.sex;
     var experience = current.experience;
@@ -554,7 +624,12 @@ class _AccountScreenState extends State<AccountScreen>
     heightController.dispose();
     weightController.dispose();
     noteController.dispose();
-    if (saved == null) return;
+    if (saved == null ||
+        !mounted ||
+        _loggingOut ||
+        epoch != AccountPreferences.currentEpoch) {
+      return;
+    }
     await _store.saveProfile(saved);
     await _load();
   }
@@ -1345,6 +1420,7 @@ class _AccountScreenState extends State<AccountScreen>
                   ),
                   Divider(height: 1, color: context.colors.line),
                   SwitchListTile(
+                    key: const ValueKey('weather_sync_switch'),
                     contentPadding: EdgeInsets.zero,
                     title: Text(
                       '本地天气参考',
@@ -1355,14 +1431,14 @@ class _AccountScreenState extends State<AccountScreen>
                       ),
                     ),
                     subtitle: Text(
-                      '开启后仅在首页获取当地天气，关闭时绝不请求定位',
+                      '用大致位置查询天气。在线教练只会收到天气，不含坐标。关闭后清除缓存。',
                       style: TextStyle(
                         color: context.colors.muted,
                         fontSize: 12,
                       ),
                     ),
                     value: _weatherSyncEnabled,
-                    onChanged: _toggleWeatherSync,
+                    onChanged: _loggingOut ? null : _toggleWeatherSync,
                   ),
                   Divider(height: 1, color: context.colors.line),
                   _SettingsRow(
@@ -1426,7 +1502,7 @@ class _AccountScreenState extends State<AccountScreen>
                   const _SettingsRow(
                     title: '隐私说明',
                     subtitle:
-                        '开启本地天气参考后才会获取位置。健康数据默认仅在本机使用。开启在线健康摘要后，随练服务器及 AI 服务会收到不含运动名称的摘要。语音仅用于即时转写，不保存录音。',
+                        '开启天气后，天气服务会收到大致位置。在线教练只会收到天气，不含坐标。健康数据默认仅在本机使用。开启在线健康摘要后，随练服务器及 AI 服务会收到不含运动名称的摘要。语音仅用于即时转写，不保存录音。',
                   ),
                   Divider(height: 1, color: context.colors.line),
                 ],

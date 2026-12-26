@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_preferences.dart';
+import 'local_store.dart';
 
 class EnvironmentSnapshot {
   const EnvironmentSnapshot({
@@ -31,20 +32,111 @@ abstract interface class EnvironmentService {
   Future<EnvironmentSnapshot> refresh();
 }
 
+typedef LocationCoordinates = ({double latitude, double longitude});
+
 class LiveEnvironmentService implements EnvironmentService {
-  LiveEnvironmentService({http.Client? client})
-    : _client = client ?? http.Client();
+  LiveEnvironmentService({
+    http.Client? client,
+    Future<bool> Function()? isLocationServiceEnabled,
+    Future<LocationPermission> Function()? checkPermission,
+    Future<LocationCoordinates?> Function(LocationSettings settings)?
+    readCoordinates,
+    Future<List<Placemark>> Function(double latitude, double longitude)?
+    placemarkFromCoordinates,
+  }) : _client = client ?? http.Client(),
+       _isLocationServiceEnabled =
+           isLocationServiceEnabled ?? Geolocator.isLocationServiceEnabled,
+       _checkPermission = checkPermission ?? Geolocator.checkPermission,
+       _readCoordinates = readCoordinates ?? _defaultReadCoordinates,
+       _placemarkFromCoordinates =
+           placemarkFromCoordinates ?? _defaultPlacemarkFromCoordinates;
 
   static const _locationKey = 'environment_location';
   static const _weatherKey = 'environment_weather';
   static const _humidityKey = 'environment_humidity';
   static const _updatedAtKey = 'environment_updated_at_ms';
+  static const _locationSettings = LocationSettings(
+    accuracy: LocationAccuracy.low,
+    timeLimit: Duration(seconds: 10),
+  );
 
   final http.Client _client;
+  final Future<bool> Function() _isLocationServiceEnabled;
+  final Future<LocationPermission> Function() _checkPermission;
+  final Future<LocationCoordinates?> Function(LocationSettings settings)
+  _readCoordinates;
+  final Future<List<Placemark>> Function(double latitude, double longitude)
+  _placemarkFromCoordinates;
+
+  static bool _isPermissionGranted(LocationPermission permission) =>
+      permission == LocationPermission.whileInUse ||
+      permission == LocationPermission.always;
+
+  /// Rounds coordinates to 2 decimal places (~1 km) before geocoding or
+  /// weather queries so exact locations are never sent off-device.
+  static double coarsenCoordinate(double value) {
+    final rounded = (value * 100).roundToDouble() / 100;
+    return rounded == 0 ? 0.0 : rounded;
+  }
+
+  /// Checks location service and permission state; only prompts the OS
+  /// permission dialog when [requestPermission] is true and access is denied.
+  static Future<void> ensureLocationAccess({
+    bool requestPermission = false,
+    Future<bool> Function()? isLocationServiceEnabled,
+    Future<LocationPermission> Function()? checkPermission,
+    Future<LocationPermission> Function()? requestLocationPermission,
+  }) async {
+    final serviceEnabled =
+        await (isLocationServiceEnabled ??
+            Geolocator.isLocationServiceEnabled)();
+    if (!serviceEnabled) {
+      throw const EnvironmentException('请先开启系统定位');
+    }
+    var permission = await (checkPermission ?? Geolocator.checkPermission)();
+    if (permission == LocationPermission.denied && requestPermission) {
+      permission =
+          await (requestLocationPermission ?? Geolocator.requestPermission)();
+    }
+    if (permission == LocationPermission.deniedForever) {
+      throw const EnvironmentException('定位权限已关闭，请在系统设置中开启');
+    }
+    if (!_isPermissionGranted(permission)) {
+      throw const EnvironmentException('未获得定位权限');
+    }
+  }
+
+  static Future<LocationCoordinates?> _defaultReadCoordinates(
+    LocationSettings locationSettings,
+  ) async {
+    Position? position;
+    try {
+      position = await Geolocator.getCurrentPosition(
+        locationSettings: locationSettings,
+      );
+    } on TimeoutException {
+      position = await Geolocator.getLastKnownPosition();
+    }
+    if (position == null) return null;
+    return (latitude: position.latitude, longitude: position.longitude);
+  }
+
+  static Future<List<Placemark>> _defaultPlacemarkFromCoordinates(
+    double latitude,
+    double longitude,
+  ) => Geocoding(
+    locale: const Locale('zh', 'CN'),
+  ).placemarkFromCoordinates(latitude, longitude);
 
   @override
   Future<EnvironmentSnapshot?> cached() async {
-    final accountPrefs = await AccountPreferences.resolve();
+    final prefs = await SharedPreferences.getInstance();
+    final accountPrefs = await AccountPreferences.resolve(prefs);
+    if (accountPrefs.isSignedOut ||
+        !accountPrefs.isStillActive(prefs) ||
+        accountPrefs.getBool(FitRelayStore.weatherSyncEnabledKey) == false) {
+      return null;
+    }
     final location = accountPrefs.getString(_locationKey);
     final weather = accountPrefs.getString(_weatherKey);
     final humidity = accountPrefs.getInt(_humidityKey);
@@ -65,41 +157,45 @@ class LiveEnvironmentService implements EnvironmentService {
 
   @override
   Future<EnvironmentSnapshot> refresh() async {
+    final startEpoch = AccountPreferences.currentEpoch;
     final prefs = await SharedPreferences.getInstance();
     final accountPrefs = await AccountPreferences.resolve(prefs);
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      throw const EnvironmentException('请先开启系统定位');
+    bool isEnabled() =>
+        startEpoch == AccountPreferences.currentEpoch &&
+        accountPrefs.isStillActive(prefs) &&
+        accountPrefs.getBool(FitRelayStore.weatherSyncEnabledKey) == true;
+    if (!isEnabled()) {
+      throw const EnvironmentException('未开启本地天气参考');
     }
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-    if (permission == LocationPermission.denied) {
-      throw const EnvironmentException('未获得定位权限');
-    }
-    if (permission == LocationPermission.deniedForever) {
-      throw const EnvironmentException('定位权限已关闭，请在系统设置中开启');
+    // Cold-start/background refreshes only check existing authorization and
+    // never trigger an OS permission prompt.
+    await ensureLocationAccess(
+      requestPermission: false,
+      isLocationServiceEnabled: _isLocationServiceEnabled,
+      checkPermission: _checkPermission,
+    );
+    if (!isEnabled()) {
+      throw const EnvironmentException('本地天气参考已关闭');
     }
 
-    Position? position;
-    try {
-      position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 10),
-        ),
-      );
-    } on TimeoutException {
-      position = await Geolocator.getLastKnownPosition();
-    }
-    if (position == null) {
+    final coordinates = await _readCoordinates(_locationSettings);
+    if (coordinates == null) {
       throw const EnvironmentException('暂时无法取得当前位置');
     }
+    if (!isEnabled()) {
+      throw const EnvironmentException('本地天气参考已关闭');
+    }
+
+    final coarseLatitude = coarsenCoordinate(coordinates.latitude);
+    final coarseLongitude = coarsenCoordinate(coordinates.longitude);
 
     final results = await Future.wait<Object>([
-      _locationLabel(position.latitude, position.longitude),
-      _weather(position.latitude, position.longitude),
+      _locationLabel(coarseLatitude, coarseLongitude),
+      _weather(coarseLatitude, coarseLongitude),
     ]);
+    if (!isEnabled()) {
+      throw const EnvironmentException('本地天气参考已关闭');
+    }
     final weather = results[1] as _WeatherNow;
     final snapshot = EnvironmentSnapshot(
       locationLabel: results[0] as String,
@@ -107,15 +203,18 @@ class LiveEnvironmentService implements EnvironmentService {
       humidity: weather.humidity.round(),
       updatedAt: DateTime.now(),
     );
-    await _cache(snapshot, prefs: prefs, accountPrefs: accountPrefs);
+    await _cache(
+      snapshot,
+      prefs: prefs,
+      accountPrefs: accountPrefs,
+      startEpoch: startEpoch,
+    );
     return snapshot;
   }
 
   Future<String> _locationLabel(double latitude, double longitude) async {
     try {
-      final placemarks = await Geocoding(
-        locale: const Locale('zh', 'CN'),
-      ).placemarkFromCoordinates(latitude, longitude);
+      final placemarks = await _placemarkFromCoordinates(latitude, longitude);
       if (placemarks.isEmpty) return _coordinateLabel(latitude, longitude);
       final place = placemarks.first;
       final city = _firstNonEmpty([place.locality, place.administrativeArea]);
@@ -136,8 +235,8 @@ class LiveEnvironmentService implements EnvironmentService {
 
   Future<_WeatherNow> _weather(double latitude, double longitude) async {
     final uri = Uri.https('api.open-meteo.com', '/v1/forecast', {
-      'latitude': latitude.toStringAsFixed(5),
-      'longitude': longitude.toStringAsFixed(5),
+      'latitude': latitude.toStringAsFixed(2),
+      'longitude': longitude.toStringAsFixed(2),
       'current': 'temperature_2m,relative_humidity_2m,weather_code',
       'timezone': 'auto',
     });
@@ -154,8 +253,14 @@ class LiveEnvironmentService implements EnvironmentService {
     EnvironmentSnapshot snapshot, {
     required SharedPreferences prefs,
     required AccountPreferences accountPrefs,
+    required int startEpoch,
   }) async {
-    if (!accountPrefs.canWrite || !accountPrefs.isStillActive(prefs)) return;
+    bool canCache() =>
+        startEpoch == AccountPreferences.currentEpoch &&
+        accountPrefs.canWrite &&
+        accountPrefs.isStillActive(prefs) &&
+        accountPrefs.getBool(FitRelayStore.weatherSyncEnabledKey) == true;
+    if (!canCache()) return;
     await Future.wait([
       accountPrefs.setString(_locationKey, snapshot.locationLabel),
       accountPrefs.setString(_weatherKey, snapshot.weatherLabel),
@@ -165,6 +270,12 @@ class LiveEnvironmentService implements EnvironmentService {
         snapshot.updatedAt.millisecondsSinceEpoch,
       ),
     ]);
+    // Re-check after async writes in case weather sync was revoked mid-write.
+    if (!canCache()) {
+      for (final key in FitRelayStore.environmentCacheKeys) {
+        await accountPrefs.remove(key);
+      }
+    }
   }
 
   static String? _firstNonEmpty(Iterable<String?> candidates) {

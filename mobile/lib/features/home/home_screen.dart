@@ -98,6 +98,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _greetingFetching = false;
   bool _restoringGreeting = true;
   bool _authorizingHealth = false;
+  int _localStateSeq = 0;
+  int _environmentCheckSeq = 0;
+  int _environmentLoadSeq = 0;
+  int _environmentLoadedEpoch = -1;
+  bool? _lastWeatherSyncEnabled;
   int _healthLoadSeq = 0;
   int _greetingSeq = 0;
   int _memoryCount = 0;
@@ -167,7 +172,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _onStoreChanged() {
     if (!mounted) return;
-    _loadLocalState();
+    unawaited(_loadLocalState());
+    unawaited(_syncEnvironmentForState());
   }
 
   void _onCoordinatorChanged() {
@@ -215,7 +221,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       await Future.wait([
         _loadLocalState(),
-        _loadEnvironmentQuietly(),
+        _syncEnvironmentForState(),
         _loadHealthData(),
       ]);
     } finally {
@@ -231,6 +237,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadLocalState() async {
+    final epoch = AccountPreferences.currentEpoch;
+    final requestSeq = ++_localStateSeq;
     final today = widget.date ?? DateTime.now();
     final results = await Future.wait([
       _store.loadRecords(),
@@ -242,7 +250,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _store.loadTodayCachedPlan(now: today),
       _store.loadMemories(),
     ]);
-    if (!mounted) return;
+    if (!mounted ||
+        epoch != AccountPreferences.currentEpoch ||
+        requestSeq != _localStateSeq) {
+      return;
+    }
     final loadedSession = results[1] as ActiveWorkoutSession?;
     final validSession =
         loadedSession != null && loadedSession.plan.exercises.isNotEmpty
@@ -287,21 +299,83 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return best;
   }
 
+  Future<bool> _isWeatherSyncAllowed() async {
+    final prefs = await AccountPreferences.resolve();
+    if (prefs.isSignedOut) return false;
+    final explicit = prefs.getBool(FitRelayStore.weatherSyncEnabledKey);
+    if (explicit != null) return explicit;
+    return widget.environmentService != null &&
+        prefs.mode == AccountStorageMode.unscopedLegacy;
+  }
+
   /// Never auto-triggers the OS location permission dialog on startup.
-  /// Only refreshes live GPS if the user opted in via Account settings, or
-  /// if a test explicitly injected a fake EnvironmentService.
-  Future<void> _loadEnvironmentQuietly() async {
-    final cached = await _environmentService.cached();
-    if (mounted && cached != null) {
-      setState(() => _environment = cached);
+  /// Only loads or refreshes weather when opted in (or in legacy isolated
+  /// widget tests with an injected EnvironmentService and unset preference).
+  Future<void> _syncEnvironmentForState() async {
+    final epoch = AccountPreferences.currentEpoch;
+    final checkSeq = ++_environmentCheckSeq;
+    final allowed = await _isWeatherSyncAllowed();
+    if (!mounted ||
+        epoch != AccountPreferences.currentEpoch ||
+        checkSeq != _environmentCheckSeq) {
+      return;
     }
-    final optedIn =
-        widget.environmentService != null ||
-        await _store.loadWeatherSyncEnabled();
-    if (!optedIn) return;
+
+    final epochChanged = _environmentLoadedEpoch != epoch;
+    final wasEnabled = _lastWeatherSyncEnabled;
+
+    if (!allowed) {
+      _environmentLoadSeq++;
+      _environmentLoadedEpoch = epoch;
+      _lastWeatherSyncEnabled = false;
+      final shouldReset =
+          _environment != null ||
+          wasEnabled == true ||
+          (epochChanged &&
+              (_coachGreeting != null || _lastGreetingCacheKey != null));
+      if (shouldReset) {
+        setState(() {
+          _environment = null;
+          _coachGreeting = null;
+          _lastGreetingCacheKey = null;
+          _greetingSeq++;
+        });
+        if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
+      }
+      return;
+    }
+
+    // Avoid re-locating on unrelated store revisions for the same account.
+    if (!epochChanged && wasEnabled == true) return;
+
+    final requestSeq = ++_environmentLoadSeq;
+    _environmentLoadedEpoch = epoch;
+    _lastWeatherSyncEnabled = true;
+    if (epochChanged && _environment != null) {
+      setState(() => _environment = null);
+    }
+
+    bool isStale() =>
+        !mounted ||
+        epoch != AccountPreferences.currentEpoch ||
+        requestSeq != _environmentLoadSeq;
+
+    EnvironmentSnapshot? cached;
+    try {
+      cached = await _environmentService.cached();
+    } catch (_) {
+      cached = null;
+    }
+    if (isStale() || !await _isWeatherSyncAllowed() || isStale()) return;
+    if (cached != null) {
+      setState(() => _environment = cached);
+      if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
+    }
     try {
       final fresh = await _environmentService.refresh();
-      if (mounted) setState(() => _environment = fresh);
+      if (isStale() || !await _isWeatherSyncAllowed() || isStale()) return;
+      setState(() => _environment = fresh);
+      if (!_restoringGreeting) unawaited(_refreshCoachGreeting());
     } catch (_) {
       // Quietly ignore; never spam SnackBars across tabs.
     }
@@ -460,12 +534,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bucket = today.hour ~/ 4;
     final health = _authorizedHealthSnapshot;
     final cloudHealthEnabled = await _store.loadHealthCloudSharingEnabled();
+    final weatherEnabled = await _store.loadWeatherSyncEnabled();
     if (!mounted || epoch != AccountPreferences.currentEpoch) return;
     final healthSig = _healthSnapshotSignature(health);
     final cacheHealthKey = cloudHealthEnabled ? 'hc1_$healthSig' : 'hc0';
+    final effectiveWeather = weatherEnabled ? _environment?.weatherLabel : null;
+    final cacheWeatherKey = weatherEnabled
+        ? 'w1_${effectiveWeather ?? "none"}'
+        : 'w0';
     final noteKey = latest?.selfNote?.trim() ?? '';
     final cacheKey =
-        '${today.year}-${today.month}-${today.day}_b${bucket}_${latest?.id ?? "none"}_${hasToday ? 1 : 0}_${cacheHealthKey}_${noteKey.hashCode}';
+        '${today.year}-${today.month}-${today.day}_b${bucket}_${latest?.id ?? "none"}_${hasToday ? 1 : 0}_${cacheHealthKey}_${cacheWeatherKey}_${noteKey.hashCode}';
 
     if (_lastGreetingCacheKey == cacheKey &&
         (_coachGreeting != null || _greetingFetching)) {
@@ -516,23 +595,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         localHour: today.hour,
         hasTodayWorkout: hasToday,
         daysSinceLastWorkout: daysSince,
-        weather: _environment?.weatherLabel,
+        weather: effectiveWeather,
         healthContext: healthCtx,
         lastWorkout: lastWorkout,
         healthService: widget.initialHealthSnapshot != null
             ? null
             : _healthService,
       );
-      if (!mounted ||
+      bool stale() =>
+          !mounted ||
           epoch != AccountPreferences.currentEpoch ||
-          requestSeq != _greetingSeq) {
+          requestSeq != _greetingSeq;
+      if (stale() ||
+          await _store.loadWeatherSyncEnabled() != weatherEnabled ||
+          stale()) {
         return;
       }
       setState(() => _coachGreeting = result);
       if (result.source == 'ai' &&
           await _store.loadHealthCloudSharingEnabled() == cloudHealthEnabled &&
-          epoch == AccountPreferences.currentEpoch &&
-          requestSeq == _greetingSeq) {
+          await _store.loadWeatherSyncEnabled() == weatherEnabled &&
+          !stale()) {
         await _store.saveCachedCoachGreeting(cacheKey, result.toJson());
       }
     } finally {
