@@ -636,10 +636,17 @@ Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
   return tags;
 }
 
-Set<String> riskTagsForEntry(ExerciseCatalogEntry entry) => _riskTagsForText(
-  '${entry.slug} ${entry.sourceId} ${entry.name}',
-  category: entry.category,
-);
+Set<String> riskTagsForEntry(ExerciseCatalogEntry entry) {
+  // Include localized display name so candidate selection matches isExerciseBlocked.
+  final displayName = exerciseDisplayNameForEntry(entry);
+  return {
+    ..._riskTagsForText(
+      '${entry.slug} ${entry.sourceId} ${entry.name}',
+      category: entry.category,
+    ),
+    if (displayName != entry.name) ..._riskTagsForText(displayName),
+  };
+}
 
 Set<String> riskTagsForSlug(String slug) {
   final entry = catalogEntryForSlug(slug);

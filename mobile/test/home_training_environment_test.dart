@@ -33,7 +33,7 @@ void main() {
   test(
     'home rules handle frequent machines, no-equipment substitutes and cardio',
     () async {
-      for (final text in ['今天练全身 40 分钟', '25 分钟力量加有氧', '40 分钟，不想练腿']) {
+      for (final text in ['今天练全身 40 分钟', '40 分钟力量加有氧', '40 分钟，不想练腿']) {
         final result = await const LocalWorkoutPlanner().generate(
           WorkoutPlanningContext(
             profile: UserProfile(defaultEnvironment: '居家训练'),
@@ -51,11 +51,19 @@ void main() {
           ),
         );
         expect(result, isA<WorkoutPlanResult>());
-        final slugs = (result as WorkoutPlanResult).plan.exercises.map(
-          (e) => e.slug,
-        );
+        final plan = (result as WorkoutPlanResult).plan;
+        final slugs = plan.exercises.map((e) => e.slug).toList();
         expectHomeExercises(slugs);
         expect(slugs, isNot(contains('push_up')));
+        if (text.contains('有氧')) {
+          expect(slugs, contains(homeBodyweightCardioSlug));
+          expect(
+            plan.exercises.any(
+              (e) => e.slug == homeBodyweightCardioSlug && e.isCardio,
+            ),
+            isTrue,
+          );
+        }
         if (text.contains('不想练腿')) {
           expect(slugs.map(muscleForExercise), isNot(contains('腿部')));
         }
@@ -136,6 +144,169 @@ void main() {
       expect(requests.last['available_exercise_slugs'], contains('leg_press'));
       expect(gym.source, 'ai');
       expect(gym.exercises.single.slug, 'leg_press');
+    },
+  );
+
+  test(
+    'catalog filters agree with the localized workout for each risk tag',
+    () {
+      final tags = normalizeAreaToRiskTags(const ['肩颈', '膝盖', '腰部', '手腕']);
+      expect(tags, hasLength(4));
+      for (final entry in exerciseCatalog) {
+        final exercise = WorkoutExercise.fromJson({
+          'exercise_slug': entry.slug,
+        });
+        final risks = riskTagsForEntry(entry);
+        for (final tag in tags) {
+          expect(
+            isExerciseBlocked(exercise, blockedTags: {tag}),
+            risks.contains(tag),
+            reason: '${entry.slug} (${exercise.name}) $tag',
+          );
+        }
+      }
+    },
+  );
+
+  test(
+    'home constraints keep risk tags consistent across shoulder, knee and lower back',
+    () async {
+      expect(
+        riskTagsForSlug('ex_bodyweight_kneeling_triceps_extension'),
+        containsAll(const ['knee_stress', 'shoulder_overhead']),
+      );
+
+      for (final area in const ['肩颈', '膝盖', '腰部']) {
+        final blockedTags = normalizeAreaToRiskTags([area]);
+        final candidates = selectCandidateExerciseSlugs(
+          avoidedAreas: {area},
+          constraints: {area},
+          preferences: const [],
+          wantedFocus: const ['arms', 'legs', 'back'],
+          avoidedFocus: const [],
+          homeOnly: true,
+        );
+        expectHomeExercises(candidates);
+        if (area == '肩颈' || area == '膝盖') {
+          expect(
+            candidates,
+            isNot(contains('ex_bodyweight_kneeling_triceps_extension')),
+          );
+        }
+        if (area == '腰部') {
+          expect(candidates, isNot(contains('ex_lower_back_curl')));
+        }
+        for (final slug in candidates) {
+          final hydrated = WorkoutExercise.fromJson({'exercise_slug': slug});
+          expect(
+            isExerciseBlocked(hydrated, blockedTags: blockedTags),
+            isFalse,
+            reason: '$area candidate $slug (${hydrated.name})',
+          );
+        }
+
+        final generated = await const LocalWorkoutPlanner().generate(
+          WorkoutPlanningContext(
+            profile: UserProfile(defaultEnvironment: '居家训练', limitation: area),
+            parsedCheckIn: CheckInParser.parse('今天练手臂和背 40 分钟'),
+            daysSinceLastWorkout: 1,
+            memories: const [],
+            capabilities: const {},
+            muscleStates: const [],
+          ),
+        );
+        expect(generated, isA<WorkoutPlanResult>());
+        final plan = (generated as WorkoutPlanResult).plan;
+        final generatedSlugs = plan.exercises.map((e) => e.slug).toList();
+        expectHomeExercises(generatedSlugs);
+        for (final exercise in plan.exercises) {
+          expect(
+            isExerciseBlocked(exercise, blockedTags: blockedTags),
+            isFalse,
+            reason: '$area generated ${exercise.slug} (${exercise.name})',
+          );
+        }
+
+        final adjusted = await const LocalWorkoutPlanner().adjust(
+          plan,
+          const WorkoutAdjustmentRequest(
+            type: 'reduce_intensity',
+            homeOnly: true,
+          ),
+          constraints: {area},
+        );
+        expect(adjusted.exercises.map((e) => e.slug), generatedSlugs);
+      }
+    },
+  );
+
+  test(
+    'home quick swap and replacement stay bodyweight-only and respect dislikes and constraints',
+    () {
+      const planner = LocalWorkoutPlanner();
+      final currentLeg = WorkoutExercise.fromJson({
+        'exercise_slug': 'ex_low_glute_bridge_on_floor',
+        'sets': 4,
+      });
+      final kneeBlocked = normalizeAreaToRiskTags(const ['膝盖']);
+
+      final quickSwaps = planner.pickQuickSwapCandidates(
+        homeOnly: true,
+        current: currentLeg,
+        excludeSlugs: const {'ex_glute_bridge_march'},
+        constraints: const {'膝盖'},
+      );
+      final quickSwapSlugs = quickSwaps.map((c) => c.entry.slug).toList();
+      expectHomeExercises(quickSwapSlugs);
+      expect(quickSwapSlugs, isNot(contains(currentLeg.slug)));
+      expect(quickSwapSlugs, isNot(contains('ex_glute_bridge_march')));
+      for (final slug in quickSwapSlugs) {
+        expect(muscleForExercise(slug), '腿部');
+        expect(
+          isExerciseBlocked(
+            WorkoutExercise.fromJson({'exercise_slug': slug}),
+            blockedTags: kneeBlocked,
+          ),
+          isFalse,
+        );
+      }
+
+      final legReplacement = planner.pickReplacementExercise(
+        homeOnly: true,
+        current: currentLeg,
+        excludeSlugs: const {'ex_glute_bridge_march'},
+        constraints: const {'膝盖'},
+      );
+      expect(legReplacement, isNotNull);
+      final replacement = legReplacement!;
+      expectHomeExercises([replacement.slug]);
+      expect(replacement.slug, isNot(currentLeg.slug));
+      expect(replacement.slug, isNot('ex_glute_bridge_march'));
+      expect(muscleForExercise(replacement.slug), '腿部');
+      expect(isExerciseBlocked(replacement, blockedTags: kneeBlocked), isFalse);
+
+      final gymTriceps = WorkoutExercise.fromJson({
+        'exercise_slug': 'ex_cable_pushdown',
+        'sets': 4,
+      });
+      expect(
+        planner.pickQuickSwapCandidates(
+          homeOnly: true,
+          current: gymTriceps,
+          excludeSlugs: const {},
+          constraints: const {'肩颈'},
+        ),
+        isEmpty,
+      );
+      expect(
+        planner.pickReplacementExercise(
+          homeOnly: true,
+          current: gymTriceps,
+          excludeSlugs: const {},
+          constraints: const {'肩颈'},
+        ),
+        isNull,
+      );
     },
   );
 }
