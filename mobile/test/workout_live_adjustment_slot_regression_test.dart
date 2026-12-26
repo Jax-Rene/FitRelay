@@ -1718,5 +1718,184 @@ void main() {
         expect(state.restByExercise[1], 120);
       },
     );
+
+    test(
+      'matchPreservedCompletedSlots stays consistent with reconcileLiveAdjustment across renumbering, local fallback, missing IDs, duplicate IDs, and same-slug slots',
+      () {
+        const legCurl = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'machine_leg_curl',
+          name: '坐姿腿弯举',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 75,
+          loadKg: 25,
+          cue: '',
+        );
+        const legPressDone = WorkoutExercise(
+          itemId: 'item_2',
+          slug: 'leg_press',
+          name: '腿举',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 60,
+          cue: '',
+        );
+        const chest = WorkoutExercise(
+          itemId: 'item_3',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+        const renumberedLegPress = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'leg_press',
+          name: '腿举',
+          sets: 2,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 50,
+          cue: '',
+        );
+
+        // 1. Remote sequential renumbering vs local fallback in-place replacement.
+        final remotePreserved = matchPreservedCompletedSlots(
+          sentExercises: const [legCurl, legPressDone],
+          adjustedExercises: const [renumberedLegPress],
+          oldCompletedIndices: const {1},
+          isLocalFallback: false,
+        );
+        final localPreserved = matchPreservedCompletedSlots(
+          sentExercises: const [legCurl, legPressDone],
+          adjustedExercises: const [renumberedLegPress],
+          oldCompletedIndices: const {1},
+          isLocalFallback: true,
+        );
+        expect(remotePreserved, {0});
+        expect(localPreserved, isEmpty);
+
+        final remoteReconciled = reconcileLiveAdjustment(
+          sentExercises: const [legCurl, legPressDone],
+          adjustedExercises: const [renumberedLegPress],
+          isLocalFallback: false,
+          oldExerciseIndex: 0,
+          oldCompletedIndices: const {1},
+          oldCompletedSetsBySlot: const {1: 3},
+          oldSetIndexByExercise: const {0: 1, 1: 3},
+          oldLoadByExercise: const {0: 25.0, 1: 65.0},
+          oldRepsByExercise: const {0: 12, 1: 10},
+          oldRestByExercise: const {0: 75, 1: 90},
+          oldSkippedIndices: const {},
+        );
+        final localReconciled = reconcileLiveAdjustment(
+          sentExercises: const [legCurl, legPressDone],
+          adjustedExercises: const [renumberedLegPress],
+          isLocalFallback: true,
+          oldExerciseIndex: 0,
+          oldCompletedIndices: const {1},
+          oldCompletedSetsBySlot: const {1: 3},
+          oldSetIndexByExercise: const {0: 1, 1: 3},
+          oldLoadByExercise: const {0: 25.0, 1: 65.0},
+          oldRepsByExercise: const {0: 12, 1: 10},
+          oldRestByExercise: const {0: 75, 1: 90},
+          oldSkippedIndices: const {},
+        );
+        expect(remoteReconciled.completedSetsBySlot[0], 3);
+        expect(localReconciled.completedSetsBySlot[0], isNull);
+
+        // 2. Duplicate item_id: exclusive 1-to-1 same-slug match only.
+        expect(
+          matchPreservedCompletedSlots(
+            sentExercises: const [legPressDone, chest],
+            adjustedExercises: [
+              legPressDone.copyWith(),
+              legPressDone.copyWith(),
+            ],
+            oldCompletedIndices: const {0},
+          ),
+          {0},
+        );
+        expect(
+          matchPreservedCompletedSlots(
+            sentExercises: const [legPressDone, chest],
+            adjustedExercises: [
+              legCurl.copyWith(itemId: 'item_2'),
+              legPressDone.copyWith(),
+            ],
+            oldCompletedIndices: const {0},
+          ),
+          {1},
+        );
+
+        // 3. Omitted item_id: at most one slot matches the completed slot.
+        const omittedLegPress = WorkoutExercise(
+          slug: 'leg_press',
+          name: '腿举',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 60,
+          cue: '',
+        );
+        expect(
+          matchPreservedCompletedSlots(
+            sentExercises: const [legPressDone, chest],
+            adjustedExercises: const [omittedLegPress, omittedLegPress],
+            oldCompletedIndices: const {0},
+          ),
+          {0},
+        );
+
+        // 4. Same slug across two slots: completed slot 0 vs uncompleted slot 1.
+        const legPressSlot1 = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'leg_press',
+          name: '腿举',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 60,
+          cue: '',
+        );
+        const legPressSlot2 = WorkoutExercise(
+          itemId: 'item_2',
+          slug: 'leg_press',
+          name: '腿举',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 55,
+          cue: '',
+        );
+        expect(
+          matchPreservedCompletedSlots(
+            sentExercises: const [legPressSlot1, legPressSlot2, chest],
+            adjustedExercises: const [legPressSlot2, chest],
+            oldCompletedIndices: const {0},
+          ),
+          isEmpty,
+        );
+        expect(
+          matchPreservedCompletedSlots(
+            sentExercises: const [legPressSlot1, legPressSlot2, chest],
+            adjustedExercises: const [legPressSlot1, legPressSlot2, chest],
+            oldCompletedIndices: const {0},
+          ),
+          {0},
+        );
+      },
+    );
   });
 }

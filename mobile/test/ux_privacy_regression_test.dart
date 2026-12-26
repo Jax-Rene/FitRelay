@@ -20,6 +20,8 @@ import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
+import 'helpers/text_layout.dart';
+
 double _wcagContrastRatio(Color a, Color b) {
   final l1 = a.computeLuminance();
   final l2 = b.computeLuminance();
@@ -589,6 +591,194 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
       }
+    },
+  );
+
+  testWidgets(
+    'SummaryScreen footer keeps full labels, shares one row when room permits, stacks when tight, and honors bottom safe area',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = FitRelayStore();
+
+      Future<void> pumpSummary({
+        required Size size,
+        required double textScale,
+        required bool reviewOnly,
+        required double bottomInset,
+      }) async {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(
+              'summary_footer_${size.width}_${textScale}_${reviewOnly}_$bottomInset',
+            ),
+            theme: AppTheme.dark,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(textScale),
+                padding: EdgeInsets.only(bottom: bottomInset),
+                viewPadding: EdgeInsets.only(bottom: bottomInset),
+              ),
+              child: child!,
+            ),
+            home: SummaryScreen(
+              completedSets: 4,
+              durationSeconds: 1200,
+              completedSetsByExercise: const {'machine_chest_press': 4},
+              saveRecord: false,
+              reviewOnly: reviewOnly,
+              store: store,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // A short back action fits next to Save even with large text. The
+      // longer post-workout action stacks at 180% without clipping either label.
+      for (final vp in const [
+        (
+          size: Size(360, 800),
+          scale: 1.3,
+          inset: 34.0,
+          review: true,
+          stacked: false,
+        ),
+        (
+          size: Size(412, 915),
+          scale: 1.3,
+          inset: 34.0,
+          review: true,
+          stacked: false,
+        ),
+        (
+          size: Size(411, 915),
+          scale: 1.0,
+          inset: 0.0,
+          review: true,
+          stacked: false,
+        ),
+        (
+          size: Size(411, 915),
+          scale: 1.0,
+          inset: 0.0,
+          review: false,
+          stacked: false,
+        ),
+        (
+          size: Size(360, 800),
+          scale: 1.3,
+          inset: 34.0,
+          review: false,
+          stacked: null,
+        ),
+        (
+          size: Size(360, 800),
+          scale: 1.8,
+          inset: 34.0,
+          review: false,
+          stacked: true,
+        ),
+      ]) {
+        await pumpSummary(
+          size: vp.size,
+          textScale: vp.scale,
+          reviewOnly: vp.review,
+          bottomInset: vp.inset,
+        );
+        expect(tester.takeException(), isNull);
+        final primary = vp.review ? '返回' : '完成，回到首页';
+        const secondary = '存为课程包';
+        expect(tester.widget<Text>(find.text(secondary)).overflow, isNull);
+        for (final label in [primary, secondary]) {
+          expectPhraseOnSingleLine(tester, find.text(label), label);
+        }
+        final saveRect = tester.getRect(
+          find.widgetWithText(OutlinedButton, secondary),
+        );
+        final doneRect = tester.getRect(
+          find.widgetWithText(FilledButton, primary),
+        );
+        final sideBySide =
+            saveRect.right <= doneRect.left &&
+            (saveRect.center.dy - doneRect.center.dy).abs() < 2;
+        final stacked = doneRect.bottom <= saveRect.top;
+        expect(sideBySide || stacked, isTrue);
+        if (vp.stacked != null) expect(stacked, vp.stacked);
+        for (final button in [saveRect, doneRect]) {
+          expect(button.bottom, lessThanOrEqualTo(vp.size.height - vp.inset));
+        }
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'HomeScreen 常用训练 tiles keep action count and duration phrases intact across 360dp@1.3x and normal viewports',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() {
+        ActiveWorkoutCoordinator.instance.resetForTest();
+        tester.binding.setSurfaceSize(null);
+      });
+
+      for (final vp in const [
+        (size: Size(411, 915), scale: 1.0),
+        (size: Size(360, 800), scale: 1.3),
+        (size: Size(412, 915), scale: 1.3),
+      ]) {
+        await tester.binding.setSurfaceSize(vp.size);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('pack_meta_${vp.size.width}_${vp.scale}'),
+            theme: AppTheme.dark,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(vp.scale)),
+              child: child!,
+            ),
+            home: HomeScreen(
+              date: DateTime(2026, 12, 26, 10),
+              store: FitRelayStore(),
+              autoCheckUpdate: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final listFinder = find.byKey(const ValueKey('home_pack_list'));
+        await tester.scrollUntilVisible(
+          listFinder,
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(listFinder);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        for (var i = 0; i < 2; i++) {
+          final metaFinder = find.descendant(
+            of: find.byKey(ValueKey('home_pack_open_$i')),
+            matching: find.textContaining('分钟'),
+          );
+          expect(metaFinder, findsOneWidget);
+          final metaText = tester.widget<Text>(metaFinder).data!;
+          final exercisePhrase = RegExp(r'\d+ 个动作').stringMatch(metaText);
+          final durationPhrase = RegExp(r'约 \d+ 分钟').stringMatch(metaText);
+          expect(exercisePhrase, isNotNull);
+          expect(durationPhrase, isNotNull);
+          expectPhraseOnSingleLine(tester, metaFinder, exercisePhrase!);
+          expectPhraseOnSingleLine(tester, metaFinder, durationPhrase!);
+        }
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     },
   );
 }

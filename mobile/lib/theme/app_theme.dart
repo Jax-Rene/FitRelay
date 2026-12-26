@@ -124,6 +124,21 @@ abstract final class AppShadows {
 
 abstract final class AppTextStyles {
   static const tabular = [FontFeature.tabularFigures()];
+
+  /// Measure with the current theme and accessibility scale before wrapping a label.
+  static double singleLineWidth(
+    BuildContext context,
+    String text,
+    TextStyle style,
+  ) => TextPainter.computeWidth(
+    text: TextSpan(
+      text: text,
+      style: DefaultTextStyle.of(context).style.merge(style),
+    ),
+    maxLines: 1,
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+  );
 }
 
 @immutable

@@ -16,6 +16,7 @@ import 'account_preferences.dart';
 import 'checkin_parser.dart';
 import 'credential_store.dart';
 import 'health_connect_service.dart';
+import 'live_adjustment.dart';
 import 'local_planner.dart';
 import 'local_store.dart';
 import 'training_remote_sync.dart';
@@ -847,6 +848,31 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       maxCount: 40,
     );
 
+    final effectiveCompletedIndices = <int>{
+      for (final i in completedExerciseIndices)
+        if (i >= 0 && i < current.exercises.length) i,
+    };
+    if (completedItemIds.isNotEmpty) {
+      final completedIdSet = <String>{
+        for (final id in completedItemIds)
+          if (id.trim().isNotEmpty) id.trim(),
+      };
+      final coveredIds = <String>{};
+      for (final i in effectiveCompletedIndices) {
+        final id = current.exercises[i].itemId?.trim();
+        if (id != null && id.isNotEmpty) coveredIds.add(id);
+      }
+      for (var i = 0; i < current.exercises.length; i++) {
+        final id = current.exercises[i].itemId?.trim();
+        if (id != null &&
+            id.isNotEmpty &&
+            completedIdSet.contains(id) &&
+            coveredIds.add(id)) {
+          effectiveCompletedIndices.add(i);
+        }
+      }
+    }
+
     var serverResponded = false;
     var fallbackKind = 'rule';
     try {
@@ -908,24 +934,18 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                   skipSlugs: current.exercises.map((e) => e.slug).toSet(),
                 )
               : plan;
-          final completedSet = {
-            ...completedItemIds,
-            for (final i in completedExerciseIndices)
-              if (i >= 0 &&
-                  i < current.exercises.length &&
-                  current.exercises[i].itemId != null)
-                current.exercises[i].itemId!,
-          };
+          final preservedCompletedSlots = matchPreservedCompletedSlots(
+            sentExercises: current.exercises,
+            adjustedExercises: hydrated.exercises,
+            oldCompletedIndices: effectiveCompletedIndices,
+            isLocalFallback: false,
+          );
           final violation = _planViolationKind(
             hydrated,
             dislikedSlugs: exercisePrefs.dislikedSlugs,
             blockedTags: blockedTags,
             avoidedMuscles: avoidedMuscles,
-            skip: (i, ex) =>
-                (ex.itemId != null && completedSet.contains(ex.itemId)) ||
-                (completedExerciseIndices.contains(i) &&
-                    i < current.exercises.length &&
-                    current.exercises[i].slug == ex.slug),
+            skip: (i, _) => preservedCompletedSlots.contains(i),
           );
           if (violation == null) return hydrated;
           fallbackKind = violation;
@@ -951,13 +971,6 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
           : 'connection';
     }
 
-    final effectiveCompletedIndices = <int>{
-      ...completedExerciseIndices,
-      for (var i = 0; i < current.exercises.length; i++)
-        if (current.exercises[i].itemId != null &&
-            completedItemIds.contains(current.exercises[i].itemId))
-          i,
-    };
     final adjusted = await _localPlanner.adjust(
       current,
       WorkoutAdjustmentRequest(

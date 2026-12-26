@@ -1050,16 +1050,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ] else if (_isHealthPartial) ...[
                         const SizedBox(height: 2),
-                        GestureDetector(
-                          onTap: _connectHealth,
-                          child: Text(
-                            '已开启部分健康权限 · 补充授权',
-                            style: TextStyle(
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final style = TextStyle(
                               color: c.accent,
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                            );
+                            const fullText = '已开启部分健康权限 · 补充授权';
+                            const statusText = '已开启部分健康权限';
+                            final maxWidth = constraints.maxWidth;
+                            bool fits(String text) =>
+                                !maxWidth.isFinite ||
+                                AppTextStyles.singleLineWidth(
+                                      context,
+                                      text,
+                                      style,
+                                    ) <=
+                                    maxWidth - 2.0;
+                            // Keep the single-line copy on standard screens and
+                            // break cleanly between status and action when tight.
+                            final label = fits(fullText)
+                                ? fullText
+                                : fits(statusText)
+                                ? '$statusText\n补充授权'
+                                : '部分健康权限\n补充授权';
+                            return GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _connectHealth,
+                              child: Text(label, style: style),
+                            );
+                          },
                         ),
                       ],
                     ],
@@ -2065,15 +2086,40 @@ class _CompactPackTile extends StatelessWidget {
                         ),
                         const SizedBox(height: 3),
                         Flexible(
-                          child: Text(
-                            '${pack.exercises.length} 个动作 · 约 ${pack.estimatedMinutes} 分钟',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: c.muted,
-                              fontSize: 12,
-                              fontFeatures: AppTextStyles.tabular,
-                            ),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final metaStyle = TextStyle(
+                                color: c.muted,
+                                fontSize: 12,
+                                height: 1.35,
+                                fontFeatures: AppTextStyles.tabular,
+                              );
+                              final exerciseMeta =
+                                  '${pack.exercises.length} 个动作';
+                              final durationMeta =
+                                  '约 ${pack.estimatedMinutes} 分钟';
+                              final inlineMeta =
+                                  '$exerciseMeta · $durationMeta';
+                              final maxWidth = constraints.maxWidth;
+                              final fitsInline =
+                                  !maxWidth.isFinite ||
+                                  AppTextStyles.singleLineWidth(
+                                        context,
+                                        inlineMeta,
+                                        metaStyle,
+                                      ) <=
+                                      maxWidth - 2.0;
+                              // Break between phrases instead of stranding "分钟"
+                              // on a second line.
+                              return Text(
+                                fitsInline
+                                    ? inlineMeta
+                                    : '$exerciseMeta\n$durationMeta',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: metaStyle,
+                              );
+                            },
                           ),
                         ),
                       ],

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -11,6 +12,8 @@ import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/services/health_connect_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
+
+import 'helpers/text_layout.dart';
 
 class _FakeEnvironmentService implements EnvironmentService {
   @override
@@ -473,6 +476,150 @@ void main() {
       expect(find.text('未授权'), findsOneWidget);
       expect(find.textContaining('7777'), findsNothing);
       expect(find.textContaining('7 小时'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'AccountScreen preserves full Android Health Connect title and wraps badge cleanly on 360dp@1.3x and normal viewports',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final healthService = _FakeHealthConnectService(
+        granted: true,
+        grantedAll: false,
+        snapshot: const HealthSnapshot(stepsToday: 6200, updatedAtMs: 1000),
+      );
+
+      for (final vp in const [
+        (size: Size(411, 915), scale: 1.0),
+        (size: Size(360, 800), scale: 1.3),
+        (size: Size(412, 915), scale: 1.3),
+      ]) {
+        await tester.binding.setSurfaceSize(vp.size);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('account_health_${vp.size.width}_${vp.scale}'),
+            theme: AppTheme.dark,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(vp.scale)),
+              child: child!,
+            ),
+            home: AccountScreen(
+              onLogout: () async {},
+              healthService: healthService,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final titleFinder = find.text('Android Health Connect');
+        final badgeFinder = find.text('部分授权');
+        expect(titleFinder, findsOneWidget);
+        expect(badgeFinder, findsOneWidget);
+        expect(tester.widget<Text>(titleFinder).overflow, isNull);
+        expect(
+          tester.renderObject<RenderParagraph>(titleFinder).didExceedMaxLines,
+          isFalse,
+        );
+        expectPhraseOnSingleLine(tester, badgeFinder, '部分授权');
+
+        final titleRect = tester.getRect(titleFinder);
+        final badgeRect = tester.getRect(badgeFinder);
+        expect(titleRect.right, lessThanOrEqualTo(vp.size.width));
+        expect(badgeRect.right, lessThanOrEqualTo(vp.size.width));
+        final sideBySide = badgeRect.left >= titleRect.right - 0.5;
+        final wrappedBelow = badgeRect.top >= titleRect.bottom - 0.5;
+        expect(sideBySide || wrappedBelow, isTrue);
+      }
+    },
+  );
+
+  testWidgets(
+    'HomeScreen partial health hint avoids orphaned char at 360dp@1.3x while keeping normal screen copy and tap action',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      // Standard viewport keeps exact single-line copy for existing tests.
+      await tester.binding.setSurfaceSize(const Size(411, 915));
+      final normalHealth = _FakeHealthConnectService(
+        granted: true,
+        grantedAll: false,
+        snapshot: const HealthSnapshot(stepsToday: 5100, updatedAtMs: 2000),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('home_partial_normal'),
+          theme: AppTheme.dark,
+          home: HomeScreen(
+            date: DateTime(2026, 12, 20),
+            environmentService: _FakeEnvironmentService(),
+            healthService: normalHealth,
+            autoCheckUpdate: false,
+            embeddedInShell: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final normalHint = find.text('已开启部分健康权限 · 补充授权');
+      expect(normalHint, findsOneWidget);
+      expectPhraseOnSingleLine(tester, normalHint, '已开启部分健康权限 · 补充授权');
+
+      // Narrow and 1.3x viewports wrap semantically without stranding "权" and
+      // preserve the tap-to-authorize action.
+      for (final vp in const [
+        (size: Size(360, 800), scale: 1.3, embedded: true),
+        (size: Size(360, 800), scale: 1.3, embedded: false),
+        (size: Size(412, 915), scale: 1.3, embedded: false),
+      ]) {
+        await tester.binding.setSurfaceSize(vp.size);
+        final healthService = _FakeHealthConnectService(
+          granted: true,
+          grantedAll: false,
+          snapshot: const HealthSnapshot(stepsToday: 5100, updatedAtMs: 2000),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(
+              'home_partial_${vp.size.width}_${vp.scale}_${vp.embedded}',
+            ),
+            theme: AppTheme.dark,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(vp.scale)),
+              child: child!,
+            ),
+            home: HomeScreen(
+              date: DateTime(2026, 12, 20),
+              environmentService: _FakeEnvironmentService(),
+              healthService: healthService,
+              autoCheckUpdate: false,
+              embeddedInShell: vp.embedded,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final hintFinder = find.textContaining('补充授权');
+        expect(hintFinder, findsOneWidget);
+        final hintText = tester.widget<Text>(hintFinder).data!;
+        expect(hintText, contains('健康'));
+        expect(hintText, contains('补充授权'));
+        for (final line in hintText.split('\n')) {
+          expectPhraseOnSingleLine(tester, hintFinder, line);
+        }
+
+        await tester.tap(hintFinder);
+        await tester.pumpAndSettle();
+        expect(healthService.requestCalls, 1);
+      }
     },
   );
 }
