@@ -8,6 +8,7 @@ import '../../models/exercise_preferences.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/account_preferences.dart';
 import '../../services/local_planner.dart' show isCardioCatalogEntry;
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
@@ -43,6 +44,8 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   static const _cardioExcludedReason = '训练限制已排除有氧';
 
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  // Scope route actions to the account epoch that opened this screen.
+  final int _accountEpoch = AccountPreferences.currentEpoch;
   late String _muscle;
   late String _prefFilter;
   ExerciseCategory? _category;
@@ -53,6 +56,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   Map<String, ExerciseCapability> _capabilities = const {};
 
   String get _normalizedCurrentSlug => (widget.currentSlug ?? '').trim();
+
+  bool get _isAccountSessionActive =>
+      _accountEpoch == AccountPreferences.currentEpoch;
 
   bool get _isReplacing => _normalizedCurrentSlug.isNotEmpty;
 
@@ -112,12 +118,13 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   }
 
   Future<void> _loadPrefs() async {
+    if (!_isAccountSessionActive) return;
     final results = await Future.wait([
       _store.loadExercisePreferences(),
       _store.loadExercisePresets(),
       _store.loadCapabilities(),
     ]);
-    if (!mounted) return;
+    if (!mounted || !_isAccountSessionActive) return;
     setState(() {
       _prefs = results[0] as ExercisePreferences;
       _presets = results[1] as Map<String, ExerciseTrainingPreset>;
@@ -499,7 +506,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                         onTap: () => _showDetails(entry),
                         onSelect: widget.selectionMode && disabledReason == null
                             ? () {
-                                if (!isSelected && !_isCardioExcluded(entry)) {
+                                if (!isSelected &&
+                                    !_isCardioExcluded(entry) &&
+                                    _isAccountSessionActive) {
                                   Navigator.pop(context, entry);
                                 }
                               }
@@ -516,6 +525,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   }
 
   Future<void> _showDetails(ExerciseCatalogEntry entry) async {
+    if (!_isAccountSessionActive) return;
     final currentSlug = _normalizedCurrentSlug;
     final isCurrent = currentSlug.isNotEmpty && entry.slug == currentSlug;
     final disabledSelectionReason = !isCurrent && _isCardioExcluded(entry)
@@ -533,7 +543,10 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
         ),
       ),
     );
-    if (selected != null && !_isCardioExcluded(selected) && mounted) {
+    if (selected != null &&
+        !_isCardioExcluded(selected) &&
+        mounted &&
+        _isAccountSessionActive) {
       Navigator.pop(context, selected);
     }
   }
@@ -565,9 +578,14 @@ class ExerciseDetailScreen extends StatefulWidget {
 
 class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  // Guard preference and preset writes against cross-account session switches.
+  final int _accountEpoch = AccountPreferences.currentEpoch;
   ExercisePreferences _prefs = const ExercisePreferences();
   ExerciseTrainingPreset? _preset;
   ExerciseCapability? _capability;
+
+  bool get _isAccountSessionActive =>
+      _accountEpoch == AccountPreferences.currentEpoch;
 
   @override
   void initState() {
@@ -583,12 +601,13 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
   }
 
   Future<void> _loadPrefs() async {
+    if (!_isAccountSessionActive) return;
     final results = await Future.wait([
       _store.loadExercisePreferences(),
       _store.loadExercisePresets(),
       _store.loadCapabilities(),
     ]);
-    if (!mounted) return;
+    if (!mounted || !_isAccountSessionActive) return;
     final presets = results[1] as Map<String, ExerciseTrainingPreset>;
     final caps = results[2] as Map<String, ExerciseCapability>;
     setState(() {
@@ -599,6 +618,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
   }
 
   Future<void> _editPreset() async {
+    if (!_isAccountSessionActive) return;
     final entry = widget.entry;
     final displayName = exerciseDisplayNameForEntry(entry);
     final existingPreset = _preset;
@@ -734,7 +754,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
         ),
       ),
     );
-    if (!mounted || action == null) return;
+    if (!mounted || action == null || !_isAccountSessionActive) return;
     if (action == 'reset') {
       await _store.clearExercisePreset(entry.slug);
     } else if (action == 'save') {
@@ -745,20 +765,23 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
         restSeconds: restCustomized ? restSeconds : null,
       );
     }
+    if (!mounted || !_isAccountSessionActive) return;
     await _loadPrefs();
   }
 
   Future<void> _toggleFrequent() async {
+    if (!_isAccountSessionActive) return;
     HapticFeedback.selectionClick();
     final next = await _store.toggleFrequentExercise(widget.entry.slug);
-    if (!mounted) return;
+    if (!mounted || !_isAccountSessionActive) return;
     setState(() => _prefs = next);
   }
 
   Future<void> _toggleDisliked() async {
+    if (!_isAccountSessionActive) return;
     HapticFeedback.selectionClick();
     final next = await _store.toggleDislikedExercise(widget.entry.slug);
-    if (!mounted) return;
+    if (!mounted || !_isAccountSessionActive) return;
     setState(() => _prefs = next);
     final disliked = next.isDisliked(widget.entry.slug);
     final displayName = exerciseDisplayNameForEntry(widget.entry);
@@ -958,7 +981,10 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
           child: FilledButton(
             onPressed: isCurrent || disabledSelectionReason != null
                 ? null
-                : () => Navigator.pop(context, selectionMode ? entry : null),
+                : () => Navigator.pop(
+                    context,
+                    selectionMode && _isAccountSessionActive ? entry : null,
+                  ),
             style: FilledButton.styleFrom(
               backgroundColor: context.colors.accent,
               foregroundColor: context.colors.onAccent,

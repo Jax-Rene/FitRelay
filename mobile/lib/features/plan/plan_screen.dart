@@ -186,6 +186,15 @@ class _PlanScreenState extends State<PlanScreen> {
       );
   }
 
+  bool _canEditPlanOrNotify() {
+    if (!mounted || !_isAccountSessionActive) return false;
+    if (_adjusting || _startingWorkout) {
+      _showPlanBusyNotice();
+      return false;
+    }
+    return true;
+  }
+
   bool _canMutatePlan(WorkoutPlan expectedPlan) =>
       mounted &&
       _isAccountSessionActive &&
@@ -812,6 +821,9 @@ class _PlanScreenState extends State<PlanScreen> {
                                   _plan.exercises[i],
                                 ),
                                 store: _store,
+                                canOpenDetail: () =>
+                                    mounted && _isAccountSessionActive,
+                                canEdit: _canEditPlanOrNotify,
                                 onQuickSwap: () => _openQuickSwapSheet(
                                   i,
                                   expectedPlan: planSnapshot,
@@ -1258,6 +1270,8 @@ class _TimelineExerciseRow extends StatelessWidget {
     required this.exercise,
     required this.estimatedMinutes,
     required this.store,
+    required this.canOpenDetail,
+    required this.canEdit,
     required this.onQuickSwap,
     required this.onChange,
     required this.onDislike,
@@ -1268,12 +1282,16 @@ class _TimelineExerciseRow extends StatelessWidget {
   final WorkoutExercise exercise;
   final int estimatedMinutes;
   final FitRelayStore store;
+  final bool Function() canOpenDetail;
+  final bool Function() canEdit;
   final VoidCallback onQuickSwap;
   final ValueChanged<WorkoutExercise> onChange;
   final VoidCallback onDislike;
   final VoidCallback onRemove;
 
   void _openDetail(BuildContext context) {
+    // Block stale PlanScreen rows from opening detail after an account switch.
+    if (!canOpenDetail()) return;
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => ExerciseDetailScreen(
@@ -1422,6 +1440,7 @@ class _TimelineExerciseRow extends StatelessWidget {
   }
 
   void _showExerciseMenu(BuildContext context) {
+    if (!canEdit()) return;
     final c = context.colors;
     final displayName = exerciseDisplayName(
       exercise.slug,
@@ -1564,6 +1583,7 @@ class _TimelineExerciseRow extends StatelessWidget {
     BuildContext sheetContext,
   ) async {
     Navigator.pop(sheetContext);
+    if (!canEdit()) return;
     final isCardio = exercise.isCardio;
     var minutes = exercise.cardioMinutes;
     var sets = exercise.sets;
@@ -1690,6 +1710,7 @@ class _TimelineExerciseRow extends StatelessWidget {
     BuildContext sheetContext,
   ) async {
     Navigator.pop(sheetContext);
+    if (!canEdit()) return;
     final confirmed = await showDialog<bool>(
       context: pageContext,
       builder: (context) => AlertDialog(

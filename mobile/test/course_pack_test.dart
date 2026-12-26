@@ -997,7 +997,20 @@ void main() {
 
         // 2. Account switch while conflict check is pending.
         SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
         final switchStore = _DelayedCheckStore();
+        // Seed account B with the same pack id so a leaked write mutates B.
+        await AccountPreferences.activateForLogin(
+          prefs,
+          origin: 'https://fit.example.com',
+          apiKey: 'switched-account-key',
+        );
+        await switchStore.saveCoursePack(mixedPack.copyWith(name: 'B账号旧课表'));
+        await AccountPreferences.activateForLogin(
+          prefs,
+          origin: 'https://fit.example.com',
+          apiKey: 'account-a-key',
+        );
         await switchStore.saveCoursePack(mixedPack);
         await tester.pumpWidget(
           MaterialApp(
@@ -1014,7 +1027,6 @@ void main() {
         await tester.tap(find.text('直接开练'));
         await tester.pump();
 
-        final prefs = await SharedPreferences.getInstance();
         await AccountPreferences.activateForLogin(
           prefs,
           origin: 'https://fit.example.com',
@@ -1026,6 +1038,14 @@ void main() {
 
         expect(find.byType(WorkoutScreen), findsNothing);
         expect(find.byType(CoursePacksScreen), findsOneWidget);
+        final accountBPacks = await switchStore.loadCoursePacks();
+        expect(accountBPacks, hasLength(1));
+        expect(accountBPacks.single.id, mixedPack.id);
+        expect(accountBPacks.single.name, 'B账号旧课表');
+        expect(accountBPacks.single.usageCount, 0);
+        expect(accountBPacks.single.lastUsedAtMs, isNull);
+        expect(await switchStore.loadActiveSession(), isNull);
+        expect(await switchStore.loadTodayCachedPlan(), isNull);
 
         // 3. Screen unmounted while conflict check is pending.
         SharedPreferences.setMockInitialValues({});

@@ -134,6 +134,16 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('腿举'));
       await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('workout_completed_summary')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('workout_weight_display')),
+        findsNothing,
+      );
+      expect(find.text('最后一组'), findsOneWidget);
+      expect(find.text('60 kg × 12 次', findRichText: true), findsOneWidget);
       expect(find.text('已完成 · 继续训练'), findsOneWidget);
       await t.tap(button);
       await t.pump(const Duration(milliseconds: 90));

@@ -1415,6 +1415,12 @@ void main() {
       await tester.tap(find.text('轻一点'));
       await tester.pump();
 
+      await tester.ensureVisible(find.text('腿举'));
+      await tester.tap(find.text('腿举'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('正在调整计划，请稍候。'), findsOneWidget);
+      expect(find.text('调整重量或组数'), findsNothing);
+
       await AccountPreferences.activateForLogin(
         prefs,
         origin: origin,
@@ -1474,27 +1480,13 @@ void main() {
       await tester.ensureVisible(find.text('腿举'));
       await tester.tap(find.text('腿举'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('从计划中移除'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('确认移除'));
-      await tester.pumpAndSettle();
+      // A stale row is no longer allowed to open a menu in the first place.
+      expect(find.text('从计划中移除'), findsNothing);
+      expect(find.text('调整重量或组数'), findsNothing);
+      expect(find.text('不喜欢此动作'), findsNothing);
+      expect(find.text('查看动作演示'), findsNothing);
       expect(find.text('腿举'), findsOneWidget);
-      expect(await store.loadTodayCachedPlan(), isNull);
-
-      await tester.tap(find.text('腿举'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('调整重量或组数'));
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('保存调整'));
-      await tester.tap(find.text('保存调整'));
-      await tester.pumpAndSettle();
       expect(await store.loadExercisePresets(), isEmpty);
-      expect(await store.loadTodayCachedPlan(), isNull);
-
-      await tester.tap(find.text('腿举'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('不喜欢此动作'));
-      await tester.pumpAndSettle();
       expect(
         (await store.loadExercisePreferences()).isDisliked('leg_press'),
         isFalse,

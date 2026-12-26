@@ -5,11 +5,62 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/exercise_library/exercise_library_screen.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
+import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/api_client.dart';
+import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('stale exercise detail cannot update another account', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(430, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final prefs = await SharedPreferences.getInstance();
+    const origin = 'https://exercise.test';
+    await AccountPreferences.activateForLogin(
+      prefs,
+      origin: origin,
+      apiKey: 'account-a',
+    );
+    final store = FitRelayStore();
+    const slug = 'dumbbell_bench_press';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: ExerciseDetailScreen(
+          entry: catalogEntryForSlug(slug)!,
+          store: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('设置'));
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    await AccountPreferences.activateForLogin(
+      prefs,
+      origin: origin,
+      apiKey: 'account-b',
+    );
+    await tester.ensureVisible(find.text('保存设定'));
+    await tester.tap(find.text('保存设定'));
+    await tester.pumpAndSettle();
+    expect(await store.loadExercisePresets(), isEmpty);
+    await tester.drag(find.text('常用重量与组数'), const Offset(0, 420));
+    await tester.pumpAndSettle();
+    for (final label in ['标记常做', '不喜欢']) {
+      expect(find.text(label), findsOneWidget);
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      final preferences = await store.loadExercisePreferences();
+      expect(preferences.isFrequent(slug), isFalse);
+      expect(preferences.isDisliked(slug), isFalse);
+    }
+  });
 
   test('imports the complete exercise catalog with unique local media', () {
     expect(exerciseCatalog, hasLength(1324));

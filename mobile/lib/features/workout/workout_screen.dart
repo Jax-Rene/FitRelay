@@ -736,7 +736,14 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _setLoad(double nextLoad) {
-    if (_adjusting) return;
+    // Completed slots are read-only until the user explicitly adds another set.
+    if (_adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty ||
+        _isCurrentSlotCompleted) {
+      return;
+    }
     final clamped = nextLoad.clamp(0.0, 500.0).toDouble();
     if (clamped == _currentLoad) return;
     _resetPrimaryActionCooldown();
@@ -754,7 +761,14 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _setReps(int nextReps) {
-    if (_adjusting) return;
+    // Completed slots are read-only until the user explicitly adds another set.
+    if (_adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty ||
+        _isCurrentSlotCompleted) {
+      return;
+    }
     final clamped = nextReps.clamp(1, 180);
     if (clamped == _currentReps) return;
     _resetPrimaryActionCooldown();
@@ -992,7 +1006,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   // --- Direct Numeric Input Sheets (P0 #6: 2 taps instead of 12!) ---
 
   Future<void> _openWeightInputSheet() async {
-    if (_adjusting) return;
+    if (_adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty ||
+        _isCurrentSlotCompleted) {
+      return;
+    }
     AppHaptics.selection();
     final cap = _capabilities[_exercise.slug];
     final quickWeights = <double>{
@@ -1031,13 +1051,19 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             .toList(),
       ),
     );
-    if (picked != null && mounted && !_adjusting) {
+    if (picked != null && mounted && !_adjusting && !_isCurrentSlotCompleted) {
       _setLoad(picked);
     }
   }
 
   Future<void> _openRepsInputSheet() async {
-    if (_adjusting) return;
+    if (_adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty ||
+        _isCurrentSlotCompleted) {
+      return;
+    }
     AppHaptics.selection();
     final isCardio = _exercise.isCardio;
     final quick = isCardio ? [5, 8, 10, 15, 20, 30] : [6, 8, 10, 12, 15, 20];
@@ -1057,7 +1083,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             .toList(),
       ),
     );
-    if (picked != null && mounted && !_adjusting) {
+    if (picked != null && mounted && !_adjusting && !_isCurrentSlotCompleted) {
       _setReps(picked);
     }
   }
@@ -2462,8 +2488,15 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
                       const SizedBox(height: 16),
 
-                      // Giant Focus Weight Display (tap to edit directly!)
-                      if (!_exercise.isCardio) ...[
+                      // Read-only summary for completed slots; full weight editor when active.
+                      if (isCompletedSlot)
+                        _buildCompletedSetSummary(
+                          c,
+                          currentLoad: currentLoad,
+                          currentReps: currentReps,
+                          completedSetsInSlot: completedSetsInSlot,
+                        )
+                      else if (!_exercise.isCardio) ...[
                         GestureDetector(
                           key: const ValueKey('workout_weight_display'),
                           onTap: _adjusting ? null : _openWeightInputSheet,
@@ -2624,59 +2657,60 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                       ],
 
                       // Reps / Cardio Minutes Row
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          _RepeatableCircleButton(
-                            icon: Icons.remove_rounded,
-                            tooltip: _exercise.isCardio ? '减少时长' : '减少次数',
-                            size: 46,
-                            onStep: _adjusting
-                                ? null
-                                : () => _setReps(currentReps - 1),
-                          ),
-                          const SizedBox(width: 24),
-                          GestureDetector(
-                            onTap: _adjusting ? null : _openRepsInputSheet,
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.baseline,
-                              textBaseline: TextBaseline.alphabetic,
-                              children: [
-                                AnimatedValueText(
-                                  '$currentReps',
-                                  slideOffset: 4,
-                                  style: TextStyle(
-                                    color: c.text,
-                                    fontSize: 52,
-                                    height: 1.0,
-                                    fontWeight: FontWeight.w800,
-                                    fontFeatures: AppTextStyles.tabular,
-                                  ),
-                                ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  _exercise.isCardio ? '分钟' : '次',
-                                  style: TextStyle(
-                                    color: c.muted,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
+                      if (!isCompletedSlot)
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            _RepeatableCircleButton(
+                              icon: Icons.remove_rounded,
+                              tooltip: _exercise.isCardio ? '减少时长' : '减少次数',
+                              size: 46,
+                              onStep: _adjusting
+                                  ? null
+                                  : () => _setReps(currentReps - 1),
                             ),
-                          ),
-                          const SizedBox(width: 24),
-                          _RepeatableCircleButton(
-                            key: const ValueKey('reps_plus_button'),
-                            icon: Icons.add_rounded,
-                            tooltip: _exercise.isCardio ? '增加时长' : '增加次数',
-                            size: 46,
-                            onStep: _adjusting
-                                ? null
-                                : () => _setReps(currentReps + 1),
-                          ),
-                        ],
-                      ),
+                            const SizedBox(width: 24),
+                            GestureDetector(
+                              onTap: _adjusting ? null : _openRepsInputSheet,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.baseline,
+                                textBaseline: TextBaseline.alphabetic,
+                                children: [
+                                  AnimatedValueText(
+                                    '$currentReps',
+                                    slideOffset: 4,
+                                    style: TextStyle(
+                                      color: c.text,
+                                      fontSize: 52,
+                                      height: 1.0,
+                                      fontWeight: FontWeight.w800,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    _exercise.isCardio ? '分钟' : '次',
+                                    style: TextStyle(
+                                      color: c.muted,
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 24),
+                            _RepeatableCircleButton(
+                              key: const ValueKey('reps_plus_button'),
+                              icon: Icons.add_rounded,
+                              tooltip: _exercise.isCardio ? '增加时长' : '增加次数',
+                              size: 46,
+                              onStep: _adjusting
+                                  ? null
+                                  : () => _setReps(currentReps + 1),
+                            ),
+                          ],
+                        ),
 
                       const SizedBox(height: 20),
 
@@ -2822,6 +2856,99 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompletedSetSummary(
+    AppPalette c, {
+    required double currentLoad,
+    required int currentReps,
+    required int completedSetsInSlot,
+  }) {
+    final isCardio = _exercise.isCardio;
+    final canAddSet =
+        !isCardio && math.max(_exercise.sets, completedSetsInSlot) < 8;
+    final caption = isCardio && _exercise.sets == 1 ? '已完成时长' : '最后一组';
+    final numberStyle = TextStyle(
+      color: c.text,
+      fontSize: !isCardio && currentLoad > 0 ? 58 : 68,
+      height: 1.0,
+      fontWeight: FontWeight.w800,
+      letterSpacing: -1.5,
+      fontFeatures: AppTextStyles.tabular,
+    );
+    final unitStyle = TextStyle(
+      color: c.muted,
+      fontSize: 20,
+      fontWeight: FontWeight.w600,
+    );
+
+    return Padding(
+      key: const ValueKey('workout_completed_summary'),
+      padding: const EdgeInsets.symmetric(vertical: 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            caption,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: c.muted,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 12),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text.rich(
+              TextSpan(
+                children: isCardio
+                    ? [
+                        TextSpan(text: '$currentReps', style: numberStyle),
+                        TextSpan(text: ' 分钟', style: unitStyle),
+                      ]
+                    : currentLoad > 0
+                    ? [
+                        TextSpan(
+                          text: _fmtWeight(currentLoad),
+                          style: numberStyle,
+                        ),
+                        TextSpan(text: ' kg', style: unitStyle),
+                        TextSpan(
+                          text: ' × ',
+                          style: TextStyle(
+                            color: c.muted,
+                            fontSize: 26,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        TextSpan(text: '$currentReps', style: numberStyle),
+                        TextSpan(text: ' 次', style: unitStyle),
+                      ]
+                    : [
+                        TextSpan(text: '$currentReps', style: numberStyle),
+                        TextSpan(text: ' 次', style: unitStyle),
+                      ],
+              ),
+              maxLines: 1,
+              softWrap: false,
+            ),
+          ),
+          if (canAddSet) ...[
+            const SizedBox(height: 16),
+            Text(
+              '需要加练？点下方「调整」',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: c.muted,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
         ],
       ),
     );
