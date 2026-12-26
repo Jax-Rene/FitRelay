@@ -51,6 +51,7 @@ String workoutStartCardioConflictMessage(WorkoutStartCardioConflict conflict) =>
 
 // Preserve custom names, even if a user happened to use a template title.
 String _titleForExercises(WorkoutPlan plan, bool includesCardio) {
+  if (plan.exercises.isEmpty) return plan.title;
   if (plan.id.startsWith('pack_builtin_lower_body_') &&
       (plan.title == '下肢力量 + 有氧' || plan.title == '下肢力量训练')) {
     return includesCardio ? '下肢力量 + 有氧' : '下肢力量训练';
@@ -108,6 +109,8 @@ class _PlanScreenState extends State<PlanScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late final ApiClient _apiClient =
       widget.apiClient ?? ApiClient(store: _store);
+  // The plan belongs to the account that opened this screen.
+  final int _accountEpoch = AccountPreferences.currentEpoch;
   late WorkoutPlan _plan;
   bool _adjusting = false;
   bool _startingWorkout = false;
@@ -115,6 +118,8 @@ class _PlanScreenState extends State<PlanScreen> {
   bool _cardioExcludedByConstraint = false;
 
   bool get _hasExercises => _plan.exercises.isNotEmpty;
+  bool get _isAccountSessionActive =>
+      _accountEpoch == AccountPreferences.currentEpoch;
 
   @override
   void initState() {
@@ -129,7 +134,7 @@ class _PlanScreenState extends State<PlanScreen> {
   Future<void> _loadConstraintLabel() async {
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
-    if (!mounted) return;
+    if (!mounted || !_isAccountSessionActive) return;
     final limitation = profile.limitation.trim();
     final nextConstraint = limitation.isNotEmpty && limitation != '暂无'
         ? limitation
@@ -163,7 +168,9 @@ class _PlanScreenState extends State<PlanScreen> {
       profile,
       memories,
     );
-    if (mounted && blocked != _cardioExcludedByConstraint) {
+    if (mounted &&
+        _isAccountSessionActive &&
+        blocked != _cardioExcludedByConstraint) {
       setState(() => _cardioExcludedByConstraint = blocked);
     }
     return blocked;
@@ -181,6 +188,7 @@ class _PlanScreenState extends State<PlanScreen> {
 
   bool _canMutatePlan(WorkoutPlan expectedPlan) =>
       mounted &&
+      _isAccountSessionActive &&
       !_adjusting &&
       !_startingWorkout &&
       identical(_plan, expectedPlan);
@@ -196,11 +204,15 @@ class _PlanScreenState extends State<PlanScreen> {
       identical(_plan.exercises[index], expectedTarget);
 
   void _updatePlan(WorkoutPlan next) {
+    if (!mounted || !_isAccountSessionActive) return;
     final hadExercises = _plan.exercises.isNotEmpty;
     final hadCardio = _plan.exercises.any((exercise) => exercise.isCardio);
     final hasCardio = next.exercises.any((exercise) => exercise.isCardio);
+    final hadStrength = _plan.exercises.any((exercise) => !exercise.isCardio);
+    final hasStrength = next.exercises.any((exercise) => !exercise.isCardio);
     var updated = next;
-    if (hadCardio != hasCardio && next.exercises.isNotEmpty) {
+    if ((hadCardio != hasCardio || hadStrength != hasStrength) &&
+        next.exercises.isNotEmpty) {
       final syncedTitle = _titleForExercises(next, hasCardio);
       if (syncedTitle != next.title) {
         updated = next.copyWith(title: syncedTitle);
@@ -219,16 +231,22 @@ class _PlanScreenState extends State<PlanScreen> {
     int? remainingMinutes,
     String? rawText,
   }) async {
+    if (!_isAccountSessionActive || _adjusting || _startingWorkout) return;
+    final initial = _plan;
     AppHaptics.selection();
     setState(() => _adjusting = true);
     try {
       final adjusted = await _apiClient.adjustPlan(
-        _plan,
+        initial,
         type: type,
         remainingMinutes: remainingMinutes,
         rawText: rawText,
       );
       if (!mounted) return;
+      if (!_isAccountSessionActive || !identical(_plan, initial)) {
+        setState(() => _adjusting = false);
+        return;
+      }
       _updatePlan(adjusted);
       setState(() => _adjusting = false);
       // Inline summary renders adjusted.coachMessage in a live region.
@@ -236,6 +254,7 @@ class _PlanScreenState extends State<PlanScreen> {
     } catch (error) {
       if (!mounted) return;
       setState(() => _adjusting = false);
+      if (!_isAccountSessionActive) return;
       final message = error is ApiException && error.statusCode == 401
           ? error.message
           : '调整失败，请稍后重试';
@@ -246,6 +265,7 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _addExerciseFromLibrary() async {
+    if (!_isAccountSessionActive) return;
     if (_adjusting || _startingWorkout) {
       _showPlanBusyNotice();
       return;
@@ -294,6 +314,7 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _toggleCardio() async {
+    if (!_isAccountSessionActive) return;
     if (_adjusting || _startingWorkout) {
       _showPlanBusyNotice();
       return;
@@ -363,24 +384,34 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _showFreeTextAdjust() async {
+    if (!_isAccountSessionActive) return;
+    if (_adjusting || _startingWorkout) {
+      _showPlanBusyNotice();
+      return;
+    }
+    final initial = _plan;
     final text = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       builder: (_) => const _FreeTextAdjustSheet(),
     );
-    if (text == null || text.isEmpty || !mounted) return;
+    if (text == null || text.isEmpty || !_canMutatePlan(initial)) return;
     await _adjust(type: 'free_text', rawText: text);
   }
 
   Future<void> _saveAsCoursePack() async {
-    if (!_hasExercises) return;
+    if (!_hasExercises || !_isAccountSessionActive) return;
+    if (_adjusting || _startingWorkout) {
+      _showPlanBusyNotice();
+      return;
+    }
     final saved = await showSaveCoursePackSheet(
       context,
       store: _store,
       exercises: _plan.exercises,
       suggestedName: _plan.title,
     );
-    if (saved != null && mounted) {
+    if (saved != null && mounted && _isAccountSessionActive) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -394,15 +425,20 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   /// Instant 3-candidate Quick Swap Bottom Sheet (P1 #15).
-  Future<void> _openQuickSwapSheet(int index) async {
+  Future<void> _openQuickSwapSheet(
+    int index, {
+    required WorkoutPlan expectedPlan,
+    required WorkoutExercise expectedTarget,
+  }) async {
+    if (!_isAccountSessionActive) return;
     if (_adjusting || _startingWorkout) {
       _showPlanBusyNotice();
       return;
     }
-    if (index < 0 || index >= _plan.exercises.length) return;
+    final initial = expectedPlan;
+    final target = expectedTarget;
+    if (!_matchesPlanTarget(index, initial, target)) return;
     AppHaptics.selection();
-    final initial = _plan;
-    final target = _plan.exercises[index];
     final prefs = await _store.loadExercisePreferences();
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
@@ -537,6 +573,7 @@ class _PlanScreenState extends State<PlanScreen> {
                 OutlinedButton(
                   onPressed: () async {
                     Navigator.pop(sheetContext);
+                    if (!_matchesPlanTarget(index, initial, target)) return;
                     final picked = await Navigator.of(context)
                         .push<ExerciseCatalogEntry>(
                           MaterialPageRoute(
@@ -551,7 +588,8 @@ class _PlanScreenState extends State<PlanScreen> {
                             ),
                           ),
                         );
-                    if (picked != null && mounted) {
+                    if (picked != null &&
+                        _matchesPlanTarget(index, initial, target)) {
                       await _replaceExerciseFromCatalog(
                         index,
                         picked,
@@ -569,7 +607,7 @@ class _PlanScreenState extends State<PlanScreen> {
       },
     );
 
-    if (selected != null && mounted) {
+    if (selected != null && _matchesPlanTarget(index, initial, target)) {
       await _replaceExerciseFromCatalog(
         index,
         selected,
@@ -580,9 +618,14 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _startWorkout() async {
-    if (_startingWorkout || _adjusting || !_hasExercises) return;
+    if (!_isAccountSessionActive ||
+        _startingWorkout ||
+        _adjusting ||
+        !_hasExercises ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
     final initialPlan = _plan;
-    final epoch = AccountPreferences.currentEpoch;
     _startingWorkout = true;
     try {
       final conflict = await checkWorkoutStartCardioConflict(
@@ -590,9 +633,9 @@ class _PlanScreenState extends State<PlanScreen> {
         _store,
       );
       if (!mounted ||
+          !_isAccountSessionActive ||
           !identical(_plan, initialPlan) ||
           _adjusting ||
-          epoch != AccountPreferences.currentEpoch ||
           ModalRoute.isCurrentOf(context) == false) {
         return;
       }
@@ -658,6 +701,7 @@ class _PlanScreenState extends State<PlanScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final planSnapshot = _plan;
     final shortenTarget = _shortenTargetMinutes();
     final strengthSets = _plan.exercises
         .where((item) => !item.isCardio)
@@ -768,14 +812,28 @@ class _PlanScreenState extends State<PlanScreen> {
                                   _plan.exercises[i],
                                 ),
                                 store: _store,
-                                onQuickSwap: () => _openQuickSwapSheet(i),
+                                onQuickSwap: () => _openQuickSwapSheet(
+                                  i,
+                                  expectedPlan: planSnapshot,
+                                  expectedTarget: planSnapshot.exercises[i],
+                                ),
                                 onChange: (updated) => _replaceExercise(
                                   i,
                                   updated,
                                   announce: false,
+                                  expectedPlan: planSnapshot,
+                                  expectedTarget: planSnapshot.exercises[i],
                                 ),
-                                onDislike: () => _dislikeExercise(i),
-                                onRemove: () => _removeExercise(i),
+                                onDislike: () => _dislikeExercise(
+                                  i,
+                                  expectedPlan: planSnapshot,
+                                  expectedTarget: planSnapshot.exercises[i],
+                                ),
+                                onRemove: () => _removeExercise(
+                                  i,
+                                  expectedPlan: planSnapshot,
+                                  expectedTarget: planSnapshot.exercises[i],
+                                ),
                               ),
                             ],
                           ],
@@ -1009,14 +1067,22 @@ class _PlanScreenState extends State<PlanScreen> {
       fallbackSets: current.isCardio ? defaultStrengthSets : current.sets,
       itemId: current.itemId,
     );
-    _replaceExercise(index, replacement);
+    _replaceExercise(
+      index,
+      replacement,
+      expectedPlan: initial,
+      expectedTarget: current,
+    );
   }
 
   void _replaceExercise(
     int index,
     WorkoutExercise replacement, {
     bool announce = true,
+    required WorkoutPlan expectedPlan,
+    required WorkoutExercise expectedTarget,
   }) {
+    if (!_matchesPlanTarget(index, expectedPlan, expectedTarget)) return;
     final exercises = [..._plan.exercises];
     exercises[index] = replacement;
     _updatePlan(
@@ -1047,14 +1113,19 @@ class _PlanScreenState extends State<PlanScreen> {
     );
   }
 
-  Future<void> _dislikeExercise(int index) async {
+  Future<void> _dislikeExercise(
+    int index, {
+    required WorkoutPlan expectedPlan,
+    required WorkoutExercise expectedTarget,
+  }) async {
+    if (!_isAccountSessionActive) return;
     if (_adjusting || _startingWorkout) {
       _showPlanBusyNotice();
       return;
     }
-    if (index < 0 || index >= _plan.exercises.length) return;
-    final initial = _plan;
-    final target = _plan.exercises[index];
+    final initial = expectedPlan;
+    final target = expectedTarget;
+    if (!_matchesPlanTarget(index, initial, target)) return;
     final prefs = await _store.setDislikedExercise(target.slug, true);
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
@@ -1107,7 +1178,12 @@ class _PlanScreenState extends State<PlanScreen> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _removeExercise(int index) {
+  void _removeExercise(
+    int index, {
+    required WorkoutPlan expectedPlan,
+    required WorkoutExercise expectedTarget,
+  }) {
+    if (!_matchesPlanTarget(index, expectedPlan, expectedTarget)) return;
     if (_plan.exercises.length <= 1) {
       ScaffoldMessenger.of(
         context,

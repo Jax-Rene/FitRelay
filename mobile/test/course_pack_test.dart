@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'package:suilian_ai/models/exercise_preset.dart';
 import 'package:suilian_ai/models/user_profile.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/models/workout_record.dart';
+import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
@@ -889,7 +891,213 @@ void main() {
         expect(find.textContaining('个人说明'), findsNothing);
       },
     );
+
+    testWidgets(
+      'CoursePacksScreen more menu direct-start enters WorkoutScreen for strength pack and prompts to adjust for restricted cardio pack',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const strengthPack = WorkoutCoursePack(
+          id: 'pure_strength_pack',
+          name: '纯力量包',
+          createdAtMs: 2000,
+          updatedAtMs: 2000,
+          exercises: [strengthEx],
+        );
+        final store = FitRelayStore();
+        await store.saveMemory(avoidCardioConstraint);
+        await store.saveCoursePack(mixedPack);
+        await store.saveCoursePack(strengthPack);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: CoursePacksScreen(store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Restricted cardio pack via more menu -> direct start prompts to adjust.
+        final cardioMore = find.byTooltip('更多操作 旧下肢有氧');
+        await tester.ensureVisible(cardioMore);
+        await tester.pumpAndSettle();
+        await tester.tap(cardioMore);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('直接开练'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.text('先调整训练计划'), findsOneWidget);
+        expect(
+          find.textContaining(workoutStartCardioConflictNotice),
+          findsOneWidget,
+        );
+        expect(find.textContaining('个人说明'), findsNothing);
+        var packs = await store.loadCoursePacks();
+        expect(packs.firstWhere((p) => p.id == mixedPack.id).usageCount, 0);
+
+        await tester.tap(find.text('去调整计划'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PlanScreen), findsOneWidget);
+
+        Navigator.of(tester.element(find.byType(PlanScreen))).pop();
+        await tester.pumpAndSettle();
+        expect(find.byType(CoursePacksScreen), findsOneWidget);
+
+        // Pure strength pack via more menu -> direct start enters WorkoutScreen.
+        final strengthMore = find.byTooltip('更多操作 纯力量包');
+        await tester.ensureVisible(strengthMore);
+        await tester.pumpAndSettle();
+        await tester.tap(strengthMore);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('直接开练'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WorkoutScreen), findsOneWidget);
+        packs = await store.loadCoursePacks();
+        expect(packs.firstWhere((p) => p.id == strengthPack.id).usageCount, 1);
+      },
+    );
+
+    testWidgets(
+      'openCoursePackPlan aborts workout start when route loses foreground, account switches, or screen unmounts',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // 1. Route genuinely covered by another route before conflict check completes.
+        final bgStore = _DelayedCheckStore();
+        await bgStore.saveCoursePack(mixedPack);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: CoursePacksScreen(store: bgStore),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('更多操作 旧下肢有氧'));
+        await tester.pumpAndSettle();
+        bgStore.gate = Completer<void>();
+        await tester.tap(find.text('直接开练'));
+        await tester.pump();
+
+        Navigator.of(tester.element(find.byType(CoursePacksScreen))).push<void>(
+          MaterialPageRoute(builder: (_) => const Scaffold(body: Text('覆盖页面'))),
+        );
+        await tester.pumpAndSettle();
+        bgStore.gate!.complete();
+        bgStore.gate = null;
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.text('覆盖页面'), findsOneWidget);
+        expect((await bgStore.loadCoursePacks()).single.usageCount, 0);
+
+        // 2. Account switch while conflict check is pending.
+        SharedPreferences.setMockInitialValues({});
+        final switchStore = _DelayedCheckStore();
+        await switchStore.saveCoursePack(mixedPack);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('switch_app'),
+            theme: AppTheme.light,
+            home: CoursePacksScreen(store: switchStore),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('更多操作 旧下肢有氧'));
+        await tester.pumpAndSettle();
+        switchStore.gate = Completer<void>();
+        await tester.tap(find.text('直接开练'));
+        await tester.pump();
+
+        final prefs = await SharedPreferences.getInstance();
+        await AccountPreferences.activateForLogin(
+          prefs,
+          origin: 'https://fit.example.com',
+          apiKey: 'switched-account-key',
+        );
+        switchStore.gate!.complete();
+        switchStore.gate = null;
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.byType(CoursePacksScreen), findsOneWidget);
+
+        // 3. Screen unmounted while conflict check is pending.
+        SharedPreferences.setMockInitialValues({});
+        final unmountStore = _DelayedCheckStore();
+        await unmountStore.saveCoursePack(mixedPack);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('unmount_app'),
+            theme: AppTheme.light,
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => CoursePacksScreen(store: unmountStore),
+                      ),
+                    ),
+                    child: const Text('进入课程包'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('进入课程包'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('更多操作 旧下肢有氧'));
+        await tester.pumpAndSettle();
+        unmountStore.gate = Completer<void>();
+        await tester.tap(find.text('直接开练'));
+        await tester.pump();
+
+        Navigator.of(tester.element(find.byType(CoursePacksScreen))).pop();
+        await tester.pumpAndSettle();
+        unmountStore.gate!.complete();
+        unmountStore.gate = null;
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.text('进入课程包'), findsOneWidget);
+        expect((await unmountStore.loadCoursePacks()).single.usageCount, 0);
+      },
+    );
   });
+}
+
+class _DelayedCheckStore extends FitRelayStore {
+  Completer<void>? gate;
+
+  @override
+  Future<UserProfile> loadProfile() async {
+    final activeGate = gate;
+    if (activeGate != null) await activeGate.future;
+    return super.loadProfile();
+  }
+
+  @override
+  Future<List<CoachMemory>> loadMemories() async {
+    final activeGate = gate;
+    if (activeGate != null) await activeGate.future;
+    return super.loadMemories();
+  }
+
+  @override
+  Future<List<CoachMemory>> confirmedMemories() async {
+    final activeGate = gate;
+    if (activeGate != null) await activeGate.future;
+    return super.confirmedMemories();
+  }
 }
 
 class _DummyEnvironment implements EnvironmentService {

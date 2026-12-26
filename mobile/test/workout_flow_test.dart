@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,7 @@ import 'package:suilian_ai/models/coach_memory.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/models/workout_record.dart';
+import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/environment_service.dart';
@@ -944,6 +946,475 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'PlanScreen ignores in-flight adjust, stale mutations, and start after account epoch changes',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const origin = 'https://custom.fitrelay.test';
+      SharedPreferences.setMockInitialValues({
+        'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
+        'access_token_origin': origin,
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'PLAN-EPOCH-ACCOUNT-A',
+      );
+
+      final store = FitRelayStore();
+      final adjustCompleter = Completer<http.Response>();
+      final api = ApiClient(
+        baseUrl: origin,
+        store: store,
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/coach/adjustments') {
+            return adjustCompleter.future;
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+
+      const planA = WorkoutPlan(
+        id: 'plan_account_a',
+        title: '力量训练',
+        goalSummary: '账号 A 计划',
+        coachMessage: '保持动作节奏',
+        estimatedMinutes: 30,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            itemId: 'item_1',
+            slug: 'leg_press',
+            name: '腿举',
+            sets: 3,
+            repsMin: 8,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 60,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'item_2',
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 3,
+            repsMin: 8,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 35,
+            cue: '',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: PlanScreen(plan: planA, store: store, apiClient: api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect((await store.loadTodayCachedPlan())?.id, 'plan_account_a');
+
+      // Start an async adjustment, then switch accounts before it resolves.
+      await tester.ensureVisible(find.text('轻一点'));
+      await tester.tap(find.text('轻一点'));
+      await tester.pump();
+
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'PLAN-EPOCH-ACCOUNT-B',
+      );
+      expect(await store.loadTodayCachedPlan(), isNull);
+
+      adjustCompleter.complete(
+        http.Response(
+          jsonEncode({
+            'result_type': 'workout_plan',
+            'request_id': 'req_stale_adj',
+            'source': 'ai',
+            'plan': {
+              'plan_id': 'plan_stale_adj',
+              'title': '旧账号调整结果',
+              'goal_summary': '不应写入新账号',
+              'coach_message': '已调轻',
+              'estimated_minutes': 20,
+              'exercises': [
+                {
+                  'item_id': 'item_1',
+                  'exercise_slug': 'machine_chest_press',
+                  'name': '器械推胸',
+                  'sets': 2,
+                  'reps_min': 10,
+                  'reps_max': 12,
+                  'rest_seconds': 90,
+                  'suggested_load_kg': 25,
+                  'cue': '',
+                },
+              ],
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // The in-flight adjustment must not update UI or leak into Account B.
+      expect(find.text('旧账号调整结果'), findsNothing);
+      expect(find.text('力量训练'), findsOneWidget);
+      expect(await store.loadTodayCachedPlan(), isNull);
+
+      // Expired PlanScreen must block start navigation and mutations.
+      await tester.tap(find.byKey(const ValueKey('plan_slide_start_button')));
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutScreen), findsNothing);
+      expect(find.byType(PlanScreen), findsOneWidget);
+
+      await tester.ensureVisible(find.text('＋ 有氧'));
+      await tester.tap(find.text('＋ 有氧'));
+      await tester.pumpAndSettle();
+      expect(await store.loadTodayCachedPlan(), isNull);
+
+      await tester.ensureVisible(find.text('腿举'));
+      await tester.tap(find.text('腿举'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从计划中移除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认移除'));
+      await tester.pumpAndSettle();
+      expect(find.text('腿举'), findsOneWidget);
+      expect(await store.loadTodayCachedPlan(), isNull);
+
+      await tester.tap(find.text('腿举'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('调整重量或组数'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('保存调整'));
+      await tester.tap(find.text('保存调整'));
+      await tester.pumpAndSettle();
+      expect(await store.loadExercisePresets(), isEmpty);
+      expect(await store.loadTodayCachedPlan(), isNull);
+
+      await tester.tap(find.text('腿举'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('不喜欢此动作'));
+      await tester.pumpAndSettle();
+      expect(
+        (await store.loadExercisePreferences()).isDisliked('leg_press'),
+        isFalse,
+      );
+      expect(await store.loadTodayCachedPlan(), isNull);
+    },
+  );
+
+  testWidgets(
+    'PlanScreen blocks in-flight add, in-flight start on epoch change, and start when route is covered mid-flight',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const origin = 'https://custom.fitrelay.test';
+      final prefs = await SharedPreferences.getInstance();
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'PLAN-START-ACCOUNT-A',
+      );
+
+      final gatedStore = _GatedStore();
+      const cardioPlan = WorkoutPlan(
+        id: 'plan_cardio_gate',
+        title: '力量 + 有氧训练',
+        goalSummary: '测试中途中止',
+        coachMessage: '稳定推进',
+        estimatedMinutes: 30,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            itemId: 'item_1',
+            slug: 'leg_press',
+            name: '腿举',
+            sets: 3,
+            repsMin: 8,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 60,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'item_2',
+            slug: 'incline_treadmill_walk',
+            name: '跑步机快走',
+            blockType: 'cardio',
+            sets: 1,
+            repsMin: 10,
+            repsMax: 10,
+            targetDurationSeconds: 600,
+            restSeconds: 0,
+            loadKg: 0,
+            loadBasis: 'explore',
+            cue: '',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: PlanScreen(plan: cardioPlan, store: gatedStore),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Mid-flight route push before next frame must block _startWorkout via live isCurrent.
+      gatedStore.memoriesGate = Completer<void>();
+      gatedStore.memoriesReached = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('plan_slide_start_button')));
+      await tester.pump();
+      expect(gatedStore.memoriesReached!.isCompleted, isTrue);
+      Navigator.of(tester.element(find.byType(PlanScreen))).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('已切换页面')),
+        ),
+      );
+      // Resolve before a frame rebuilds _ModalScopeStatus.
+      gatedStore.memoriesGate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('已切换页面'), findsOneWidget);
+      expect(find.byType(WorkoutScreen), findsNothing);
+
+      // Return to PlanScreen so we can test mid-flight epoch switch.
+      Navigator.of(tester.element(find.text('已切换页面'))).pop();
+      await tester.pumpAndSettle();
+
+      // 2. Mid-flight epoch change during _startWorkout must block navigation.
+      gatedStore.memoriesGate = Completer<void>();
+      gatedStore.memoriesReached = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('plan_slide_start_button')));
+      await tester.pump();
+      expect(gatedStore.memoriesReached!.isCompleted, isTrue);
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'PLAN-START-ACCOUNT-B',
+      );
+      gatedStore.memoriesGate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutScreen), findsNothing);
+      expect(find.byType(PlanScreen), findsOneWidget);
+
+      // 3. Mid-flight epoch change during _addExerciseFromLibrary must not write choice or cache.
+      final freshStore = FitRelayStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('add_epoch_app'),
+          theme: AppTheme.light,
+          home: PlanScreen(plan: cardioPlan, store: freshStore),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('＋ 加动作'));
+      await tester.tap(find.text('＋ 加动作'));
+      await tester.pumpAndSettle();
+
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'PLAN-START-ACCOUNT-C',
+      );
+      final addedEntry = catalogEntryForSlug('machine_chest_press')!;
+      tester.state<NavigatorState>(find.byType(Navigator)).pop(addedEntry);
+      await tester.pumpAndSettle();
+      expect(
+        (await freshStore.loadExercisePreferences()).usageCount(
+          'machine_chest_press',
+        ),
+        0,
+      );
+      expect(await freshStore.loadTodayCachedPlan(), isNull);
+    },
+  );
+
+  testWidgets(
+    'PlanScreen syncs generic title when strength is removed or added and preserves pack titles',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final store = FitRelayStore();
+      const cardioExercise = WorkoutExercise(
+        itemId: 'item_cardio',
+        slug: 'incline_treadmill_walk',
+        name: '跑步机快走',
+        blockType: 'cardio',
+        sets: 1,
+        repsMin: 10,
+        repsMax: 10,
+        targetDurationSeconds: 600,
+        restSeconds: 0,
+        loadKg: 0,
+        loadBasis: 'explore',
+        cue: '',
+      );
+      const strengthExercise = WorkoutExercise(
+        itemId: 'item_strength',
+        slug: 'leg_press',
+        name: '腿举',
+        sets: 3,
+        repsMin: 8,
+        repsMax: 12,
+        restSeconds: 90,
+        loadKg: 60,
+        cue: '',
+      );
+      final cardioDisplay = exerciseDisplayName(
+        cardioExercise.slug,
+        fallbackName: cardioExercise.name,
+      );
+
+      // 1. Generic strength + cardio -> remove last strength -> cardio only -> add strength -> strength + cardio.
+      const genericMix = WorkoutPlan(
+        id: 'plan_generic_mix',
+        title: '力量 + 有氧训练',
+        goalSummary: '全身力量加有氧',
+        coachMessage: '先力量后有氧',
+        estimatedMinutes: 30,
+        source: 'local_fallback',
+        exercises: [strengthExercise, cardioExercise],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: PlanScreen(plan: genericMix, store: store),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('力量 + 有氧训练'), findsOneWidget);
+
+      await tester.tap(find.text('腿举'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从计划中移除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认移除'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('有氧训练'), findsOneWidget);
+      expect(find.text('力量 + 有氧训练'), findsNothing);
+      expect((await store.loadTodayCachedPlan())?.title, '有氧训练');
+
+      // Cardio duration adjustment keeps cardio-only title and updates minutes.
+      await tester.tap(find.text(cardioDisplay));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('调整时长'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('增加训练时长'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存调整'));
+      await tester.pumpAndSettle();
+      expect(find.text('有氧训练'), findsOneWidget);
+      expect(find.text('11 分钟 · 稳态有氧'), findsOneWidget);
+
+      // Adding the first strength exercise restores the mixed title.
+      await tester.ensureVisible(find.text('＋ 加动作'));
+      await tester.tap(find.text('＋ 加动作'));
+      await tester.pumpAndSettle();
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .pop(catalogEntryForSlug('machine_chest_press')!);
+      await tester.pumpAndSettle();
+
+      expect(find.text('力量 + 有氧训练'), findsOneWidget);
+      expect(find.text('有氧训练'), findsNothing);
+      expect((await store.loadTodayCachedPlan())?.title, '力量 + 有氧训练');
+
+      // 2. Custom course pack preserves its title even if it matches a template title.
+      const customPack = WorkoutPlan(
+        id: 'pack_custom_mix',
+        title: '力量 + 有氧训练',
+        goalSummary: '自定义课包',
+        coachMessage: '',
+        estimatedMinutes: 30,
+        source: 'course_pack',
+        exercises: [strengthExercise, cardioExercise],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('custom_pack_title_app'),
+          theme: AppTheme.light,
+          home: PlanScreen(plan: customPack, store: store),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('腿举'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从计划中移除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认移除'));
+      await tester.pumpAndSettle();
+      expect(find.text('力量 + 有氧训练'), findsOneWidget);
+      expect(find.text('有氧训练'), findsNothing);
+
+      // 3. Built-in lower body pack still toggles cardio suffix and preserves its built-in name when strength is removed.
+      const builtinLowerPack = WorkoutPlan(
+        id: 'pack_builtin_lower_body_1',
+        title: '下肢力量 + 有氧',
+        goalSummary: '内置课包',
+        coachMessage: '',
+        estimatedMinutes: 30,
+        source: 'course_pack',
+        exercises: [strengthExercise, cardioExercise],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('builtin_pack_title_app'),
+          theme: AppTheme.light,
+          home: PlanScreen(plan: builtinLowerPack, store: store),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('取消有氧'));
+      await tester.tap(find.text('取消有氧'));
+      await tester.pumpAndSettle();
+      expect(find.text('下肢力量训练'), findsOneWidget);
+      await tester.ensureVisible(find.text('＋ 有氧'));
+      await tester.tap(find.text('＋ 有氧'));
+      await tester.pumpAndSettle();
+      expect(find.text('下肢力量 + 有氧'), findsOneWidget);
+
+      await tester.tap(find.text('腿举'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从计划中移除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认移除'));
+      await tester.pumpAndSettle();
+      expect(find.text('下肢力量 + 有氧'), findsOneWidget);
+      expect(find.text('有氧训练'), findsNothing);
+    },
+  );
+}
+
+class _GatedStore extends FitRelayStore {
+  Completer<void>? memoriesGate;
+  Completer<void>? memoriesReached;
+
+  @override
+  Future<List<CoachMemory>> confirmedMemories() async {
+    final gate = memoriesGate;
+    if (gate != null && !gate.isCompleted) {
+      if (memoriesReached != null && !memoriesReached!.isCompleted) {
+        memoriesReached!.complete();
+      }
+      await gate.future;
+    }
+    return super.confirmedMemories();
+  }
 }
 
 class _DummyEnvironment implements EnvironmentService {

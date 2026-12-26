@@ -8,6 +8,7 @@ import '../../models/exercise_preferences.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/local_planner.dart' show isCardioCatalogEntry;
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
@@ -51,17 +52,19 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   Map<String, ExerciseTrainingPreset> _presets = const {};
   Map<String, ExerciseCapability> _capabilities = const {};
 
-  bool get _isReplacing => (widget.currentSlug ?? '').trim().isNotEmpty;
+  String get _normalizedCurrentSlug => (widget.currentSlug ?? '').trim();
+
+  bool get _isReplacing => _normalizedCurrentSlug.isNotEmpty;
 
   bool _isCardioExcluded(ExerciseCatalogEntry entry) =>
       widget.selectionMode &&
       widget.excludeCardio &&
-      isCardioExercise(entry.slug);
+      isCardioCatalogEntry(entry);
 
   @override
   void initState() {
     super.initState();
-    _muscle =
+    final initialMuscle =
         exerciseCatalog.any((entry) => entry.muscle == widget.initialMuscle)
         ? widget.initialMuscle
         : '全部';
@@ -69,14 +72,35 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
       'frequent' || 'disliked' => widget.initialPreferenceFilter,
       _ => 'all',
     };
+    final currentSlug = _normalizedCurrentSlug;
+    final currentEntry = currentSlug.isEmpty
+        ? null
+        : catalogEntryForSlug(currentSlug);
+    final inferredCategory =
+        widget.selectionMode &&
+            (currentSlug.isNotEmpty || initialMuscle != '全部')
+        ? currentEntry?.category ??
+              (initialMuscle == '有氧' || isCardioExercise(currentSlug)
+                  ? ExerciseCategory.cardio
+                  : ExerciseCategory.strength)
+        : null;
+    // Clear conflicting default cardio filters when cardio selection is
+    // excluded and the caller did not specify an explicit category.
+    final clearConflictingCardio =
+        widget.selectionMode &&
+        widget.excludeCardio &&
+        widget.initialCategory == null;
+    final clearCardioMuscle = clearConflictingCardio && initialMuscle == '有氧';
+    final clearCardioCategory =
+        clearConflictingCardio &&
+        (inferredCategory == ExerciseCategory.cardio ||
+            (currentEntry != null && isCardioCatalogEntry(currentEntry)) ||
+            (currentSlug.isNotEmpty && isCardioExercise(currentSlug)));
+
+    _muscle = clearCardioMuscle ? '全部' : initialMuscle;
     _category =
         widget.initialCategory ??
-        (widget.selectionMode && (widget.currentSlug != null || _muscle != '全部')
-            ? catalogEntryForSlug(widget.currentSlug ?? '')?.category ??
-                  (_muscle == '有氧' || isCardioExercise(widget.currentSlug ?? '')
-                      ? ExerciseCategory.cardio
-                      : ExerciseCategory.strength)
-            : null);
+        (clearCardioCategory ? null : inferredCategory);
     FitRelayStore.revision.addListener(_loadPrefs);
     unawaited(_loadPrefs());
   }
@@ -134,6 +158,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
         for (var i = 0; i < filtered.length; i++) filtered[i].slug: i,
       };
       filtered.sort((a, b) {
+        final aExcluded = _isCardioExcluded(a) ? 1 : 0;
+        final bExcluded = _isCardioExcluded(b) ? 1 : 0;
+        if (aExcluded != bExcluded) return aExcluded.compareTo(bExcluded);
         final aDis = _prefs.isDisliked(a.slug) ? 1 : 0;
         final bDis = _prefs.isDisliked(b.slug) ? 1 : 0;
         if (aDis != bDis) return aDis.compareTo(bDis);
@@ -450,7 +477,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                       Divider(height: 1, color: context.colors.line),
                   itemBuilder: (context, index) {
                     final entry = results[index];
-                    final isSelected = entry.slug == widget.currentSlug;
+                    final currentSlug = _normalizedCurrentSlug;
+                    final isSelected =
+                        currentSlug.isNotEmpty && entry.slug == currentSlug;
                     // In-use state takes priority over cardio exclusion.
                     final disabledReason =
                         !isSelected && _isCardioExcluded(entry)
@@ -469,7 +498,11 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                         disabledReason: disabledReason,
                         onTap: () => _showDetails(entry),
                         onSelect: widget.selectionMode && disabledReason == null
-                            ? () => Navigator.pop(context, entry)
+                            ? () {
+                                if (!isSelected && !_isCardioExcluded(entry)) {
+                                  Navigator.pop(context, entry);
+                                }
+                              }
                             : null,
                       ),
                     );
@@ -483,7 +516,8 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   }
 
   Future<void> _showDetails(ExerciseCatalogEntry entry) async {
-    final isCurrent = entry.slug == widget.currentSlug;
+    final currentSlug = _normalizedCurrentSlug;
+    final isCurrent = currentSlug.isNotEmpty && entry.slug == currentSlug;
     final disabledSelectionReason = !isCurrent && _isCardioExcluded(entry)
         ? _cardioExcludedReason
         : null;
@@ -499,7 +533,9 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
         ),
       ),
     );
-    if (selected != null && mounted) Navigator.pop(context, selected);
+    if (selected != null && !_isCardioExcluded(selected) && mounted) {
+      Navigator.pop(context, selected);
+    }
   }
 }
 
