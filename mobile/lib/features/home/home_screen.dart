@@ -150,6 +150,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _environmentLoading = false;
   bool _environmentRetryOnResume = false;
   int _healthLoadSeq = 0;
+  int _healthLoadedEpoch = -1;
   int _greetingSeq = 0;
   int _accountEpoch = AccountPreferences.currentEpoch;
   int _memoryCount = 0;
@@ -233,15 +234,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_accountEpoch == epoch) return false;
     _accountEpoch = epoch;
     _restoringGreeting = false;
+    _localStateSeq++;
+    _environmentCheckSeq++;
     _environmentLoadSeq++;
+    _environmentLoadedEpoch = -1;
+    _lastWeatherSyncEnabled = null;
     _environmentLoading = false;
     _environmentRetryOnResume = false;
     _pendingPermissionRecheck = false;
     _healthLoadSeq++;
+    _healthLoadedEpoch = -1;
     _greetingSeq++;
     _greetingFetching = false;
     _lastGreetingCacheKey = null;
     _voiceInputSeq++;
+    _coordinatorHadLiveWorkout =
+        ActiveWorkoutCoordinator.instance.hasLiveWorkout;
     _hasUserEditedMinutes = false;
     _hasUserEditedEnergy = false;
     _updatingControllerText = true;
@@ -286,9 +294,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _onStoreChanged() {
     if (!mounted) return;
     final epochChanged = _resetForAccountEpochChange();
+    if (AccountPreferences.isTransitioning) return;
     unawaited(_loadLocalState());
     unawaited(_syncEnvironmentForState());
-    if (epochChanged) {
+    if (epochChanged || _healthLoadedEpoch != _accountEpoch) {
       unawaited(_loadHealthData());
     }
   }
@@ -297,7 +306,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ActiveWorkoutCoordinator.instance.minimizedSession;
 
   ActiveWorkoutSession? get _currentPersistedActiveSession {
-    if (_accountEpoch != AccountPreferences.currentEpoch) return null;
+    if (AccountPreferences.isTransitioning ||
+        _accountEpoch != AccountPreferences.currentEpoch) {
+      return null;
+    }
     final session = _activeSession;
     if (session == null || session.plan.exercises.isEmpty) return null;
     return session;
@@ -312,9 +324,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _coordinatorHadLiveWorkout = isNowLive;
 
     if (epochChanged) {
-      unawaited(_loadLocalState());
-      unawaited(_syncEnvironmentForState());
-      unawaited(_loadHealthData());
+      // Stale UI state is already cleared; avoid reading storage mid-transition
+      // and let the post-switch store revision reload the settled account.
+      return;
+    }
+
+    if (AccountPreferences.isTransitioning) {
+      setState(() {});
       return;
     }
 
@@ -390,6 +406,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadLocalState() async {
+    if (AccountPreferences.isTransitioning) return;
     final epoch = AccountPreferences.currentEpoch;
     final requestSeq = ++_localStateSeq;
     final today = widget.date ?? DateTime.now();
@@ -404,6 +421,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _store.loadMemories(),
     ]);
     if (!mounted ||
+        AccountPreferences.isTransitioning ||
         epoch != AccountPreferences.currentEpoch ||
         requestSeq != _localStateSeq) {
       return;
@@ -497,7 +515,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (explicitlyEnabled) {
       await _store.saveWeatherSyncEnabled(false, expectedEpoch: epoch);
     }
-    if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+    if (!mounted ||
+        AccountPreferences.isTransitioning ||
+        epoch != AccountPreferences.currentEpoch) {
+      return;
+    }
     if (shouldReset && !_restoringGreeting) {
       unawaited(_refreshCoachGreeting());
     }
@@ -510,11 +532,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool recheckPermission = false,
   }) async {
     if (recheckPermission) _pendingPermissionRecheck = true;
+    if (AccountPreferences.isTransitioning) return;
     final needsRecheck = _pendingPermissionRecheck;
     final epoch = AccountPreferences.currentEpoch;
     final checkSeq = ++_environmentCheckSeq;
     final state = await _weatherSyncState();
     if (!mounted ||
+        AccountPreferences.isTransitioning ||
         epoch != AccountPreferences.currentEpoch ||
         checkSeq != _environmentCheckSeq) {
       return;
@@ -544,6 +568,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (envService is LiveEnvironmentService) {
       final revoked = await envService.isPermissionExplicitlyRevoked();
       if (!mounted ||
+          AccountPreferences.isTransitioning ||
           epoch != AccountPreferences.currentEpoch ||
           checkSeq != _environmentCheckSeq) {
         return;
@@ -581,6 +606,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     bool isStale() =>
         !mounted ||
+        AccountPreferences.isTransitioning ||
         epoch != AccountPreferences.currentEpoch ||
         requestSeq != _environmentLoadSeq;
 
@@ -668,9 +694,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadHealthData() async {
-    if (widget.initialHealthSnapshot != null) return;
+    if (widget.initialHealthSnapshot != null ||
+        AccountPreferences.isTransitioning) {
+      return;
+    }
     final epoch = AccountPreferences.currentEpoch;
     final requestSeq = ++_healthLoadSeq;
+    _healthLoadedEpoch = epoch;
     final previousSig = _healthSnapshotSignature(_authorizedHealthSnapshot);
     final previousStatus = _healthStatus;
 
@@ -681,8 +711,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       status = HealthConnectStatus.unavailable;
     }
     if (!mounted ||
+        AccountPreferences.isTransitioning ||
         epoch != AccountPreferences.currentEpoch ||
         requestSeq != _healthLoadSeq) {
+      if (_healthLoadedEpoch == epoch &&
+          (AccountPreferences.isTransitioning ||
+              epoch != AccountPreferences.currentEpoch)) {
+        _healthLoadedEpoch = -1;
+      }
       return;
     }
 
@@ -735,8 +771,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       fresh = null;
     }
     if (!mounted ||
+        AccountPreferences.isTransitioning ||
         epoch != AccountPreferences.currentEpoch ||
         requestSeq != _healthLoadSeq) {
+      if (_healthLoadedEpoch == epoch &&
+          (AccountPreferences.isTransitioning ||
+              epoch != AccountPreferences.currentEpoch)) {
+        _healthLoadedEpoch = -1;
+      }
       return;
     }
 
@@ -756,7 +798,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // The persisted entry already includes the health scope in its key.
       // Do not delete a matching same-account entry on the initial read.
       await _store.clearCachedCoachGreeting();
-      if (mounted && epoch == AccountPreferences.currentEpoch) {
+      if (mounted &&
+          !AccountPreferences.isTransitioning &&
+          epoch == AccountPreferences.currentEpoch) {
         unawaited(_refreshCoachGreeting());
       }
     }
@@ -781,11 +825,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _refreshCoachGreeting() async {
     if (_restoringGreeting || !mounted || !_tabActive) return;
     if (_resetForAccountEpochChange()) {
+      if (AccountPreferences.isTransitioning) return;
       unawaited(_loadLocalState());
       unawaited(_syncEnvironmentForState());
       unawaited(_loadHealthData());
       return;
     }
+    if (AccountPreferences.isTransitioning) return;
     final epoch = AccountPreferences.currentEpoch;
     final today = widget.date ?? DateTime.now();
     final latest = _records.firstOrNull;
@@ -794,7 +840,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final health = _authorizedHealthSnapshot;
     final cloudHealthEnabled = await _store.loadHealthCloudSharingEnabled();
     final weatherEnabled = await _store.loadWeatherSyncEnabled();
-    if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+    if (!mounted ||
+        AccountPreferences.isTransitioning ||
+        epoch != AccountPreferences.currentEpoch) {
+      return;
+    }
     final healthSig = _healthSnapshotSignature(health);
     final cacheHealthKey = cloudHealthEnabled ? 'hc1_$healthSig' : 'hc0';
     final effectiveWeather = weatherEnabled ? _environment?.weatherLabel : null;
@@ -819,6 +869,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final cached = await _store.loadCachedCoachGreeting(cacheKey);
     if (!mounted ||
+        AccountPreferences.isTransitioning ||
         epoch != AccountPreferences.currentEpoch ||
         requestSeq != _greetingSeq) {
       return;
@@ -863,6 +914,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       bool stale() =>
           !mounted ||
+          AccountPreferences.isTransitioning ||
           epoch != AccountPreferences.currentEpoch ||
           requestSeq != _greetingSeq;
       if (stale() ||
@@ -2057,6 +2109,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (session.completedSets > 0 || !isMinimized)
         '已完成 ${session.completedSets} 组',
     ];
+    final timer = session.setTimer;
+    final recoveryStatus = timer == null
+        ? '还在进行中'
+        : timer.isDoneAt(clock.now().millisecondsSinceEpoch)
+        ? '待记录'
+        : timer.isRunning
+        ? '还在进行中'
+        : '已暂停';
     final planName = session.plan.title.trim().isEmpty
         ? '当前训练'
         : session.plan.title.trim();
@@ -2089,7 +2149,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
               children: [
                 TextSpan(
-                  text: '还在进行中',
+                  text: recoveryStatus,
                   style: TextStyle(color: c.accent),
                 ),
                 const TextSpan(text: '。'),

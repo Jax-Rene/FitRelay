@@ -124,3 +124,12 @@ String formatSetDuration(int seconds) {
   if (rest == 0) return '$minutes 分钟';
   return '$minutes 分 $rest 秒';
 }
+
+/// Shared by the plan stepper and live timer. The picker supports exact seconds.
+int steppedSetDuration(int seconds, int direction) {
+  final step = seconds < 60 || (seconds == 60 && direction < 0) ? 15 : 60;
+  return (seconds + step * direction).clamp(
+    SetTimer.minTargetSeconds,
+    SetTimer.maxTargetSeconds,
+  );
+}

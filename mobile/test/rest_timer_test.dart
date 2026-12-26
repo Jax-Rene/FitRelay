@@ -667,6 +667,39 @@ void main() {
     },
   );
 
+  testWidgets('skipping rest cannot turn the second tap into a logged set', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(420, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: WorkoutScreen(plan: _singleStrengthPlan(restSeconds: 15)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final complete = find.byKey(const ValueKey('complete_set_button'));
+    await tester.tap(complete);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tap(find.text('休息 · 点击任意处跳过'));
+    await tester.pump();
+    await tester.tap(complete);
+    await tester.pump();
+    expect(find.text('第 2 组 / 共 4 组'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 301));
+    await tester.tap(complete);
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('workout_rest_fullscreen')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('reduced motion switches directly between rest and focus views', (
     tester,
   ) async {

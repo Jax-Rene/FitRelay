@@ -137,6 +137,7 @@ class AccountPreferences {
   static final _epochNotifier = ValueNotifier<int>(0);
   static int get _sessionEpoch => _epochNotifier.value;
   static int _advanceEpoch() => ++_epochNotifier.value;
+  static int _transitionDepth = 0;
 
   /// Invalidate in-memory sessions and native alarms before asynchronous I/O.
   static ValueListenable<int> get epochChanges => _epochNotifier;
@@ -145,6 +146,28 @@ class AccountPreferences {
 
   /// Monotonic counter incremented on logout and account switches.
   static int get currentEpoch => _sessionEpoch;
+
+  /// Whether a login, restore, or sign-out is updating persisted scope state.
+  static bool get isTransitioning => _transitionDepth > 0;
+
+  static Future<T> _runTransition<T>(Future<T> Function() action) async {
+    _transitionDepth++;
+    try {
+      return await action();
+    } finally {
+      _transitionDepth--;
+    }
+  }
+
+  static AccountPreferences _signedOutHandle(
+    SharedPreferences prefs,
+    int epoch,
+  ) => AccountPreferences._(
+    prefs: prefs,
+    mode: AccountStorageMode.signedOut,
+    accountId: null,
+    epoch: epoch,
+  );
 
   final SharedPreferences _prefs;
   final AccountStorageMode mode;
@@ -159,18 +182,20 @@ class AccountPreferences {
   /// Resolves the current account storage view without mutating state unless
   /// an active pre-isolation session needs one-time upgrade migration.
   static Future<AccountPreferences> resolve([SharedPreferences? prefs]) async {
+    final startedDuringTransition = isTransitioning;
+    final startEpoch = _sessionEpoch;
     final p = prefs ?? await SharedPreferences.getInstance();
+    if (startedDuringTransition ||
+        isTransitioning ||
+        startEpoch != _sessionEpoch) {
+      return _signedOutHandle(p, _sessionEpoch);
+    }
     final activeId = p.getString(AccountIdentity.activeAccountIdPrefKey);
     final sessionState = p.getString(AccountIdentity.sessionStatePrefKey);
     final localSessionActive = p.getBool('local_session_active');
 
     if (localSessionActive == false || sessionState == _stateSignedOut) {
-      return AccountPreferences._(
-        prefs: p,
-        mode: AccountStorageMode.signedOut,
-        accountId: null,
-        epoch: _sessionEpoch,
-      );
+      return _signedOutHandle(p, _sessionEpoch);
     }
 
     if (activeId != null && activeId.isNotEmpty) {
@@ -209,17 +234,13 @@ class AccountPreferences {
     String? expectedOrigin,
     String? defaultOrigin,
     CredentialStore? credentialStore,
-  }) async {
+  }) => _runTransition(() async {
+    final entryEpoch = _sessionEpoch;
     final store = credentialStore ?? CredentialStore.instance;
     final localSessionActive = prefs.getBool('local_session_active') ?? false;
     if (!localSessionActive) {
       await _finalizeSignedOutRestore(prefs, credentialStore: store);
-      return AccountPreferences._(
-        prefs: prefs,
-        mode: AccountStorageMode.signedOut,
-        accountId: null,
-        epoch: _sessionEpoch,
-      );
+      return _signedOutHandle(prefs, _sessionEpoch);
     }
 
     final rawExpectedOrigin = expectedOrigin ?? defaultOrigin;
@@ -239,18 +260,16 @@ class AccountPreferences {
                 normalizedExpectedOrigin.isEmpty ||
                 normalizedStoredOrigin != normalizedExpectedOrigin))) {
       await _finalizeSignedOutRestore(prefs, credentialStore: store);
-      return AccountPreferences._(
-        prefs: prefs,
-        mode: AccountStorageMode.signedOut,
-        accountId: null,
-        epoch: _sessionEpoch,
-      );
+      return _signedOutHandle(prefs, _sessionEpoch);
     }
 
     final credential = await store.readToken(
       prefs,
       expectedOrigin: rawExpectedOrigin ?? storedOrigin,
     );
+    if (_sessionEpoch != entryEpoch) {
+      return _signedOutHandle(prefs, entryEpoch);
+    }
     if (credential.status == CredentialReadStatus.storageError) {
       // Fail closed to signed-out UI on secure storage plugin failure without
       // crashing startup or wiping/quarantining persisted user data.
@@ -265,23 +284,13 @@ class AccountPreferences {
         AccountIdentity.sessionStatePrefKey,
         _stateSignedOut,
       );
-      return AccountPreferences._(
-        prefs: prefs,
-        mode: AccountStorageMode.signedOut,
-        accountId: null,
-        epoch: epoch,
-      );
+      return _signedOutHandle(prefs, epoch);
     }
 
     final accessToken = credential.token?.trim();
     if (!credential.hasToken || accessToken == null || accessToken.isEmpty) {
       await _finalizeSignedOutRestore(prefs, credentialStore: store);
-      return AccountPreferences._(
-        prefs: prefs,
-        mode: AccountStorageMode.signedOut,
-        accountId: null,
-        epoch: _sessionEpoch,
-      );
+      return _signedOutHandle(prefs, _sessionEpoch);
     }
 
     final existingActiveId = prefs.getString(
@@ -320,15 +329,30 @@ class AccountPreferences {
     } else {
       await _quarantineLegacyUnownedData(prefs);
     }
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
 
     await prefs.setString(AccountIdentity.activeAccountIdPrefKey, targetId);
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
     await prefs.setString(AccountIdentity.sessionStatePrefKey, _stateActive);
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
     if (savedKey != null && savedKey.isNotEmpty) {
       await prefs.setString(
         AccountIdentity.keyHint,
         AccountIdentity.maskedKey(savedKey),
       );
+      if (epoch != _sessionEpoch) {
+        return _signedOutHandle(prefs, epoch);
+      }
       await prefs.remove('saved_api_key');
+      if (epoch != _sessionEpoch) {
+        return _signedOutHandle(prefs, epoch);
+      }
     }
 
     return AccountPreferences._(
@@ -337,7 +361,7 @@ class AccountPreferences {
       accountId: targetId,
       epoch: epoch,
     );
-  }
+  });
 
   /// Attributes unprefixed legacy account-scoped keys to their provable owner
   /// namespace before a login overwrites legacy ownership context.
@@ -392,22 +416,40 @@ class AccountPreferences {
     SharedPreferences prefs, {
     required String origin,
     required String apiKey,
-  }) async {
+  }) => _runTransition(() async {
     final targetId = AccountIdentity.deriveId(origin: origin, apiKey: apiKey);
     _lastManagedAccountId = targetId;
     _lastManagedState = _stateActive;
     final epoch = _advanceEpoch();
 
     await _quarantineLegacyUnownedData(prefs);
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
     await prefs.setString(AccountIdentity.activeAccountIdPrefKey, targetId);
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
     await prefs.setString(AccountIdentity.sessionStatePrefKey, _stateActive);
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
     await prefs.setString(
       AccountIdentity.keyHint,
       AccountIdentity.maskedKey(apiKey.trim()),
     );
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
     await prefs.remove('saved_api_key');
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
     if (prefs.getBool('local_session_active') != true) {
       await prefs.setBool('local_session_active', true);
+    }
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
     }
 
     return AccountPreferences._(
@@ -416,23 +458,30 @@ class AccountPreferences {
       accountId: targetId,
       epoch: epoch,
     );
-  }
+  });
 
   static Future<void> _finalizeSignedOutRestore(
     SharedPreferences prefs, {
     required CredentialStore credentialStore,
   }) async {
-    await prefs.setBool('local_session_active', false);
-    await prefs.remove('saved_api_key');
-    await prefs.remove(AccountIdentity.keyHint);
-    await credentialStore.clearToken(prefs);
     if (_lastManagedAccountId != null || _lastManagedState != _stateSignedOut) {
       _lastManagedAccountId = null;
       _lastManagedState = _stateSignedOut;
       _advanceEpoch();
     }
+    final epoch = _sessionEpoch;
+    await prefs.setBool('local_session_active', false);
+    if (epoch != _sessionEpoch) return;
+    await prefs.remove('saved_api_key');
+    if (epoch != _sessionEpoch) return;
+    await prefs.remove(AccountIdentity.keyHint);
+    if (epoch != _sessionEpoch) return;
+    await credentialStore.clearToken(prefs);
+    if (epoch != _sessionEpoch) return;
     await _quarantineLegacyUnownedData(prefs);
+    if (epoch != _sessionEpoch) return;
     await prefs.remove(AccountIdentity.activeAccountIdPrefKey);
+    if (epoch != _sessionEpoch) return;
     await prefs.setString(AccountIdentity.sessionStatePrefKey, _stateSignedOut);
   }
 
@@ -443,25 +492,32 @@ class AccountPreferences {
     SharedPreferences prefs, {
     CredentialStore? credentialStore,
     bool clearCredentials = true,
-  }) async {
+  }) => _runTransition(() async {
     _lastManagedAccountId = null;
     _lastManagedState = _stateSignedOut;
-    _advanceEpoch();
+    final epoch = _advanceEpoch();
     await prefs.setBool('local_session_active', false);
+    if (epoch != _sessionEpoch) return;
     await prefs.remove('saved_api_key');
+    if (epoch != _sessionEpoch) return;
     await prefs.remove(AccountIdentity.keyHint);
+    if (epoch != _sessionEpoch) return;
     if (clearCredentials) {
       await (credentialStore ?? CredentialStore.instance).clearToken(prefs);
+      if (epoch != _sessionEpoch) return;
     }
     await _quarantineLegacyUnownedData(prefs);
+    if (epoch != _sessionEpoch) return;
     await prefs.remove(AccountIdentity.activeAccountIdPrefKey);
+    if (epoch != _sessionEpoch) return;
     await prefs.setString(AccountIdentity.sessionStatePrefKey, _stateSignedOut);
-  }
+  });
 
   /// Returns true if this handle still represents the currently active session.
   bool isStillActive([SharedPreferences? prefs]) {
     final p = prefs ?? _prefs;
     if (mode == AccountStorageMode.signedOut) return false;
+    if (isTransitioning) return false;
     if (_epoch != _sessionEpoch) return false;
 
     final activeId = p.getString(AccountIdentity.activeAccountIdPrefKey);

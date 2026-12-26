@@ -1,5 +1,14 @@
 part of 'workout_screen.dart';
 
+/// Opens the minute/second target duration picker and returns exact seconds.
+Future<int?> showTargetDurationSheet(BuildContext context, int seconds) =>
+    showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => _DurationSheet(seconds),
+    );
+
 class _DurationSheet extends StatefulWidget {
   const _DurationSheet(this.seconds);
   final int seconds;

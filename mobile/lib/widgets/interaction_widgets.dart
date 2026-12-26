@@ -677,11 +677,18 @@ class StackedCardDeck extends StatefulWidget {
 class _StackedCardDeckState extends State<StackedCardDeck>
     with SingleTickerProviderStateMixin {
   late bool _expanded = widget.initialExpanded;
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 460),
-    value: widget.initialExpanded ? 1.0 : 0.0,
-  );
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    // Initialize eagerly so empty or single-item decks never create a ticker in dispose().
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 460),
+      value: widget.initialExpanded ? 1.0 : 0.0,
+    );
+  }
 
   @override
   void dispose() {
@@ -890,10 +897,7 @@ class SnapTimelineCards extends StatefulWidget {
 
 class _SnapTimelineCardsState extends State<SnapTimelineCards>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _drawController = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 520),
-  );
+  late final AnimationController _drawController;
   PageController? _pageController;
   double _currentViewportFraction = 0.56;
   late int _settledIndex = widget.itemCount == 0
@@ -905,6 +909,11 @@ class _SnapTimelineCardsState extends State<SnapTimelineCards>
   @override
   void initState() {
     super.initState();
+    // Initialize eagerly so empty timelines never create a ticker in dispose().
+    _drawController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 520),
+    );
     _pageOffset = _settledIndex.toDouble();
   }
 

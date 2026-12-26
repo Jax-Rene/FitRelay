@@ -304,11 +304,15 @@ class CompletionSparkBurst extends StatefulWidget {
 
 class _CompletionSparkBurstState extends State<CompletionSparkBurst>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: widget.duration,
-  );
+  late final AnimationController _controller;
   bool _mountedChecked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Initialize eagerly so reduced-motion unmounts never create a ticker in dispose().
+    _controller = AnimationController(vsync: this, duration: widget.duration);
+  }
 
   @override
   void didChangeDependencies() {
@@ -447,10 +451,14 @@ class ErrorShake extends StatefulWidget {
 
 class _ErrorShakeState extends State<ErrorShake>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: widget.duration,
-  );
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    // Initialize eagerly so reduced-motion unmounts never create a ticker in dispose().
+    _controller = AnimationController(vsync: this, duration: widget.duration);
+  }
 
   @override
   void didUpdateWidget(covariant ErrorShake oldWidget) {

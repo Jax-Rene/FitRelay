@@ -107,8 +107,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
   String? _recordId;
   bool _savedAsPack = false;
   List<CoachMemory> _memoryCandidates = const [];
-  List<({String name, double loadKg, int reps, double diffKg})> _prHighlights =
-      const [];
+  List<({String name, double loadKg, String effort, double diffKg})>
+  _prHighlights = const [];
   List<String> _nextPlanHints = const [];
 
   bool get _isStaleSession => _sessionEpoch != AccountPreferences.currentEpoch;
@@ -194,7 +194,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
     );
 
     // Detect real PRs beaten in this session compared to prior recorded best.
-    final prs = <({String name, double loadKg, int reps, double diffKg})>[];
+    final prs =
+        <({String name, double loadKg, String effort, double diffKg})>[];
     final bestBySlug = <String, CompletedSetLog>{};
     for (final log in widget.setLogs) {
       if (log.loadKg <= 0) continue;
@@ -214,7 +215,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
             fallbackName: entry.value.exerciseName,
           ),
           loadKg: entry.value.loadKg,
-          reps: entry.value.reps,
+          effort: entry.value.durationSeconds != null
+              ? '· ${formatSetDuration(entry.value.durationSeconds!)}'
+              : '× ${entry.value.reps}',
           diffKg: entry.value.loadKg - prev.lastLoadKg,
         ));
       }
@@ -543,6 +546,18 @@ class _SummaryScreenState extends State<SummaryScreen> {
   Widget build(BuildContext context) {
     final hasCompletedWork = widget.completedSets > 0;
     final muscleSets = _muscleSets(widget.completedSetsByExercise);
+    final performedSlugs = _performedExerciseSlugs(
+      widget.completedSetsByExercise,
+      widget.setLogs,
+    );
+    final timedWork = _timedWorkSummary(widget.setLogs);
+    final showTimedFourthMetric =
+        hasCompletedWork && muscleSets.isEmpty && timedWork.totalSeconds > 0;
+    final showTimedWorkNote =
+        hasCompletedWork && muscleSets.isNotEmpty && timedWork.totalSeconds > 0;
+    final hasUntimedWork =
+        widget.completedSets > timedWork.timedSets ||
+        widget.setLogs.any((log) => (log.durationSeconds ?? 0) <= 0);
 
     return Scaffold(
       body: SafeArea(
@@ -626,7 +641,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                         const SizedBox(height: 8),
                         SmoothReveal(
                           child: Text(
-                            hasCompletedWork ? _headline : '今天先到这里，没有虚构完成数据。',
+                            hasCompletedWork ? _headline : '今天先到这里，还没有记录组数。',
                             key: ValueKey(_headline),
                             style: TextStyle(
                               color: context.colors.text,
@@ -641,29 +656,64 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     ),
                   ),
                   const SizedBox(height: 18),
-                  // Flat 4-Column Hairline Metric Strip (exact duration formatting!)
+                  // Flat 4-Column Hairline Metric Strip with exact wall and timed durations.
                   HairlineMetricStrip(
                     items: [
                       (
                         value: _formatSummaryDurationValue(
                           widget.durationSeconds,
                         ),
-                        label: _formatSummaryDurationUnit(
-                          widget.durationSeconds,
-                        ),
+                        label: '总用时',
                       ),
                       (value: '${widget.completedSets}', label: '有效组'),
-                      (
-                        value: '${widget.completedSetsByExercise.length}',
-                        label: '动作',
-                      ),
-                      (value: '${muscleSets.length}', label: '肌群'),
+                      (value: '${performedSlugs.length}', label: '动作'),
+                      if (showTimedFourthMetric)
+                        (
+                          value: _formatSummaryDurationValue(
+                            timedWork.totalSeconds,
+                          ),
+                          label: '运动计时',
+                        )
+                      else
+                        (value: '${muscleSets.length}', label: '肌群'),
                     ],
                     valueColors: [null, context.colors.accent, null, null],
                     valueFontSize: 22,
                     verticalPadding: 12,
                     animateValues: false,
                   ),
+                  if (showTimedWorkNote) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      key: const ValueKey('summary_timed_work_note'),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Icon(
+                            Icons.timer_outlined,
+                            size: 14,
+                            color: context.colors.muted,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            hasUntimedWork
+                                ? '其中计时训练累计 ${formatSetDuration(timedWork.totalSeconds)}'
+                                : '计时训练累计 ${formatSetDuration(timedWork.totalSeconds)}',
+                            style: TextStyle(
+                              color: context.colors.muted,
+                              fontSize: 12,
+                              height: 1.4,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (_prHighlights.isNotEmpty) ...[
                     const SizedBox(height: 14),
                     for (final pr in _prHighlights.take(2))
@@ -693,7 +743,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    '新纪录 · ${pr.name} ${pr.loadKg % 1 == 0 ? pr.loadKg.toStringAsFixed(0) : pr.loadKg.toStringAsFixed(1)} kg × ${pr.reps}',
+                                    '新纪录 · ${pr.name} ${pr.loadKg % 1 == 0 ? pr.loadKg.toStringAsFixed(0) : pr.loadKg.toStringAsFixed(1)} kg ${pr.effort}',
                                     style: TextStyle(
                                       color: context.colors.text,
                                       fontSize: 14,
@@ -1020,7 +1070,10 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     StaggeredEntrance(
                       index: 3,
                       child: Text(
-                        '本次缺少动作明细，不生成肌群覆盖估算。',
+                        _emptyMuscleCoverageNotice(
+                          performedSlugs: performedSlugs,
+                          setLogs: widget.setLogs,
+                        ),
                         style: TextStyle(color: context.colors.muted),
                       ),
                     ),
@@ -1230,17 +1283,58 @@ class _MemoryCandidateRow extends StatelessWidget {
 }
 
 String _formatSummaryDurationValue(int seconds) {
-  if (seconds < 60) return '$seconds';
-  final m = seconds ~/ 60;
-  final s = seconds % 60;
-  if (m < 10) return '$m:${s.toString().padLeft(2, '0')}';
-  return '$m';
+  final clamped = seconds < 0 ? 0 : seconds;
+  if (clamped < 60) return '$clamped秒';
+  final m = clamped ~/ 60;
+  final s = clamped % 60;
+  return '$m:${s.toString().padLeft(2, '0')}';
 }
 
-String _formatSummaryDurationUnit(int seconds) {
-  if (seconds < 60) return '秒';
-  if (seconds < 600) return '用时';
-  return '分钟';
+Set<String> _performedExerciseSlugs(
+  Map<String, int> completedSetsByExercise,
+  List<CompletedSetLog> setLogs,
+) => {
+  for (final entry in completedSetsByExercise.entries)
+    if (entry.value > 0 && entry.key.trim().isNotEmpty) entry.key,
+  for (final log in setLogs)
+    if (log.exerciseSlug.trim().isNotEmpty) log.exerciseSlug,
+};
+
+// Accumulate only explicit positive logged durations; never invent from wall time or cardioMinutes.
+({int totalSeconds, int timedSets}) _timedWorkSummary(
+  List<CompletedSetLog> logs,
+) {
+  var totalSeconds = 0;
+  var timedSets = 0;
+  for (final log in logs) {
+    final seconds = log.durationSeconds;
+    if (seconds != null && seconds > 0) {
+      totalSeconds += seconds;
+      timedSets++;
+    }
+  }
+  return (totalSeconds: totalSeconds, timedSets: timedSets);
+}
+
+String _emptyMuscleCoverageNotice({
+  required Set<String> performedSlugs,
+  required List<CompletedSetLog> setLogs,
+}) {
+  if (performedSlugs.isEmpty && setLogs.isEmpty) {
+    return '本次缺少动作明细，不生成肌群覆盖估算。';
+  }
+  final allCardio =
+      performedSlugs.isNotEmpty &&
+      performedSlugs.every(
+        (slug) => isCardioExercise(slug) || muscleForExercise(slug) == '有氧',
+      );
+  if (allCardio) {
+    if (setLogs.any((log) => (log.durationSeconds ?? 0) > 0)) {
+      return '总用时包含暂停和休息，运动计时只累计已记录的组。';
+    }
+    return '本次为有氧训练，不统计单个肌群。';
+  }
+  return '本次动作未区分具体肌群。';
 }
 
 Map<String, int> _muscleSets(Map<String, int> exerciseSets) {
@@ -1312,7 +1406,9 @@ class _SetLogSection extends StatelessWidget {
                             : null);
                     return Text(
                       seconds != null
-                          ? '${formatSetDuration(seconds)}$effort'
+                          ? log.loadKg > 0
+                                ? '$load kg · ${formatSetDuration(seconds)}$effort'
+                                : '${formatSetDuration(seconds)}$effort'
                           : log.loadKg == 0
                           ? '${log.reps} 次$effort'
                           : '$load kg × ${log.reps}$effort',

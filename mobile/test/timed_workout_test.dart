@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/features/plan/plan_screen.dart';
 import 'package:suilian_ai/features/summary/summary_screen.dart';
 import 'package:suilian_ai/features/workout/workout_screen.dart';
 import 'package:suilian_ai/models/set_timer.dart';
@@ -61,6 +62,7 @@ void main() {
     int seconds = 90,
     int sets = 1,
     int rest = 0,
+    double load = 0,
     bool extra = false,
     ActiveWorkoutSession? resume,
     Size size = const Size(390, 844),
@@ -80,6 +82,7 @@ void main() {
               'sets': sets,
               'rest_seconds': rest,
               'target_duration_seconds': seconds,
+              if (load > 0) 'suggested_load_kg': load,
             },
             if (extra)
               <String, dynamic>{
@@ -686,6 +689,507 @@ void main() {
       await tap(t, toggle);
       expect((await store.loadActiveSession())!.setTimer, isNotNull);
       expect(find.text('暂停计时'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'non-cardio timed exercise edits weight via input sheet, locks during active timer, and shows weight in completed cap',
+    (t) async {
+      await open(
+        t,
+        slug: 'ex_weighted_front_plank',
+        seconds: 45,
+        sets: 1,
+        extra: true,
+      );
+      final weightButton = find.byKey(
+        const ValueKey('set_timer_weight_button'),
+      );
+      expect(weightButton, findsOneWidget);
+      expect(find.text('自重'), findsOneWidget);
+      expect(find.textContaining('有氧'), findsNothing);
+
+      // Edit bodyweight -> 12.5 kg via _openWeightInputSheet.
+      await tap(t, weightButton);
+      await t.pumpAndSettle();
+      expect(find.text('设置重量（kg）'), findsOneWidget);
+      await t.enterText(
+        find.byKey(const ValueKey('direct_weight_input')),
+        '12.5',
+      );
+      await tap(t, find.widgetWithText(FilledButton, '确定'));
+      await t.pumpAndSettle();
+      expect(find.text('负重 12.5 kg'), findsOneWidget);
+      expect(find.text('自重'), findsNothing);
+      expect((await store.loadActiveSession())!.perExerciseLoadKg[0], 12.5);
+
+      // Weight chip stays visible but is locked while setTimer is running or paused.
+      await tap(t, toggle);
+      await t.pump(const Duration(seconds: 2));
+      expect(find.text('负重 12.5 kg'), findsOneWidget);
+      await tap(t, weightButton);
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('direct_weight_input')), findsNothing);
+
+      await tap(t, toggle);
+      await tap(t, weightButton);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('direct_weight_input')), findsNothing);
+
+      // Reset timer unlocks editing again; switch via quick chip and verify bodyweight chip exists.
+      await tap(t, find.byKey(const ValueKey('set_timer_reset')));
+      await t.pumpAndSettle();
+      await tap(t, find.text('确认重置'));
+      await t.pumpAndSettle();
+
+      await tap(t, weightButton);
+      await t.pumpAndSettle();
+      expect(find.widgetWithText(ActionChip, '自重'), findsOneWidget);
+      await tap(t, find.widgetWithText(ActionChip, '15 kg'));
+      await t.pumpAndSettle();
+      expect(find.text('负重 15 kg'), findsOneWidget);
+
+      // Log set, revisit completed slot, and verify both weight and seconds in completed cap.
+      await tap(t, log);
+      await t.pumpAndSettle();
+      await tap(t, find.text('全部'));
+      await t.pumpAndSettle();
+      expect(find.text('已完成 1 / 1 组 · 15 kg · 45 秒'), findsOneWidget);
+      await tap(t, find.byType(ListTile).first);
+      await t.pumpAndSettle();
+
+      expect(weightButton, findsNothing);
+      expect(
+        find.byKey(const ValueKey('workout_completed_summary')),
+        findsOneWidget,
+      );
+      expect(find.text('已完成 · 15 kg · 45 秒'), findsOneWidget);
+      expect(find.text('15 kg × 45 秒', findRichText: true), findsOneWidget);
+      expect(find.textContaining('有氧'), findsNothing);
+
+      // Finish early and confirm weight and duration persist without adding cardio minutes.
+      await tap(t, find.text('结束'));
+      await t.pumpAndSettle();
+      await tap(t, find.text('保存并结束'));
+      await t.pumpAndSettle();
+      final summary = t.widget<SummaryScreen>(find.byType(SummaryScreen));
+      expect(summary.cardioMinutes, 0);
+      expect(summary.setLogs.single.loadKg, 15);
+      expect(summary.setLogs.single.durationSeconds, 45);
+      expect(summary.performedExercises.single.loadKg, 15);
+      expect(summary.performedExercises.single.targetDurationSeconds, 45);
+      expect(
+        (await store.loadExercisePresets())['ex_weighted_front_plank']?.loadKg,
+        15,
+      );
+    },
+  );
+
+  testWidgets(
+    'cardio timer omits weight chip and weighted timed move fits 320dp at 2x reduced motion',
+    (t) async {
+      await open(
+        t,
+        slug: 'ex_stationary_bike_run_v_3',
+        seconds: 90,
+        size: const Size(320, 568),
+        scale: 2,
+        reduced: true,
+      );
+      expect(
+        find.byKey(const ValueKey('set_timer_weight_button')),
+        findsNothing,
+      );
+
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      await open(
+        t,
+        slug: 'ex_weighted_front_plank',
+        seconds: 10799,
+        load: 22.5,
+        sets: 1,
+        extra: true,
+        size: const Size(320, 568),
+        scale: 2,
+        reduced: true,
+      );
+      expect(t.takeException(), isNull);
+      expect(find.text('负重 22.5 kg'), findsOneWidget);
+      expect(find.text('179:59'), findsOneWidget);
+
+      await tap(t, log);
+      await t.pumpAndSettle();
+      await tap(t, find.text('全部'));
+      await t.pumpAndSettle();
+      await tap(t, find.byType(ListTile).first);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(
+        find.text('22.5 kg × 179 分 59 秒', findRichText: true),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'plan row and editor show weight and exact seconds for non-cardio timed move on 320dp 2x reduced motion',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      const plan = WorkoutPlan(
+        id: 'plan_timed_weighted',
+        title: '核心力量 + 有氧',
+        goalSummary: '',
+        coachMessage: '',
+        estimatedMinutes: 30,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            itemId: 'plank_1',
+            slug: 'ex_weighted_front_plank',
+            name: '负重平板支撑',
+            blockType: 'strength',
+            sets: 3,
+            repsMin: 12,
+            repsMax: 12,
+            targetDurationSeconds: 45,
+            restSeconds: 60,
+            loadKg: 10,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'leg_1',
+            slug: 'leg_press',
+            name: '腿举',
+            blockType: 'strength',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 50,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'cardio_1',
+            slug: 'incline_treadmill_walk',
+            name: '跑步机快走',
+            blockType: 'cardio',
+            sets: 1,
+            repsMin: 15,
+            repsMax: 15,
+            targetDurationSeconds: 900,
+            restSeconds: 0,
+            loadKg: 0,
+            cue: '',
+          ),
+        ],
+      );
+
+      final api = ApiClient(
+        baseUrl: 'https://offline.fitrelay.test',
+        store: store,
+        client: MockClient((_) async => http.Response('{}', 503)),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              disableAnimations: true,
+              textScaler: const TextScaler.linear(2),
+            ),
+            child: child!,
+          ),
+          home: PlanScreen(plan: plan, store: store, apiClient: api),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+
+      // Plan rows render seconds + weight for timed strength and keep normal/cardio rows intact.
+      expect(find.text('3 组 × 45 秒 · 10 kg · 计时'), findsOneWidget);
+      expect(find.text('4 组 × 10–12 次 · 50 kg · 休 90 秒'), findsOneWidget);
+      expect(find.text('15 分钟 · 稳态有氧'), findsOneWidget);
+
+      // Edit timed non-cardio move: sets, load, and exact seconds via shared duration_sheet.
+      await tap(t, find.text('3 组 × 45 秒 · 10 kg · 计时'));
+      await t.pumpAndSettle();
+      await tap(t, find.text('调整时长、重量或组数'));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('训练组数'), findsOneWidget);
+      expect(find.text('目标时长'), findsOneWidget);
+      expect(find.text('建议重量'), findsOneWidget);
+      expect(find.textContaining('次数'), findsNothing);
+
+      await tap(t, find.byTooltip('增加训练组数'));
+      await tap(t, find.byTooltip('增加建议重量'));
+      await tap(t, find.byKey(const ValueKey('plan_duration_picker_button')));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const ValueKey('duration_minutes')), '1');
+      await t.enterText(find.byKey(const ValueKey('duration_seconds')), '25');
+      await tap(t, find.widgetWithText(FilledButton, '确定'));
+      await t.pumpAndSettle();
+      expect(find.text('1 分 25 秒'), findsOneWidget);
+
+      await tap(t, find.text('保存调整'));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('4 组 × 1 分 25 秒 · 12.5 kg · 计时'), findsOneWidget);
+
+      // Cardio row editor still uses minutes stepper without regressing.
+      await tap(t, find.text('15 分钟 · 稳态有氧'));
+      await t.pumpAndSettle();
+      await tap(t, find.text('调整时长'));
+      await t.pumpAndSettle();
+      expect(find.text('训练时长'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('plan_duration_picker_button')),
+        findsOneWidget,
+      );
+      await tap(t, find.byTooltip('增加训练时长'));
+      await tap(t, find.text('保存调整'));
+      await t.pumpAndSettle();
+      expect(find.text('16 分钟 · 稳态有氧'), findsOneWidget);
+
+      // Exact seconds must survive the minute-based compatibility field and a second save.
+      await tap(t, find.text('16 分钟 · 稳态有氧'));
+      await t.pumpAndSettle();
+      await tap(t, find.text('调整时长'));
+      await t.pumpAndSettle();
+      await tap(t, find.byKey(const ValueKey('plan_duration_picker_button')));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const ValueKey('duration_minutes')), '0');
+      await t.enterText(find.byKey(const ValueKey('duration_seconds')), '35');
+      await tap(t, find.widgetWithText(FilledButton, '确定'));
+      await t.pumpAndSettle();
+      await tap(t, find.text('保存调整'));
+      await t.pumpAndSettle();
+      await tap(t, find.text('35 秒 · 稳态有氧'));
+      await t.pumpAndSettle();
+      await tap(t, find.text('调整时长'));
+      await t.pumpAndSettle();
+      expect(find.text('35 秒'), findsOneWidget);
+      await tap(t, find.text('保存调整'));
+      await t.pumpAndSettle();
+
+      // Start workout and verify itemIds, classification, and exact duration are preserved.
+      await tap(t, find.byKey(const ValueKey('plan_slide_start_button')));
+      await t.pumpAndSettle();
+      final startedPlan = t
+          .widget<WorkoutScreen>(find.byType(WorkoutScreen))
+          .plan;
+      final editedPlank = startedPlan.exercises.first;
+      expect(editedPlank.itemId, 'plank_1');
+      expect(editedPlank.blockType, 'strength');
+      expect(editedPlank.isCardio, isFalse);
+      expect(editedPlank.isTimed, isTrue);
+      expect(editedPlank.sets, 4);
+      expect(editedPlank.loadKg, 12.5);
+      expect(editedPlank.targetDurationSeconds, 85);
+      expect(editedPlank.repsMin, 12);
+      expect(editedPlank.repsMax, 12);
+      expect(startedPlan.exercises[2].itemId, 'cardio_1');
+      expect(startedPlan.exercises[2].isCardio, isTrue);
+      expect(startedPlan.exercises[2].targetDurationSeconds, 35);
+      expect(find.text('01:25'), findsOneWidget);
+      expect(find.text('负重 12.5 kg'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'replacing a partially logged multi-set cardio slot still counts original cardio minutes while excluding timed strength',
+    (t) async {
+      await open(
+        t,
+        slug: 'ex_stationary_bike_run_v_3',
+        seconds: 600,
+        sets: 2,
+        rest: 0,
+      );
+      await tap(t, log);
+      await t.pumpAndSettle();
+      final before = (await store.loadActiveSession())!;
+      expect(before.completedSets, 1);
+      expect(before.completedSetLogs.single.durationSeconds, 600);
+
+      // Simulate slot 0 replaced with strength and slot 1 as timed non-cardio strength.
+      final replacedPlan = before.plan.copyWith(
+        exercises: const [
+          WorkoutExercise(
+            itemId: 'timed',
+            slug: 'leg_press',
+            name: '腿举',
+            blockType: 'strength',
+            sets: 1,
+            repsMin: 12,
+            repsMax: 12,
+            restSeconds: 0,
+            loadKg: 40,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'plank_timed',
+            slug: 'ex_weighted_front_plank',
+            name: '负重平板支撑',
+            blockType: 'strength',
+            sets: 1,
+            repsMin: 12,
+            repsMax: 12,
+            targetDurationSeconds: 180,
+            restSeconds: 0,
+            loadKg: 10,
+            cue: '',
+          ),
+        ],
+      );
+      final replaced = before.copyWith(
+        plan: replacedPlan,
+        currentExerciseIndex: 0,
+        perExerciseSetIndex: const {0: 1, 1: 1},
+        completedSetsBySlot: const {},
+        lastLogIndexBySlot: const {},
+        perExerciseLoadKg: const {0: 40, 1: 10},
+        perExerciseReps: const {0: 12, 1: 3},
+        perExerciseRestSeconds: const {0: 0, 1: 0},
+        skippedExerciseIndices: const [],
+      );
+      await store.saveActiveSession(replaced);
+
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      await open(t, resume: replaced);
+      await tap(t, log);
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pumpAndSettle();
+      await tap(t, log);
+      await t.pumpAndSettle();
+
+      final summary = t.widget<SummaryScreen>(find.byType(SummaryScreen));
+      expect(summary.completedSets, 3);
+      expect(summary.cardioMinutes, 10);
+      expect(summary.setLogs.map((row) => row.exerciseSlug).toList(), [
+        'ex_stationary_bike_run_v_3',
+        'leg_press',
+        'ex_weighted_front_plank',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'cardioMinutes combines explicit non-catalog cardio slugs and replaced catalog cardio logs without counting timed strength',
+    (t) async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final session = ActiveWorkoutSession(
+        sessionId: 'sess_mixed_cardio_replaced',
+        plan: const WorkoutPlan(
+          id: 'plan_mixed_cardio',
+          title: '混合训练',
+          goalSummary: '',
+          coachMessage: '',
+          estimatedMinutes: 20,
+          source: 'local_fallback',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'custom_cardio',
+              slug: 'custom_rowing_interval',
+              name: '自定义划船',
+              blockType: 'cardio',
+              sets: 1,
+              repsMin: 5,
+              repsMax: 5,
+              targetDurationSeconds: 300,
+              restSeconds: 0,
+              loadKg: 0,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'timed_plank',
+              slug: 'ex_weighted_front_plank',
+              name: '负重平板支撑',
+              blockType: 'strength',
+              sets: 1,
+              repsMin: 12,
+              repsMax: 12,
+              targetDurationSeconds: 180,
+              restSeconds: 0,
+              loadKg: 10,
+              cue: '',
+            ),
+          ],
+        ),
+        startedAtMs: now - 600000,
+        currentExerciseIndex: 0,
+        perExerciseSetIndex: const {0: 1, 1: 1},
+        completedSetsBySlot: const {},
+        lastLogIndexBySlot: const {},
+        perExerciseLoadKg: const {0: 0, 1: 10},
+        perExerciseReps: const {0: 5, 1: 3},
+        perExerciseRestSeconds: const {0: 0, 1: 0},
+        completedSetLogs: [
+          CompletedSetLog(
+            exerciseSlug: 'ex_stationary_bike_run_v_3',
+            exerciseName: '固定单车',
+            setIndex: 1,
+            loadKg: 0,
+            reps: 10,
+            durationSeconds: 600,
+            completedAtMs: now - 120000,
+          ),
+        ],
+        skippedExerciseIndices: const [],
+        updatedAtMs: now,
+      );
+
+      await open(t, resume: session);
+      await tap(t, log);
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pumpAndSettle();
+      await tap(t, log);
+      await t.pumpAndSettle();
+
+      final summary = t.widget<SummaryScreen>(find.byType(SummaryScreen));
+      expect(summary.completedSets, 3);
+      expect(summary.cardioMinutes, 15);
+    },
+  );
+
+  test(
+    'applyTimedStrengthAdjustment clamps values and preserves IDs and non-cardio classification',
+    () {
+      const original = WorkoutExercise(
+        itemId: 'item_plank_keep',
+        slug: 'ex_weighted_front_plank',
+        name: '负重平板支撑',
+        blockType: 'strength',
+        sets: 3,
+        repsMin: 10,
+        repsMax: 12,
+        targetDurationSeconds: 45,
+        restSeconds: 60,
+        loadKg: 10,
+        cue: '收紧核心',
+      );
+      final updated = applyTimedStrengthAdjustment(
+        original,
+        sets: 10,
+        loadKg: 0,
+        restSeconds: 5,
+        durationSeconds: 99999,
+      );
+      expect(updated.itemId, 'item_plank_keep');
+      expect(updated.blockType, 'strength');
+      expect(updated.isCardio, isFalse);
+      expect(updated.isTimed, isTrue);
+      expect(updated.sets, 8);
+      expect(updated.loadKg, 0);
+      expect(updated.loadBasis, 'explore');
+      expect(updated.restSeconds, 15);
+      expect(updated.targetDurationSeconds, SetTimer.maxTargetSeconds);
+      expect(updated.repsMin, 10);
+      expect(updated.repsMax, 12);
     },
   );
 }

@@ -152,6 +152,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   late Map<int, int> _completedSetsBySlot;
   late Map<int, int> _lastLogIndexBySlot;
   late Set<int> _skippedIndices;
+  // Preserve explicit cardio classification for logs whose slot is later replaced.
+  final Set<String> _explicitCardioSlugs = {};
   late final DateTime _startedAt;
   Map<String, ExerciseCapability> _capabilities = const {};
 
@@ -353,6 +355,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     if (_exercises.isEmpty) {
       _allowPop = true;
       return;
+    }
+    for (final ex in _exercises) {
+      if (ex.isCardio) _explicitCardioSlugs.add(ex.slug);
     }
 
     // Only reuse coordinator rest total if it belongs to the same minimized session.
@@ -793,6 +798,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         _minimizing) {
       return;
     }
+    _recordPrimaryActionAccepted();
     AppHaptics.selection();
     setState(_resetRestState);
     unawaited(_persistSession());
@@ -1076,11 +1082,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   void _adjustTimedTarget(int delta) {
     if (!_canTime || _setTimer != null) return;
-    final before = _currentTimer.targetSeconds;
-    final step = before < 60 || (before == 60 && delta < 0) ? 15 : 60;
-    _setTimedTarget(
-      (before + step * delta).clamp(1, SetTimer.maxTargetSeconds),
-    );
+    _setTimedTarget(steppedSetDuration(_currentTimer.targetSeconds, delta));
   }
 
   void _setTimedTarget(int seconds) {
@@ -1197,6 +1199,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       durationSeconds: timedSeconds,
       completedAtMs: _nowMs,
     );
+    if (exercise.isCardio) {
+      _explicitCardioSlugs.add(exercise.slug);
+    }
 
     setState(() {
       _markStateMutated();
@@ -1308,12 +1313,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _setLoad(double nextLoad) {
-    // Completed slots are read-only until the user explicitly adds another set.
+    // Completed slots and active set timers are read-only until reset/added.
     if (!_isCurrentAccount ||
         _adjusting ||
         _finishing ||
         _minimizing ||
+        _requestingFinish ||
+        _confirmingTimer ||
+        _setTimer != null ||
         _exercises.isEmpty ||
+        _exercise.isCardio ||
         _isCurrentSlotCompleted) {
       return;
     }
@@ -1556,12 +1565,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         .difference(_startedAt)
         .inSeconds
         .clamp(1, 24 * 60 * 60);
-    final cardioSlugs = _exercises
-        .where((e) => e.isCardio)
-        .map((e) => e.slug)
-        .toSet();
+    final cardioSlugs = <String>{
+      ..._explicitCardioSlugs,
+      ..._exercises.where((e) => e.isCardio).map((e) => e.slug),
+    };
     final cardioSeconds = _completedSetLogs
-        .where((log) => cardioSlugs.contains(log.exerciseSlug))
+        .where(
+          (log) =>
+              cardioSlugs.contains(log.exerciseSlug) ||
+              isCardioExercise(log.exerciseSlug),
+        )
         .fold<int>(
           0,
           (sum, log) =>
@@ -1633,10 +1646,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         _adjusting ||
         _finishing ||
         _minimizing ||
+        _requestingFinish ||
+        _confirmingTimer ||
         _exercises.isEmpty ||
+        _exercise.isCardio ||
         _isCurrentSlotCompleted) {
       return;
     }
+    if (_protectTimer()) return;
+    final snapshot = _swapState;
+    final targetSlot = _exerciseIndex;
     AppHaptics.selection();
     final cap = _capabilities[_exercise.slug];
     final quickWeights = <double>{
@@ -1663,16 +1682,17 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         decimal: true,
         fallbackValue: _currentLoad,
         parse: (raw) => double.tryParse(raw.trim()),
-        presets: quickWeights
-            .map(
-              (w) => (
-                label: cap != null && cap.lastLoadKg == w
-                    ? '上次 ${_fmtWeight(w)}'
-                    : '${_fmtWeight(w)} kg',
-                value: w,
-              ),
-            )
-            .toList(),
+        presets: [
+          if (_exercise.isTimed) (label: '自重', value: 0.0),
+          ...quickWeights.map(
+            (w) => (
+              label: cap != null && cap.lastLoadKg == w
+                  ? '上次 ${_fmtWeight(w)}'
+                  : '${_fmtWeight(w)} kg',
+              value: w,
+            ),
+          ),
+        ],
       ),
     );
     if (picked != null &&
@@ -1681,6 +1701,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         !_adjusting &&
         !_finishing &&
         !_minimizing &&
+        !_requestingFinish &&
+        !_confirmingTimer &&
+        _setTimer == null &&
+        _exercises.isNotEmpty &&
+        _swapState == snapshot &&
+        _exerciseIndex == targetSlot &&
+        !_exercise.isCardio &&
         !_isCurrentSlotCompleted) {
       _setLoad(picked);
     }
@@ -1699,11 +1726,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     if (_exercise.isTimed) {
       if (_protectTimer()) return;
       final timer = _currentTimer;
-      final target = await showModalBottomSheet<int>(
-        context: context,
-        showDragHandle: true,
-        isScrollControlled: true,
-        builder: (_) => _DurationSheet(timer.targetSeconds),
+      final target = await showTargetDurationSheet(
+        context,
+        timer.targetSeconds,
       );
       if (target != null &&
           _canTime &&
@@ -2500,19 +2525,32 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 final idx = entry.$1;
                 final ex = entry.$2;
                 final doneSets = _completedSetsForSlot(idx);
+                final slotLoad = ex.isCardio
+                    ? 0.0
+                    : _isSlotCompleted(idx)
+                    ? _lastLoggedSetForSlot(idx)?.loadKg ??
+                          _loadByExercise[idx] ??
+                          ex.loadKg
+                    : _loadByExercise[idx] ?? ex.loadKg;
                 final metricLabel = ex.isTimed
-                    ? formatSetDuration(
-                        _isSlotCompleted(idx)
-                            ? _lastLoggedSetForSlot(idx)?.durationSeconds ??
-                                  ex.timedSeconds(
-                                    _repsByExercise[idx] ?? ex.initialReps,
-                                  )
-                            : ex.timedSeconds(
-                                _repsByExercise[idx] ?? ex.initialReps,
-                              ),
-                      )
-                    : (_loadByExercise[idx] ?? ex.loadKg) > 0
-                    ? '${_fmtWeight(_loadByExercise[idx] ?? ex.loadKg)} kg'
+                    ? () {
+                        final durationText = formatSetDuration(
+                          _isSlotCompleted(idx)
+                              ? _lastLoggedSetForSlot(idx)?.durationSeconds ??
+                                    ex.timedSeconds(
+                                      _repsByExercise[idx] ?? ex.initialReps,
+                                    )
+                              : ex.timedSeconds(
+                                  _repsByExercise[idx] ?? ex.initialReps,
+                                ),
+                        );
+                        if (!ex.isCardio && slotLoad > 0) {
+                          return '${_fmtWeight(slotLoad)} kg · $durationText';
+                        }
+                        return durationText;
+                      }()
+                    : slotLoad > 0
+                    ? '${_fmtWeight(slotLoad)} kg'
                     : catalogEntryForSlug(ex.slug)?.equipment ==
                           ExerciseEquipment.bodyweight
                     ? '自重'
@@ -3199,9 +3237,14 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         ? const ValueKey('focus_banner_empty')
         : ValueKey('focus_banner_$_focusBannerRevision');
     final timed = _exercise.isTimed && !isCompletedSlot;
+    final completedLoadForHeader = _exercise.isCardio
+        ? 0.0
+        : _lastLoggedSetForSlot(_exerciseIndex)?.loadKg ?? currentLoad;
     final setSubtitle = isCompletedSlot
         ? (_exercise.isTimed && _exercise.sets == 1 && completedSetsInSlot == 1
-              ? '已完成 · $_timedLabel'
+              ? (completedLoadForHeader > 0
+                    ? '已完成 · ${_fmtWeight(completedLoadForHeader)} kg · $_timedLabel'
+                    : '已完成 · $_timedLabel')
               : '已完成 $completedSetsInSlot / ${_exercise.sets} 组')
         : _exercise.isCardio
         ? (_exercise.sets == 1
@@ -3534,6 +3577,19 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           onEffort: _openEffortPicker,
                           enabled: !_adjusting && !_finishing && !_minimizing,
                           compact: constraints.maxHeight < 570,
+                          loadLabel: _exercise.isCardio
+                              ? null
+                              : currentLoad > 0
+                              ? '负重 ${_fmtWeight(currentLoad)} kg'
+                              : '自重',
+                          loadSemanticsLabel: _exercise.isCardio
+                              ? null
+                              : currentLoad > 0
+                              ? '负重 ${_fmtWeight(currentLoad)} kg${_setTimer == null ? '，点按修改重量' : ''}'
+                              : '自重${_setTimer == null ? '，点按设置负重' : ''}',
+                          onEditLoad: _exercise.isCardio
+                              ? null
+                              : _openWeightInputSheet,
                         )
                       else ...[
                         GestureDetector(
@@ -3995,14 +4051,19 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final isCardio = _exercise.isCardio;
     final isTimed = _exercise.isTimed;
     final completedSeconds = isTimed ? _completedTimedSeconds : 0;
+    final completedLoad = isCardio
+        ? 0.0
+        : _lastLoggedSetForSlot(_exerciseIndex)?.loadKg ?? currentLoad;
     final hasCompoundDuration =
         isTimed && completedSeconds >= 60 && completedSeconds % 60 != 0;
     final canAddSet =
         !isCardio && math.max(_exercise.sets, completedSetsInSlot) < 8;
-    final caption = isTimed && _exercise.sets == 1 ? '已完成时长' : '最后一组';
+    final caption = isTimed && _exercise.sets == 1 && completedLoad <= 0
+        ? '已完成时长'
+        : '最后一组';
     final numberStyle = TextStyle(
       color: c.text,
-      fontSize: hasCompoundDuration || (!isTimed && currentLoad > 0) ? 58 : 68,
+      fontSize: hasCompoundDuration || completedLoad > 0 ? 58 : 68,
       height: 1.0,
       fontWeight: FontWeight.w800,
       letterSpacing: -1.5,
@@ -4011,6 +4072,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final unitStyle = TextStyle(
       color: c.muted,
       fontSize: 20,
+      fontWeight: FontWeight.w600,
+    );
+    final multiplierStyle = TextStyle(
+      color: c.muted,
+      fontSize: 26,
       fontWeight: FontWeight.w600,
     );
 
@@ -4037,26 +4103,29 @@ class _WorkoutScreenState extends State<WorkoutScreen>
               child: Text.rich(
                 TextSpan(
                   children: isTimed
-                      ? _buildCompletedDurationSpans(
-                          seconds: completedSeconds,
-                          numberStyle: numberStyle,
-                          unitStyle: unitStyle,
-                        )
-                      : currentLoad > 0
+                      ? [
+                          if (completedLoad > 0) ...[
+                            TextSpan(
+                              text: _fmtWeight(completedLoad),
+                              style: numberStyle,
+                            ),
+                            TextSpan(text: ' kg', style: unitStyle),
+                            TextSpan(text: ' × ', style: multiplierStyle),
+                          ],
+                          ..._buildCompletedDurationSpans(
+                            seconds: completedSeconds,
+                            numberStyle: numberStyle,
+                            unitStyle: unitStyle,
+                          ),
+                        ]
+                      : completedLoad > 0
                       ? [
                           TextSpan(
-                            text: _fmtWeight(currentLoad),
+                            text: _fmtWeight(completedLoad),
                             style: numberStyle,
                           ),
                           TextSpan(text: ' kg', style: unitStyle),
-                          TextSpan(
-                            text: ' × ',
-                            style: TextStyle(
-                              color: c.muted,
-                              fontSize: 26,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                          TextSpan(text: ' × ', style: multiplierStyle),
                           TextSpan(text: '$currentReps', style: numberStyle),
                           TextSpan(text: ' 次', style: unitStyle),
                         ]
@@ -4461,7 +4530,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                         const SizedBox(height: 2),
                         Text(
                           _exercise.isTimed
-                              ? '$_exerciseDisplayName $_timedLabel'
+                              ? '$_exerciseDisplayName ${!_exercise.isCardio ? nextWeight : ''}$_timedLabel'
                               : '$_exerciseDisplayName $nextWeight$_currentReps 次',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

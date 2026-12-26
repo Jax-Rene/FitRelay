@@ -16,6 +16,9 @@ class _SetTimerControls extends StatelessWidget {
     required this.onEffort,
     required this.enabled,
     required this.compact,
+    this.loadLabel,
+    this.loadSemanticsLabel,
+    this.onEditLoad,
   });
 
   final SetTimer timer;
@@ -29,6 +32,9 @@ class _SetTimerControls extends StatelessWidget {
   final VoidCallback onReset;
   final VoidCallback onLog;
   final VoidCallback onEffort;
+  final String? loadLabel;
+  final String? loadSemanticsLabel;
+  final VoidCallback? onEditLoad;
 
   static String _digits(int seconds) =>
       '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
@@ -62,6 +68,8 @@ class _SetTimerControls extends StatelessWidget {
         : '开始计时';
     final clock = _digits(timer.remainingSecondsAt(now));
     final canEdit = enabled && !started;
+    final canEditLoad = canEdit && onEditLoad != null;
+    final load = loadLabel;
     final label = formatSetDuration(target);
 
     Widget step(int delta) => _RepeatableCircleButton(
@@ -79,6 +87,64 @@ class _SetTimerControls extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (load != null) ...[
+          Semantics(
+            button: canEditLoad,
+            label: loadSemanticsLabel ?? load,
+            excludeSemantics: true,
+            child: Material(
+              color: c.panelSoft,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: InkWell(
+                key: const ValueKey('set_timer_weight_button'),
+                onTap: canEditLoad ? onEditLoad : null,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    border: Border.all(
+                      color: canEditLoad ? c.lineStrong : c.line,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.fitness_center_rounded,
+                        size: 15,
+                        color: canEditLoad ? c.accent : c.muted,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          load,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: canEditLoad ? c.text : c.textSecondary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                      ),
+                      if (canEditLoad) ...[
+                        const SizedBox(width: 4),
+                        Icon(Icons.edit_rounded, size: 13.5, color: c.muted),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SizedBox(height: compact ? 10 : 14),
+        ],
         LayoutBuilder(
           builder: (context, constraints) {
             final width = constraints.maxWidth;

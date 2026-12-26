@@ -570,6 +570,138 @@ void main() {
     },
   );
 
+  for (final isDue in [false, true]) {
+    testWidgets(
+      'persisted timer recovery shows paused or awaiting confirmation, due=$isDue',
+      (tester) async {
+        final store = FitRelayStore();
+        final ms = clock.now().millisecondsSinceEpoch;
+        await store.saveActiveSession(
+          makeCardioSession(
+            sessionId: 'cardio-recovery',
+            nowMs: isDue ? ms - 1200000 : ms,
+            running: isDue,
+          ),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: HomeScreen(
+              environmentService: _DummyEnvironment(),
+              store: store,
+              apiClient: offlineApi(store),
+              autoCheckUpdate: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining(isDue ? '上次训练\n待记录' : '上次训练\n已暂停'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('还在进行中'), findsNothing);
+        expect((await store.loadActiveSession())!.completedSets, 0);
+      },
+    );
+  }
+
+  testWidgets(
+    'starting another plan keeps persisted progress unless user resumes it',
+    (tester) async {
+      final store = FitRelayStore();
+      final client = offlineApi(store);
+      final saved = makeCardioSession(
+        sessionId: 'original',
+        nowMs: clock.now().millisecondsSinceEpoch,
+        running: false,
+      );
+      await store.saveActiveSession(saved);
+      bool? handled;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  handled = await offerExistingWorkout(context, store, client);
+                },
+                child: const Text('另一门课'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('另一门课'));
+      await tester.pumpAndSettle();
+      expect(find.text('还有一场训练未结束'), findsOneWidget);
+      await tester.tap(find.text('返回'));
+      await tester.pumpAndSettle();
+      expect(handled, isTrue);
+      expect(find.byType(WorkoutScreen), findsNothing);
+      expect((await store.loadActiveSession())!.sessionId, 'original');
+      await tester.tap(find.text('另一门课'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('继续已有训练'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final screen = tester.widget<WorkoutScreen>(find.byType(WorkoutScreen));
+      expect(screen.resumeSession!.sessionId, 'original');
+      expect(screen.resumeSession!.setTimer!.elapsedMs, 120000);
+      expect(screen.resumeSession!.setTimer!.isRunning, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'offerExistingWorkout rejects stale confirmation after session changed',
+    (tester) async {
+      final store = FitRelayStore();
+      await store.saveActiveSession(
+        makeCardioSession(
+          sessionId: 'old',
+          nowMs: clock.now().millisecondsSinceEpoch,
+          running: false,
+        ),
+      );
+      bool? handled;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  handled = await offerExistingWorkout(
+                    context,
+                    store,
+                    offlineApi(store),
+                  );
+                },
+                child: const Text('另一门课'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('另一门课'));
+      await tester.pumpAndSettle();
+      await store.saveActiveSession(
+        makeCardioSession(
+          sessionId: 'new',
+          nowMs: clock.now().millisecondsSinceEpoch,
+          running: false,
+        ),
+      );
+      await tester.tap(find.text('继续已有训练'));
+      await tester.pumpAndSettle();
+      expect(handled, isTrue);
+      expect(find.byType(WorkoutScreen), findsNothing);
+      expect((await store.loadActiveSession())!.sessionId, 'new');
+    },
+  );
+
   testWidgets(
     'unminimized persisted session keeps normal recovery hero and discard flow',
     (tester) async {

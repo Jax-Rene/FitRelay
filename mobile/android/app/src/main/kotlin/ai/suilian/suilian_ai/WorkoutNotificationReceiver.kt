@@ -45,7 +45,7 @@ object WorkoutNotificationManager {
     private const val NOTIF_LIVE_ID = 7101
     private const val NOTIF_DONE_ID = 7102
 
-    private data class LivePayload(
+    internal data class LivePayload(
         val exerciseName: String,
         val currentSet: Int,
         val totalSets: Int,
@@ -56,7 +56,29 @@ object WorkoutNotificationManager {
         val setEndsAtMs: Long?,
         val timedLabel: String?,
         val timedStatus: String?,
-    )
+    ) {
+        val isTimedWork: Boolean
+            get() = restEndsAtMs == null && setEndsAtMs != null
+
+        fun completionAlertText(): String = "$exerciseName · 第 $currentSet/$totalSets 组"
+
+        fun finished(deadline: Long): LivePayload? {
+            if ((restEndsAtMs ?: setEndsAtMs) != deadline) return null
+            val timed = isTimedWork
+            val label = if (timed) {
+                val target = timedLabel.orEmpty().trimStart().removePrefix("目标 ").trim()
+                if (target.isEmpty()) "待记录" else "待记录 · $target"
+            } else {
+                timedLabel
+            }
+            return copy(
+                restEndsAtMs = null,
+                setEndsAtMs = null,
+                timedStatus = if (timed) "目标达成" else timedStatus,
+                timedLabel = label,
+            )
+        }
+    }
 
     @Volatile
     private var lastPayload: LivePayload? = null
@@ -244,19 +266,14 @@ object WorkoutNotificationManager {
 
     fun timerEnded(context: Context, deadline: Long, notify: Boolean) {
         val p = lastPayload ?: return
-        if ((p.restEndsAtMs ?: p.setEndsAtMs) != deadline) return
-        val timed = p.setEndsAtMs != null
-        lastPayload = p.copy(
-            restEndsAtMs = null,
-            setEndsAtMs = null,
-            timedStatus = if (timed) "目标达成" else p.timedStatus,
-            timedLabel = if (timed) "待记录 · ${p.timedLabel.orEmpty().removePrefix("目标 ")}" else p.timedLabel,
-        )
+        val next = p.finished(deadline) ?: return
+        lastPayload = next
         repostLastIfAny(context)
-        if (notify) showRestCompleteAlert(
-            context, "${p.exerciseName} · 第 ${p.currentSet}/${p.totalSets} 组", timed,
-        )
+        if (notify) showRestCompleteAlert(context, p.completionAlertText(), p.isTimedWork)
     }
+
+    internal fun completionAlertTitle(timed: Boolean): String =
+        if (timed) "已到目标时间，记得记录" else "休息完成，准备下一组"
 
     fun showRestCompleteAlert(context: Context, exerciseName: String, timed: Boolean = false) {
         ensureChannels(context)
@@ -271,7 +288,7 @@ object WorkoutNotificationManager {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setSilent(true) // One media cue per deadline, with no second notification sound.
-            .setContentTitle(if (timed) "已到目标时间，记得记录" else "休息完成，准备下一组")
+            .setContentTitle(completionAlertTitle(timed))
             .setContentText(exerciseName)
             .setContentIntent(contentPi)
             .build()

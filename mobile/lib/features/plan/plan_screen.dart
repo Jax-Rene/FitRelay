@@ -77,15 +77,44 @@ WorkoutExercise applyCardioDurationMinutes(
   WorkoutExercise exercise,
   int minutes,
 ) {
-  final clamped = minutes.clamp(1, 180);
+  return _applyCardioDuration(exercise, minutes.clamp(1, 180) * 60);
+}
+
+WorkoutExercise _applyCardioDuration(WorkoutExercise exercise, int seconds) {
+  final target = seconds.clamp(
+    SetTimer.minTargetSeconds,
+    SetTimer.maxTargetSeconds,
+  );
+  final minutes = (target / 60).round().clamp(1, 180);
   return exercise.copyWith(
-    sets: 1,
-    repsMin: clamped,
-    repsMax: clamped,
-    targetDurationSeconds: clamped * 60,
-    restSeconds: 0,
+    repsMin: minutes,
+    repsMax: minutes,
+    targetDurationSeconds: target,
+    restSeconds: exercise.sets > 1 ? exercise.restSeconds : 0,
     loadKg: 0,
     loadBasis: 'explore',
+  );
+}
+
+/// Updates a non-cardio timed exercise's sets, load, rest, and exact duration
+/// in seconds while preserving its itemId and non-cardio classification.
+WorkoutExercise applyTimedStrengthAdjustment(
+  WorkoutExercise exercise, {
+  required int sets,
+  required double loadKg,
+  required int restSeconds,
+  required int durationSeconds,
+}) {
+  final clampedLoad = loadKg.clamp(0.0, 500.0).toDouble();
+  return exercise.copyWith(
+    sets: sets.clamp(1, 8),
+    loadKg: clampedLoad,
+    loadBasis: clampedLoad > 0 ? 'user_input' : 'explore',
+    restSeconds: restSeconds.clamp(15, 300),
+    targetDurationSeconds: durationSeconds.clamp(
+      SetTimer.minTargetSeconds,
+      SetTimer.maxTargetSeconds,
+    ),
   );
 }
 
@@ -704,7 +733,12 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   int _exerciseMinutes(WorkoutExercise ex) {
-    if (ex.isCardio) return ex.cardioMinutes;
+    if (ex.isTimed) {
+      final totalSeconds =
+          ex.timedSeconds(ex.initialReps) * ex.sets +
+          (ex.sets - 1).clamp(0, 8) * ex.restSeconds;
+      return (totalSeconds / 60).round().clamp(1, 180);
+    }
     return ((ex.sets * (45 + ex.restSeconds)) / 60).round().clamp(3, 45);
   }
 
@@ -1319,11 +1353,13 @@ class _TimelineExerciseRow extends StatelessWidget {
       exercise.slug,
       fallbackName: exercise.name,
     );
-    final timedLabel = exercise.isTimed
-        ? formatSetDuration(exercise.timedSeconds(exercise.initialReps))
-        : '';
     final subtitle = exercise.isTimed
-        ? '${exercise.sets > 1 ? '${exercise.sets} 组 × ' : ''}$timedLabel · ${exercise.isCardio ? '稳态有氧' : '计时'}'
+        ? [
+            '${exercise.sets > 1 ? '${exercise.sets} 组 × ' : ''}${formatSetDuration(exercise.timedSeconds(exercise.initialReps))}',
+            if (!exercise.isCardio && exercise.loadKg > 0)
+              '${_formatWeight(exercise.loadKg)} kg',
+            exercise.isCardio ? '稳态有氧' : '计时',
+          ].join(' · ')
         : exercise.loadKg > 0
         ? '${exercise.sets} 组 × ${exercise.repsLabel} · ${_formatWeight(exercise.loadKg)} kg · 休 ${exercise.restSeconds} 秒'
         : '${exercise.sets} 组 × ${exercise.repsLabel} · 休 ${exercise.restSeconds} 秒';
@@ -1418,7 +1454,10 @@ class _TimelineExerciseRow extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      maxLines: 1,
+                      maxLines:
+                          MediaQuery.textScalerOf(context).scale(12.5) > 18
+                          ? 2
+                          : 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: c.muted,
@@ -1550,7 +1589,13 @@ class _TimelineExerciseRow extends StatelessWidget {
               ),
               ListTile(
                 leading: Icon(Icons.tune_rounded, color: c.textSecondary),
-                title: Text(exercise.isCardio ? '调整时长' : '调整重量或组数'),
+                title: Text(
+                  exercise.isCardio
+                      ? '调整时长'
+                      : exercise.isTimed
+                      ? '调整时长、重量或组数'
+                      : '调整重量或组数',
+                ),
                 subtitle: Text(exercise.isCardio ? '只修改这个动作' : '会记住重量、组数和组间休息'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _openAdjustment(context, sheetContext),
@@ -1597,7 +1642,10 @@ class _TimelineExerciseRow extends StatelessWidget {
     Navigator.pop(sheetContext);
     if (!canEdit()) return;
     final isCardio = exercise.isCardio;
-    var minutes = exercise.cardioMinutes;
+    final isTimed = exercise.isTimed;
+    var durationSeconds = isTimed
+        ? exercise.timedSeconds(exercise.initialReps)
+        : 0;
     var sets = exercise.sets;
     var load = exercise.loadKg;
     var step = load < 20 ? 2.5 : 5.0;
@@ -1629,18 +1677,7 @@ class _TimelineExerciseRow extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 16),
-                if (isCardio)
-                  _AdjustmentRow(
-                    label: '训练时长',
-                    value: '$minutes 分钟',
-                    onMinus: () => setSheetState(
-                      () => minutes = (minutes - 1).clamp(1, 180),
-                    ),
-                    onPlus: () => setSheetState(
-                      () => minutes = (minutes + 1).clamp(1, 180),
-                    ),
-                  )
-                else ...[
+                if (!isCardio)
                   _AdjustmentRow(
                     label: '训练组数',
                     value: '$sets 组',
@@ -1649,13 +1686,47 @@ class _TimelineExerciseRow extends StatelessWidget {
                     onPlus: () =>
                         setSheetState(() => sets = (sets + 1).clamp(1, 8)),
                   ),
+                if (isTimed) ...[
+                  if (!isCardio) const SizedBox(height: 10),
+                  _AdjustmentRow(
+                    label: isCardio ? '训练时长' : '目标时长',
+                    value: formatSetDuration(durationSeconds),
+                    onMinus: durationSeconds <= SetTimer.minTargetSeconds
+                        ? null
+                        : () => setSheetState(
+                            () => durationSeconds = steppedSetDuration(
+                              durationSeconds,
+                              -1,
+                            ),
+                          ),
+                    onPlus: durationSeconds >= SetTimer.maxTargetSeconds
+                        ? null
+                        : () => setSheetState(
+                            () => durationSeconds = steppedSetDuration(
+                              durationSeconds,
+                              1,
+                            ),
+                          ),
+                    onEdit: () async {
+                      final picked = await showTargetDurationSheet(
+                        context,
+                        durationSeconds,
+                      );
+                      if (picked != null && context.mounted && canEdit()) {
+                        setSheetState(() => durationSeconds = picked);
+                      }
+                    },
+                  ),
+                ],
+                if (!isCardio) ...[
                   const SizedBox(height: 10),
                   _AdjustmentRow(
                     label: '建议重量',
                     value: '${_formatWeight(load)} kg',
                     onMinus: () =>
                         setSheetState(() => load = (load - step).clamp(0, 500)),
-                    onPlus: () => setSheetState(() => load += step),
+                    onPlus: () =>
+                        setSheetState(() => load = (load + step).clamp(0, 500)),
                   ),
                   const SizedBox(height: 10),
                   Wrap(
@@ -1698,7 +1769,15 @@ class _TimelineExerciseRow extends StatelessWidget {
                   onPressed: () => Navigator.pop(
                     context,
                     isCardio
-                        ? applyCardioDurationMinutes(exercise, minutes)
+                        ? _applyCardioDuration(exercise, durationSeconds)
+                        : isTimed
+                        ? applyTimedStrengthAdjustment(
+                            exercise,
+                            sets: sets,
+                            loadKg: load,
+                            restSeconds: restSeconds,
+                            durationSeconds: durationSeconds,
+                          )
                         : exercise.copyWith(
                             sets: sets,
                             loadKg: load,
@@ -1908,43 +1987,53 @@ class _AdjustmentRow extends StatelessWidget {
     required this.value,
     required this.onMinus,
     required this.onPlus,
+    this.onEdit,
   });
 
   final String label;
   final String value;
-  final VoidCallback onMinus;
-  final VoidCallback onPlus;
+  final VoidCallback? onMinus;
+  final VoidCallback? onPlus;
+  final VoidCallback? onEdit;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-    decoration: BoxDecoration(
-      color: context.colors.panelSoft,
-      borderRadius: BorderRadius.circular(AppRadius.md),
-    ),
-    child: Row(
+  Widget build(BuildContext context) {
+    final title = Text(
+      label,
+      style: const TextStyle(fontWeight: FontWeight.w600),
+    );
+    final readout = Text(
+      value,
+      textAlign: TextAlign.center,
+      style: const TextStyle(
+        fontWeight: FontWeight.w800,
+        fontFeatures: AppTextStyles.tabular,
+      ),
+    );
+    final buttons = Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Expanded(
-          child: Text(
-            label,
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-        ),
         IconButton(
           tooltip: '减少$label',
           onPressed: onMinus,
           icon: const Icon(Icons.remove),
         ),
-        SizedBox(
-          width: 72,
-          child: Text(
-            value,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontWeight: FontWeight.w800,
-              fontFeatures: AppTextStyles.tabular,
-            ),
-          ),
+        Flexible(
+          child: onEdit == null
+              ? ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 72),
+                  child: readout,
+                )
+              : TextButton.icon(
+                  key: const ValueKey('plan_duration_picker_button'),
+                  onPressed: onEdit,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(72, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                  ),
+                  icon: const Icon(Icons.edit_outlined, size: 15),
+                  label: readout,
+                ),
         ),
         IconButton(
           tooltip: '增加$label',
@@ -1952,8 +2041,40 @@ class _AdjustmentRow extends StatelessWidget {
           icon: const Icon(Icons.add),
         ),
       ],
-    ),
-  );
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: context.colors.panelSoft,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final large = MediaQuery.textScalerOf(context).scale(14) > 18;
+          if (large ||
+              constraints.maxWidth < 284 ||
+              (onEdit != null && value.length > 6)) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                title,
+                Align(alignment: Alignment.center, child: buttons),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              title,
+              const SizedBox(width: 8),
+              Expanded(
+                child: Align(alignment: Alignment.centerRight, child: buttons),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _FreeTextAdjustSheet extends StatefulWidget {
