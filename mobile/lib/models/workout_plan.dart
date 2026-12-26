@@ -38,6 +38,17 @@ class WorkoutExercise {
 
   bool get isCardio => blockType == 'cardio' || isCardioExercise(slug);
 
+  bool get isTimed => isCardio || (targetDurationSeconds ?? 0) > 0;
+
+  /// Preserve second-based targets even when older plans keep a minutes field.
+  int timedSeconds(int minutes) {
+    final exact = targetDurationSeconds;
+    if (exact != null && exact > 0 && minutes == initialReps) {
+      return exact.clamp(1, 10800);
+    }
+    return minutes.clamp(1, 180) * 60;
+  }
+
   int get cardioMinutes {
     if (!isCardio) return 0;
     if (targetDurationSeconds != null && targetDurationSeconds! > 0) {
@@ -49,8 +60,10 @@ class WorkoutExercise {
   String get repsLabel =>
       repsMin == repsMax ? '$repsMin 次' : '$repsMin–$repsMax 次';
 
-  int get initialReps => isCardio
-      ? cardioMinutes
+  int get initialReps => isTimed
+      ? (isCardio
+            ? cardioMinutes
+            : (targetDurationSeconds! / 60).round().clamp(1, 180))
       : (repsMin == repsMax
             ? repsMin
             : (repsMin <= defaultStrengthReps && repsMax >= defaultStrengthReps
@@ -462,8 +475,10 @@ int estimatePlanMinutes(List<WorkoutExercise> exercises) {
   if (exercises.isEmpty) return 0;
   var totalSeconds = 0;
   for (final exercise in exercises) {
-    if (exercise.isCardio) {
-      totalSeconds += exercise.cardioMinutes * 60;
+    if (exercise.isTimed) {
+      totalSeconds +=
+          exercise.timedSeconds(exercise.initialReps) * exercise.sets +
+          (exercise.sets - 1).clamp(0, 8) * exercise.restSeconds;
     } else {
       final workAndRest = exercise.sets * (45 + exercise.restSeconds);
       totalSeconds += workAndRest + 120;

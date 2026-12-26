@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -56,6 +57,7 @@ class HomeScreen extends StatefulWidget {
     this.store,
     this.embeddedInShell = false,
     this.onSwitchTab,
+    this.onRestoreWorkout,
   });
 
   final DateTime? date;
@@ -71,6 +73,7 @@ class HomeScreen extends StatefulWidget {
   final FitRelayStore? store;
   final bool embeddedInShell;
   final ValueChanged<int>? onSwitchTab;
+  final ValueChanged<String>? onRestoreWorkout;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -168,6 +171,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _updateDialogVisible = false;
   bool _launchingCoursePack = false;
   DateTime? _lastUpdateCheckAt;
+  bool _coordinatorHadLiveWorkout = false;
 
   @override
   void initState() {
@@ -176,9 +180,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (widget.initialHealthSnapshot != null) {
       _healthSnapshot = widget.initialHealthSnapshot;
     }
+    final coordinator = ActiveWorkoutCoordinator.instance;
+    _coordinatorHadLiveWorkout = coordinator.hasLiveWorkout;
     _controller.addListener(_onCheckInTextChanged);
     FitRelayStore.revision.addListener(_onStoreChanged);
-    ActiveWorkoutCoordinator.instance.addListener(_onCoordinatorChanged);
+    coordinator.addListener(_onCoordinatorChanged);
     _restore();
     if (widget.autoCheckUpdate) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -203,6 +209,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _tabActive = active;
     // Permissions or per-account consent can change in a different tab.
     if (becameActive) {
+      unawaited(_loadLocalState());
       unawaited(_loadHealthData().then((_) => _refreshCoachGreeting()));
     }
   }
@@ -247,6 +254,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _coachGreeting = null;
       _environment = null;
       _records = const [];
+      _muscleStates = const [];
+      _coursePacks = const [];
+      _activeSession = null;
+      _todayCachedPlan = null;
+      _memoryCount = 0;
       _manualMinutes = 40;
       _manualEnergy = 3;
       _manualAvoidedFocus.clear();
@@ -281,8 +293,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  ActiveWorkoutSession? get _currentMinimizedSession =>
+      ActiveWorkoutCoordinator.instance.minimizedSession;
+
+  ActiveWorkoutSession? get _currentPersistedActiveSession {
+    if (_accountEpoch != AccountPreferences.currentEpoch) return null;
+    final session = _activeSession;
+    if (session == null || session.plan.exercises.isEmpty) return null;
+    return session;
+  }
+
   void _onCoordinatorChanged() {
     if (!mounted) return;
+    final epochChanged = _resetForAccountEpochChange();
+    final coordinator = ActiveWorkoutCoordinator.instance;
+    final isNowLive = coordinator.hasLiveWorkout;
+    final endedLiveWorkout = _coordinatorHadLiveWorkout && !isNowLive;
+    _coordinatorHadLiveWorkout = isNowLive;
+
+    if (epochChanged) {
+      unawaited(_loadLocalState());
+      unawaited(_syncEnvironmentForState());
+      unawaited(_loadHealthData());
+      return;
+    }
+
+    if (endedLiveWorkout) {
+      // Clear cached active session before reloading so restoring and finishing
+      // a workout from the tab shell mini-bar never shows stale recovery UI.
+      setState(() {
+        _activeSession = null;
+      });
+      unawaited(_loadLocalState());
+      return;
+    }
+
     setState(() {});
   }
 
@@ -1196,11 +1241,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _showActiveWorkoutGuardNotice({required bool isMinimized}) {
+    final message = isMinimized ? '请从底部继续当前训练，结束后再开练' : '请先继续或放弃上次训练';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _generate({
     String? rawTextOverride,
     int? minutesOverride,
   }) async {
     if (_loading) return;
+    final minimized = _currentMinimizedSession;
+    if (minimized != null || _currentPersistedActiveSession != null) {
+      _showActiveWorkoutGuardNotice(isMinimized: minimized != null);
+      return;
+    }
     AppHaptics.selection();
     // Freeze the check-in intent at tap/submit time so thinking UI, API,
     // offline fallback, and saved lastIntent never diverge across awaits.
@@ -1304,12 +1361,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _resumeActiveSession() async {
-    final session = _activeSession;
-    if (session == null || session.plan.exercises.isEmpty) {
-      if (session != null) {
+    final epoch = AccountPreferences.currentEpoch;
+    if (epoch != _accountEpoch) return;
+    if (_currentMinimizedSession != null) {
+      _showActiveWorkoutGuardNotice(isMinimized: true);
+      return;
+    }
+    final session = _currentPersistedActiveSession;
+    if (session == null) {
+      if (_activeSession != null && _accountEpoch == epoch) {
         ActiveWorkoutCoordinator.instance.clearWorkout();
         await _store.clearActiveSession();
-        await _loadLocalState();
+        if (mounted && epoch == AccountPreferences.currentEpoch) {
+          await _loadLocalState();
+        }
       }
       return;
     }
@@ -1324,10 +1389,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ),
     );
-    await _loadLocalState();
+    if (mounted && epoch == AccountPreferences.currentEpoch) {
+      await _loadLocalState();
+    }
   }
 
   Future<void> _discardActiveSession() async {
+    final epoch = AccountPreferences.currentEpoch;
+    if (epoch != _accountEpoch || _currentMinimizedSession != null) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1346,9 +1415,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     if (confirmed == true) {
+      if (!mounted ||
+          epoch != AccountPreferences.currentEpoch ||
+          _currentMinimizedSession != null) {
+        return;
+      }
       ActiveWorkoutCoordinator.instance.clearWorkout();
       await _store.clearActiveSession();
-      await _loadLocalState();
+      if (mounted && epoch == AccountPreferences.currentEpoch) {
+        await _loadLocalState();
+      }
     }
   }
 
@@ -1370,13 +1446,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     required bool startImmediately,
   }) async {
     if (_launchingCoursePack) return;
+    final minimized = _currentMinimizedSession;
+    if (startImmediately &&
+        (minimized != null || _currentPersistedActiveSession != null)) {
+      AppHaptics.selection();
+      _showActiveWorkoutGuardNotice(isMinimized: minimized != null);
+      return;
+    }
     _launchingCoursePack = true;
     final epoch = AccountPreferences.currentEpoch;
     try {
       AppHaptics.selection();
       final presets = await _store.loadExercisePresets();
       final capabilities = await _store.loadCapabilities();
-      if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+      if (!mounted ||
+          epoch != AccountPreferences.currentEpoch ||
+          (startImmediately &&
+              (_currentMinimizedSession != null ||
+                  _currentPersistedActiveSession != null))) {
+        return;
+      }
       final plan = pack.toWorkoutPlan(
         presets: presets,
         capabilities: capabilities,
@@ -1421,24 +1510,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? latest
         : null;
     final hasTodayRecord = todayRecord != null;
-    final hasUnminimizedActive =
-        _activeSession != null &&
-        _activeSession!.plan.exercises.isNotEmpty &&
-        ActiveWorkoutCoordinator.instance.minimizedSession == null;
+    final minimizedSession = _currentMinimizedSession;
+    final activeSession = minimizedSession ?? _currentPersistedActiveSession;
+    final isMinimizedActive = minimizedSession != null;
+    final activeStatus = activeSession == null
+        ? null
+        : _activeSessionStatus(c, activeSession);
 
     final daysSince = latest?.daysSinceCompletion(today);
     const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
     final weekday = weekdays[today.weekday - 1];
-    final hasActiveWorkout =
-        hasUnminimizedActive ||
-        ActiveWorkoutCoordinator
-                .instance
-                .minimizedSession
-                ?.plan
-                .exercises
-                .isNotEmpty ==
-            true;
-    final topMeta = hasActiveWorkout
+    final topMeta = isMinimizedActive
+        ? '$weekday · 动作 ${(minimizedSession.currentExerciseIndex + 1).clamp(1, minimizedSession.plan.exercises.length)}/${minimizedSession.plan.exercises.length}'
+        : activeSession != null
         ? '$weekday · 已保存训练进度'
         : daysSince == null
         ? '$weekday · 开启首次训练'
@@ -1669,11 +1753,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(height: 18),
 
             // Unified State Machine:
-            // 1) Active un-minimized session (e.g. crash recovery)
+            // 1) Active session (minimized live session takes priority over persisted recovery)
             // 2) Completed today (no active session)
             // 3) Ready to train (Direction B conclusion-first + voice orb)
-            if (hasUnminimizedActive) ...[
-              _buildResumeHero(c, _activeSession!),
+            if (activeSession != null) ...[
+              _buildResumeHero(
+                c,
+                activeSession,
+                status: activeStatus!,
+                isMinimized: isMinimizedActive,
+              ),
             ] else if (hasTodayRecord) ...[
               _buildCompletedHero(c, todayRecord),
             ] else ...[
@@ -1879,21 +1968,106 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildResumeHero(AppPalette c, ActiveWorkoutSession session) {
+  ({String label, Color color, Color softColor, IconData icon})
+  _activeSessionStatus(AppPalette c, ActiveWorkoutSession session) {
     final idx = session.currentExerciseIndex.clamp(
       0,
       session.plan.exercises.length - 1,
     );
-    final exName = exerciseDisplayName(
-      session.plan.exercises[idx].slug,
-      fallbackName: session.plan.exercises[idx].name,
+    final exercise = session.plan.exercises[idx];
+    final nowMs = clock.now().millisecondsSinceEpoch;
+    final isResting =
+        session.restEndsAtMs != null && session.restEndsAtMs! > nowMs;
+    if (isResting) {
+      return (
+        label: '组间休息中',
+        color: c.accent,
+        softColor: c.accentSoft,
+        icon: Icons.timer_outlined,
+      );
+    }
+    final timer = session.setTimer;
+    if (timer != null) {
+      if (timer.isDoneAt(nowMs)) {
+        return (
+          label: exercise.isCardio ? '有氧 · 已达目标' : '力量 · 已达目标',
+          color: c.sage,
+          softColor: c.sageSoft,
+          icon: Icons.check_circle_outline_rounded,
+        );
+      }
+      if (timer.isRunning) {
+        return (
+          label: exercise.isCardio ? '有氧 · 计时中' : '力量 · 计时中',
+          color: c.sage,
+          softColor: c.sageSoft,
+          icon: Icons.timer_outlined,
+        );
+      }
+      return (
+        label: exercise.isCardio ? '有氧 · 已暂停' : '力量 · 已暂停',
+        color: c.amber,
+        softColor: c.amberSoft,
+        icon: Icons.pause_circle_outline_rounded,
+      );
+    }
+    if (exercise.isCardio) {
+      return (
+        label: '有氧训练中',
+        color: c.sage,
+        softColor: c.sageSoft,
+        icon: Icons.directions_run_rounded,
+      );
+    }
+    return (
+      label: '力量训练中',
+      color: c.accent,
+      softColor: c.accentSoft,
+      icon: Icons.fitness_center_rounded,
     );
+  }
+
+  Widget _buildResumeHero(
+    AppPalette c,
+    ActiveWorkoutSession session, {
+    required ({String label, Color color, Color softColor, IconData icon})
+    status,
+    required bool isMinimized,
+  }) {
+    final idx = session.currentExerciseIndex.clamp(
+      0,
+      session.plan.exercises.length - 1,
+    );
+    final exercise = session.plan.exercises[idx];
+    final exName = exerciseDisplayName(
+      exercise.slug,
+      fallbackName: exercise.name,
+    );
+    final totalSets = exercise.sets < 1 ? 1 : exercise.sets;
+    final rawSet = session.perExerciseSetIndex[idx] ?? 1;
+    final currentSet = rawSet.clamp(1, totalSets);
+    final completedInSlot = session.completedSetsBySlot?[idx] ?? 0;
+    final isSlotCompleted = completedInSlot >= totalSets || rawSet > totalSets;
+    final setLabel = isSlotCompleted
+        ? '本动作 $totalSets/$totalSets 组已完成'
+        : '第 $currentSet/$totalSets 组';
+    final progressParts = <String>[
+      '当前动作：$exName',
+      setLabel,
+      if (session.completedSets > 0 || !isMinimized)
+        '已完成 ${session.completedSets} 组',
+    ];
+    final planName = session.plan.title.trim().isEmpty
+        ? '当前训练'
+        : session.plan.title.trim();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text.rich(
-          TextSpan(
-            text: '上次训练\n',
+        if (isMinimized)
+          Text(
+            planName,
+            key: const ValueKey('live_plan_title'),
             style: TextStyle(
               color: c.text,
               fontSize: 30,
@@ -1901,60 +2075,144 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               fontWeight: FontWeight.w800,
               letterSpacing: -0.6,
             ),
-            children: [
-              TextSpan(
-                text: '还在进行中',
-                style: TextStyle(color: c.accent),
+          )
+        else
+          Text.rich(
+            TextSpan(
+              text: '上次训练\n',
+              style: TextStyle(
+                color: c.text,
+                fontSize: 30,
+                height: 1.22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.6,
               ),
-              const TextSpan(text: '。'),
-            ],
+              children: [
+                TextSpan(
+                  text: '还在进行中',
+                  style: TextStyle(color: c.accent),
+                ),
+                const TextSpan(text: '。'),
+              ],
+            ),
           ),
-        ),
         const SizedBox(height: 12),
         Container(
+          key: ValueKey(
+            isMinimized
+                ? 'home_minimized_workout_card'
+                : 'home_resume_workout_card',
+          ),
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             color: c.panel,
             borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+            border: Border.all(
+              color: (isMinimized ? status.color : c.accent).withValues(
+                alpha: 0.45,
+              ),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                session.plan.title,
-                style: TextStyle(
-                  color: c.text,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    key: const ValueKey('home_active_workout_status'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: status.softColor,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(status.icon, size: 14, color: status.color),
+                        const SizedBox(width: 5),
+                        Text(
+                          status.label,
+                          style: TextStyle(
+                            color: status.color,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
+              const SizedBox(height: 10),
+              if (!isMinimized)
+                Text(
+                  planName,
+                  style: TextStyle(
+                    color: c.text,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               const SizedBox(height: 4),
               Text(
-                '当前动作：$exName · 已完成 ${session.completedSets} 组',
+                progressParts.join(' · '),
                 style: TextStyle(
-                  color: c.textSecondary,
-                  fontSize: 13.5,
+                  color: isMinimized ? c.text : c.textSecondary,
+                  fontWeight: isMinimized ? FontWeight.w600 : FontWeight.normal,
+                  fontSize: isMinimized ? 15 : 13.5,
+                  height: 1.4,
                   fontFeatures: AppTextStyles.tabular,
                 ),
               ),
-              const SizedBox(height: 16),
-              TactilePress(
-                haptic: true,
-                child: FilledButton(
-                  onPressed: _resumeActiveSession,
-                  style: FilledButton.styleFrom(shape: const StadiumBorder()),
-                  child: const Text('继续训练  →'),
+              if (isMinimized) ...[
+                if (widget.onRestoreWorkout != null) ...[
+                  const SizedBox(height: 14),
+                  TactilePress(
+                    child: FilledButton.icon(
+                      key: const ValueKey('home_restore_live'),
+                      onPressed: () =>
+                          widget.onRestoreWorkout?.call(session.sessionId),
+                      icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                      label: Text(
+                        session.setTimer?.isDoneAt(
+                                  clock.now().millisecondsSinceEpoch,
+                                ) ==
+                                true
+                            ? '返回并记录本组'
+                            : '返回训练',
+                      ),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 48),
+                        shape: const StadiumBorder(),
+                      ),
+                    ),
+                  ),
+                ],
+              ] else ...[
+                const SizedBox(height: 16),
+                TactilePress(
+                  haptic: true,
+                  child: FilledButton(
+                    onPressed: _resumeActiveSession,
+                    style: FilledButton.styleFrom(shape: const StadiumBorder()),
+                    child: const Text('继续训练  →'),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Center(
-                child: TextButton(
-                  onPressed: _discardActiveSession,
-                  style: TextButton.styleFrom(foregroundColor: c.muted),
-                  child: const Text('放弃本次进度'),
+                const SizedBox(height: 8),
+                Center(
+                  child: TextButton(
+                    onPressed: _discardActiveSession,
+                    style: TextButton.styleFrom(foregroundColor: c.muted),
+                    child: const Text('放弃本次进度'),
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

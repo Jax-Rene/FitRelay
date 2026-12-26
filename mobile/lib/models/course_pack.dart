@@ -30,9 +30,10 @@ class WorkoutCoursePack {
       .where((e) => !e.isCardio)
       .fold<int>(0, (sum, e) => sum + e.sets);
 
-  int get cardioMinutes => exercises
+  int get cardioSeconds => exercises
       .where((e) => e.isCardio)
-      .fold<int>(0, (sum, e) => sum + e.cardioMinutes);
+      .fold<int>(0, (sum, e) => sum + e.timedSeconds(e.initialReps) * e.sets);
+  int get cardioMinutes => (cardioSeconds / 60).round();
 
   List<String> get primaryMuscles {
     final seen = <String>{};
@@ -395,8 +396,16 @@ List<WorkoutExercise> deriveExercisesForCoursePack({
                       (cap != null && cap.lastLoadKg > 0
                           ? cap.lastLoadKg
                           : 0.0)));
+      final duration =
+          logs.last.durationSeconds ??
+          (cardio
+              ? (logs.last.reps > 0 ? logs.last.reps.clamp(1, 180) * 60 : 900)
+              : null);
+      final minutes = duration == null
+          ? null
+          : (duration / 60).round().clamp(1, 180);
       final sets = cardio
-          ? 1
+          ? logs.length.clamp(1, 8)
           : (preset?.sets ??
                 (logs.length >= 2
                     ? logs.length.clamp(1, 8)
@@ -408,9 +417,9 @@ List<WorkoutExercise> deriveExercisesForCoursePack({
           name: name,
           blockType: cardio ? 'cardio' : 'strength',
           sets: sets,
-          repsMin: cardio ? 15 : defaultStrengthReps,
-          repsMax: cardio ? 15 : defaultStrengthReps,
-          targetDurationSeconds: cardio ? 900 : null,
+          repsMin: minutes ?? defaultStrengthReps,
+          repsMax: minutes ?? defaultStrengthReps,
+          targetDurationSeconds: duration,
           restSeconds: cardio ? 0 : (catalog?.restSeconds ?? 90),
           loadKg: loadKg,
           loadBasis: loadKg > 0 ? 'user_input' : 'explore',
@@ -435,9 +444,7 @@ List<WorkoutExercise> deriveExercisesForCoursePack({
           ? 0.0
           : (preset?.loadKg ??
                 (cap != null && cap.lastLoadKg > 0 ? cap.lastLoadKg : 0.0));
-      final sets = cardio
-          ? 1
-          : (preset?.sets ?? entry.value.clamp(1, 8));
+      final sets = cardio ? 1 : (preset?.sets ?? entry.value.clamp(1, 8));
       result.add(
         WorkoutExercise(
           itemId: 'item_${result.length + 1}',

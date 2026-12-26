@@ -115,7 +115,7 @@ jobs:
       - name: Run Android unit tests
         run: |
           cd android
-          bash ./gradlew :app:testDebugUnitTest --tests ai.suilian.suilian_ai.UpdateApkVerifierTest
+          bash ./gradlew :app:testDebugUnitTest
 
       - name: Upload release APKs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

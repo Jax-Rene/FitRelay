@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
+
 import 'package:flutter/material.dart';
 
 import '../../models/exercise_catalog.dart';
@@ -41,15 +43,24 @@ class MainTabShell extends StatefulWidget {
 class _MainTabShellState extends State<MainTabShell> {
   final CircularRevealTabController _tabController =
       CircularRevealTabController();
+  StreamSubscription<String>? _notifActionSub;
+  bool _restoringWorkout = false;
 
   @override
   void initState() {
     super.initState();
-    ActiveWorkoutCoordinator.instance.addListener(_onCoordinatorChanged);
+    final coordinator = ActiveWorkoutCoordinator.instance;
+    coordinator.ensureEventStreamAttached();
+    coordinator.addListener(_onCoordinatorChanged);
+    _notifActionSub = coordinator.notificationActions.listen(
+      _onNotificationAction,
+    );
   }
 
   @override
   void dispose() {
+    _notifActionSub?.cancel();
+    _notifActionSub = null;
     ActiveWorkoutCoordinator.instance.removeListener(_onCoordinatorChanged);
     super.dispose();
   }
@@ -58,38 +69,58 @@ class _MainTabShellState extends State<MainTabShell> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _restoreMinimizedWorkout(ActiveWorkoutSession session) async {
-    if (session.plan.exercises.isEmpty) {
-      ActiveWorkoutCoordinator.instance.clearWorkout();
-      unawaited(widget.store.clearActiveSession());
+  void _onNotificationAction(String action) {
+    if (action == 'open_workout') unawaited(_restoreMinimizedWorkout());
+  }
+
+  Future<void> _restoreMinimizedWorkout([String? expectedId]) async {
+    if (!mounted ||
+        _restoringWorkout ||
+        ModalRoute.isCurrentOf(context) != true) {
       return;
     }
-    AppHaptics.selection();
-    await Navigator.of(context).push<void>(
-      PageRouteBuilder<void>(
-        transitionDuration: AppMotion.medium,
-        reverseTransitionDuration: AppMotion.short,
-        pageBuilder: (_, _, _) => WorkoutScreen(
-          plan: session.plan,
-          resumeSession: session,
-          store: widget.store,
-          apiClient: widget.apiClient,
+    final coordinator = ActiveWorkoutCoordinator.instance;
+    // Resolve the current account's latest snapshot, even if the user tapped
+    // the bar in the same frame as a notification extension or skip.
+    final session = coordinator.minimizedSession;
+    if (coordinator.isWorkoutScreenOpen ||
+        session == null ||
+        session.plan.exercises.isEmpty ||
+        (expectedId != null && expectedId != session.sessionId)) {
+      return;
+    }
+    _restoringWorkout = true;
+    try {
+      AppHaptics.selection();
+      final reduced = MediaQuery.disableAnimationsOf(context);
+      await Navigator.of(context).push<void>(
+        PageRouteBuilder<void>(
+          transitionDuration: reduced ? Duration.zero : AppMotion.medium,
+          reverseTransitionDuration: reduced ? Duration.zero : AppMotion.short,
+          pageBuilder: (_, _, _) => WorkoutScreen(
+            plan: session.plan,
+            resumeSession: session,
+            store: widget.store,
+            apiClient: widget.apiClient,
+          ),
+          transitionsBuilder: (_, animation, _, child) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: Curves.easeOutCubic,
+            );
+            return SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.14),
+                end: Offset.zero,
+              ).animate(curved),
+              child: FadeTransition(opacity: curved, child: child),
+            );
+          },
         ),
-        transitionsBuilder: (_, animation, _, child) {
-          final curved = CurvedAnimation(
-            parent: animation,
-            curve: Curves.easeOutCubic,
-          );
-          return SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, 0.14),
-              end: Offset.zero,
-            ).animate(curved),
-            child: FadeTransition(opacity: curved, child: child),
-          );
-        },
-      ),
-    );
+      );
+    } finally {
+      _restoringWorkout = false;
+    }
   }
 
   @override
@@ -106,7 +137,7 @@ class _MainTabShellState extends State<MainTabShell> {
           ? null
           : _PersistentWorkoutMiniBar(
               session: minimized,
-              onRestore: () => _restoreMinimizedWorkout(minimized),
+              onRestore: () => _restoreMinimizedWorkout(minimized.sessionId),
             ),
       tabs: [
         CircularRevealTabItem(
@@ -120,6 +151,7 @@ class _MainTabShellState extends State<MainTabShell> {
             store: widget.store,
             autoCheckUpdate: widget.autoCheckUpdate,
             embeddedInShell: true,
+            onRestoreWorkout: (id) => _restoreMinimizedWorkout(id),
             onSwitchTab: (index) => _tabController.switchTo(index),
           ),
         ),
@@ -176,7 +208,9 @@ class _PersistentWorkoutMiniBarState extends State<_PersistentWorkoutMiniBar> {
   void initState() {
     super.initState();
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      ActiveWorkoutCoordinator.instance.reconcileMinimizedTimer();
+      setState(() {});
     });
   }
 
@@ -187,7 +221,7 @@ class _PersistentWorkoutMiniBarState extends State<_PersistentWorkoutMiniBar> {
   }
 
   String _mmss(int seconds) {
-    final s = seconds.clamp(0, 99 * 60 + 59);
+    final s = seconds.clamp(0, 24 * 60 * 60);
     final m = s ~/ 60;
     final r = s % 60;
     return '$m:${r.toString().padLeft(2, '0')}';
@@ -201,11 +235,17 @@ class _PersistentWorkoutMiniBarState extends State<_PersistentWorkoutMiniBar> {
     final idx = s.currentExerciseIndex.clamp(0, s.plan.exercises.length - 1);
     final exercise = s.plan.exercises[idx];
     final currentSet = s.perExerciseSetIndex[idx] ?? 1;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final nowMs = clock.now().millisecondsSinceEpoch;
     final restRemaining = s.restEndsAtMs == null
         ? 0
         : ((s.restEndsAtMs! - nowMs) / 1000).ceil().clamp(0, 600);
     final isResting = restRemaining > 0;
+    final timer = s.setTimer;
+    final timedStatus = timer == null
+        ? null
+        : timer.isDoneAt(nowMs)
+        ? '目标达成 · 点按记录'
+        : '${timer.isRunning ? '计时中' : '已暂停'} · ${_mmss(timer.remainingSecondsAt(nowMs))}';
     final elapsedSec = ((nowMs - s.startedAtMs) / 1000).floor().clamp(0, 86400);
 
     return Container(
@@ -240,7 +280,7 @@ class _PersistentWorkoutMiniBarState extends State<_PersistentWorkoutMiniBar> {
                   ),
                   alignment: Alignment.center,
                   child: Icon(
-                    isResting
+                    isResting || timer != null
                         ? Icons.timer_rounded
                         : Icons.fitness_center_rounded,
                     size: 17,
@@ -256,7 +296,8 @@ class _PersistentWorkoutMiniBarState extends State<_PersistentWorkoutMiniBar> {
                       Text(
                         isResting
                             ? '组间休息 · ${_mmss(restRemaining)}'
-                            : '${exerciseDisplayName(exercise.slug, fallbackName: exercise.name)} · 第 $currentSet/${exercise.sets} 组',
+                            : timedStatus ??
+                                  '${exerciseDisplayName(exercise.slug, fallbackName: exercise.name)} · 第 $currentSet/${exercise.sets} 组',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -270,7 +311,9 @@ class _PersistentWorkoutMiniBarState extends State<_PersistentWorkoutMiniBar> {
                       Text(
                         isResting
                             ? '下一组：${exerciseDisplayName(exercise.slug, fallbackName: exercise.name)} 第 $currentSet 组'
-                            : '已练 ${_mmss(elapsedSec)} · 已完成 ${s.completedSets} 组',
+                            : timer != null
+                            ? '${exerciseDisplayName(exercise.slug, fallbackName: exercise.name)} · 已练 ${_mmss(timer.elapsedMsAt(nowMs) ~/ 1000)}'
+                            : '已练 ${_mmss(elapsedSec)} · 累计 ${s.completedSets} 组',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(

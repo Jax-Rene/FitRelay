@@ -7,11 +7,9 @@ import android.content.pm.PackageManager
 import android.health.connect.HealthConnectManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
-import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -67,13 +65,18 @@ class MainActivity : FlutterActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val soundExecutor = Executors.newSingleThreadExecutor()
     private val soundLock = Any()
+    private var isSoundReleased = false
     private var tickTrack: AudioTrack? = null
     private var tockTrack: AudioTrack? = null
     private var finalTickTrack: AudioTrack? = null
+    private var completionTrack: AudioTrack? = null
 
     private var voiceEventSink: EventChannel.EventSink? = null
     private var workoutNotifEventSink: EventChannel.EventSink? = null
-    private var restDoneRunnable: Runnable? = null
+    private val workoutDeadline by lazy {
+        WorkoutDeadlineScheduler(this, mainHandler) { playCompletionSound(it) }
+    }
+    private val cueGate = WorkoutCueGate()
     private var audioRecord: AudioRecord? = null
     private var recordingThread: Thread? = null
     @Volatile private var isRecording = false
@@ -102,26 +105,17 @@ class MainActivity : FlutterActivity() {
             "ai.suilian.suilian_ai/rest_timer",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "playCompletionSound" -> {
-                    try {
-                        val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
-                        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 900)
-                        mainHandler.postDelayed({
-                            try {
-                                tone.release()
-                            } catch (_: Throwable) {
-                            }
-                        }, 1000)
-                        result.success(null)
-                    } catch (error: Throwable) {
-                        result.error("SOUND_FAILED", error.message, null)
-                    }
-                }
+                "playCompletionSound" -> playCompletionSound(
+                    call.argument<Number>("deadline_ms")?.toLong(), result,
+                )
                 "playTickSound" -> {
                     val isTock = call.argument<Boolean>("isTock") ?: false
                     val isFinalCountdown = call.argument<Boolean>("isFinalCountdown") ?: false
-                    soundExecutor.execute {
-                        playRestTick(isTock = isTock, isFinalCountdown = isFinalCountdown)
+                    try {
+                        soundExecutor.execute {
+                            playRestTick(isTock = isTock, isFinalCountdown = isFinalCountdown)
+                        }
+                    } catch (_: Throwable) {
                     }
                     result.success(null)
                 }
@@ -137,7 +131,7 @@ class MainActivity : FlutterActivity() {
                 workoutNotifEventSink = events
                 WorkoutNotificationManager.onAction = { action ->
                     mainHandler.post {
-                        workoutNotifEventSink?.success(action)
+                        if (!isFinishing && !isDestroyed) workoutNotifEventSink?.success(action)
                     }
                 }
             }
@@ -187,8 +181,8 @@ class MainActivity : FlutterActivity() {
                     val startedAtMs = (call.argument<Number>("started_at_ms") ?: System.currentTimeMillis()).toLong()
                     val restEndsAtMs = call.argument<Number>("rest_ends_at_ms")?.toLong()
 
-                    restDoneRunnable?.let { mainHandler.removeCallbacks(it) }
-                    restDoneRunnable = null
+                    val setEndsAtMs = call.argument<Number>("set_ends_at_ms")?.toLong()
+                    val timedLabel = call.argument<String>("timed_label")
 
                     WorkoutNotificationManager.updateLive(
                         context = this,
@@ -199,28 +193,17 @@ class MainActivity : FlutterActivity() {
                         reps = reps,
                         startedAtMs = startedAtMs,
                         restEndsAtMs = restEndsAtMs,
+                        setEndsAtMs = setEndsAtMs,
+                        timedLabel = timedLabel,
+                        timedStatus = call.argument<String>("timed_status"),
                     )
 
-                    if (restEndsAtMs != null) {
-                        val delay = restEndsAtMs - System.currentTimeMillis()
-                        if (delay > 500) {
-                            val runnable = Runnable {
-                                if (!isInForeground) {
-                                    WorkoutNotificationManager.showRestCompleteAlert(
-                                        this@MainActivity,
-                                        exerciseName = "$exerciseName · 第 $currentSet/$totalSets 组",
-                                    )
-                                }
-                            }
-                            restDoneRunnable = runnable
-                            mainHandler.postDelayed(runnable, delay)
-                        }
-                    }
+                    workoutDeadline.update(restEndsAtMs ?: setEndsAtMs)
                     result.success(null)
                 }
                 "stopWorkoutNotification" -> {
-                    restDoneRunnable?.let { mainHandler.removeCallbacks(it) }
-                    restDoneRunnable = null
+                    workoutDeadline.cancel()
+                    cueGate.clear()
                     WorkoutNotificationManager.cancelAll(this)
                     result.success(null)
                 }
@@ -1166,6 +1149,51 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Both Flutter (workout screen) and Android (minimized or locked)
+    // can observe zero. Serialize the two callbacks on the main thread.
+    private fun playCompletionSound(deadline: Long?, result: MethodChannel.Result? = null) {
+        if (isFinishing || isDestroyed) {
+            result?.error("SOUND_FAILED", "训练页面已关闭", null)
+            return
+        }
+        val cue = cueGate.start(deadline) { played ->
+            if (played) result?.success(null)
+            else result?.error("SOUND_FAILED", "无法播放计时结束提示音", null)
+        } ?: return
+        if (deadline != null) {
+            WorkoutNotificationManager.timerEnded(this, deadline, !isInForeground)
+        }
+        try {
+            soundExecutor.execute {
+                val played = synchronized(soundLock) {
+                    !isSoundReleased && WorkoutCueGate.playWithRetry { playCompletionTone() }
+                }
+                mainHandler.post { cue.complete(played) }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            cue.complete(false)
+        }
+    }
+
+    private fun playCompletionTone(): Boolean {
+        return try {
+            val track = completionTrack ?: staticTrack(
+                RestTimerSoundGenerator.generateCompletionTonePcm(),
+                RestTimerSoundGenerator.SAMPLE_RATE_HZ,
+                AudioAttributes.USAGE_MEDIA,
+            ).also { completionTrack = it }
+            if (track.playState != AudioTrack.PLAYSTATE_STOPPED) track.stop()
+            check(track.reloadStaticData() == AudioTrack.SUCCESS)
+            track.play()
+            check(track.playState == AudioTrack.PLAYSTATE_PLAYING)
+            true
+        } catch (_: RuntimeException) {
+            releaseAudioTrackSafely(completionTrack)
+            completionTrack = null
+            false
+        }
+    }
+
     private fun createTickTrack(
         frequencyHz: Double,
         durationMs: Int,
@@ -1183,8 +1211,12 @@ class MainActivity : FlutterActivity() {
             val sample = sin(2.0 * PI * frequencyHz * t) * envelope * amplitude
             pcm[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
         }
+        return staticTrack(pcm, sampleRate, AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+    }
+
+    private fun staticTrack(pcm: ShortArray, sampleRate: Int, usage: Int): AudioTrack {
         val attributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            .setUsage(usage)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         val format = AudioFormat.Builder()
@@ -1198,12 +1230,21 @@ class MainActivity : FlutterActivity() {
             .setBufferSizeInBytes(pcm.size * 2)
             .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
-        track.write(pcm, 0, pcm.size)
-        return track
+        try {
+            // A MODE_STATIC track transitions from STATE_NO_STATIC_DATA only
+            // after the first write. Never queue a partial or empty cue.
+            check(track.write(pcm, 0, pcm.size) == pcm.size)
+            check(track.state == AudioTrack.STATE_INITIALIZED)
+            return track
+        } catch (error: RuntimeException) {
+            releaseAudioTrackSafely(track)
+            throw error
+        }
     }
 
     private fun playRestTick(isTock: Boolean, isFinalCountdown: Boolean) {
         synchronized(soundLock) {
+            if (isSoundReleased) return
             try {
                 val track = when {
                     isFinalCountdown -> finalTickTrack ?: createTickTrack(
@@ -1235,26 +1276,50 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun releaseTickTracks() {
+    private fun releaseAudioTrackSafely(track: AudioTrack?) {
+        if (track == null) return
+        try {
+            if (track.state == AudioTrack.STATE_INITIALIZED &&
+                track.playState != AudioTrack.PLAYSTATE_STOPPED
+            ) {
+                track.stop()
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            track.release()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseSoundTracks() {
         synchronized(soundLock) {
-            listOf(tickTrack, tockTrack, finalTickTrack).forEach { track ->
-                try {
-                    track?.release()
-                } catch (_: Throwable) {
-                }
+            isSoundReleased = true
+            listOf(tickTrack, tockTrack, finalTickTrack, completionTrack).forEach { track ->
+                releaseAudioTrackSafely(track)
             }
             tickTrack = null
             tockTrack = null
             finalTickTrack = null
+            completionTrack = null
         }
     }
 
     private var isInForeground = true
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == WorkoutNotificationReceiver.ACTION_OPEN_WORKOUT) {
+            WorkoutNotificationManager.dispatchAction("open_workout")
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         isInForeground = true
+        WorkoutNotificationManager.clearCompletionAlert(this)
         lastInstallLaunchAtMs = 0L
+        workoutDeadline.reconcile()
     }
 
     override fun onPause() {
@@ -1263,11 +1328,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        restDoneRunnable?.let { mainHandler.removeCallbacks(it) }
-        restDoneRunnable = null
+        workoutDeadline.cancel()
+        cueGate.clear()
         WorkoutNotificationManager.onAction = null
         WorkoutNotificationManager.cancelAll(this)
-        releaseTickTracks()
+        releaseSoundTracks()
         soundExecutor.shutdownNow()
         cleanupRecorder()
         uiScope.cancel()

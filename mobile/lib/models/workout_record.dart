@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../services/account_preferences.dart';
+import 'set_timer.dart';
 import 'workout_plan.dart';
 
 enum SetEffort {
@@ -30,6 +31,7 @@ class CompletedSetLog {
     required this.loadKg,
     required this.reps,
     required this.completedAtMs,
+    this.durationSeconds,
     this.effort,
     this.note,
   });
@@ -39,6 +41,7 @@ class CompletedSetLog {
   final int setIndex;
   final double loadKg;
   final int reps;
+  final int? durationSeconds;
   final SetEffort? effort;
   final int completedAtMs;
   final String? note;
@@ -49,6 +52,8 @@ class CompletedSetLog {
     'set_index': setIndex,
     'load_kg': loadKg,
     'reps': reps,
+    if (durationSeconds != null && durationSeconds! > 0)
+      'duration_seconds': durationSeconds,
     if (effort != null) 'effort': effort!.code,
     'completed_at_ms': completedAtMs,
     if (note != null && note!.isNotEmpty) 'note': note,
@@ -61,12 +66,25 @@ class CompletedSetLog {
         setIndex: (json['set_index'] as num?)?.toInt() ?? 1,
         loadKg: (json['load_kg'] as num?)?.toDouble() ?? 0,
         reps: (json['reps'] as num?)?.toInt() ?? 0,
+        durationSeconds: _parseOptionalPositiveInt(json['duration_seconds']),
         effort: SetEffort.fromCode(json['effort'] as String?),
         completedAtMs:
             (json['completed_at_ms'] as num?)?.toInt() ??
             DateTime.now().millisecondsSinceEpoch,
         note: json['note'] as String?,
       );
+
+  static int? _parseOptionalPositiveInt(Object? raw) {
+    if (raw is int) return raw > 0 ? raw : null;
+    if (raw is double &&
+        raw.isFinite &&
+        raw > 0 &&
+        raw <= 9007199254740991.0 &&
+        raw == raw.truncateToDouble()) {
+      return raw.toInt();
+    }
+    return null;
+  }
 }
 
 class ExerciseCapability {
@@ -221,6 +239,7 @@ class ActiveWorkoutSession {
     required this.skippedExerciseIndices,
     required this.updatedAtMs,
     this.restEndsAtMs,
+    this.setTimer,
   });
 
   final String sessionId;
@@ -240,6 +259,7 @@ class ActiveWorkoutSession {
   final List<CompletedSetLog> completedSetLogs;
   final List<int> skippedExerciseIndices;
   final int? restEndsAtMs;
+  final SetTimer? setTimer;
   final int updatedAtMs;
 
   int get completedSets => completedSetLogs.length;
@@ -257,6 +277,8 @@ class ActiveWorkoutSession {
     List<int>? skippedExerciseIndices,
     int? restEndsAtMs,
     bool clearRestEndsAt = false,
+    SetTimer? setTimer,
+    bool clearSetTimer = false,
     int? updatedAtMs,
   }) => ActiveWorkoutSession(
     sessionId: sessionId,
@@ -274,6 +296,7 @@ class ActiveWorkoutSession {
     skippedExerciseIndices:
         skippedExerciseIndices ?? this.skippedExerciseIndices,
     restEndsAtMs: clearRestEndsAt ? null : (restEndsAtMs ?? this.restEndsAtMs),
+    setTimer: clearSetTimer ? null : (setTimer ?? this.setTimer),
     updatedAtMs: updatedAtMs ?? DateTime.now().millisecondsSinceEpoch,
   );
 
@@ -301,6 +324,7 @@ class ActiveWorkoutSession {
     'completed_set_logs': completedSetLogs.map((log) => log.toJson()).toList(),
     'skipped_exercise_indices': skippedExerciseIndices,
     if (restEndsAtMs != null) 'rest_ends_at_ms': restEndsAtMs,
+    if (setTimer != null) 'set_timer': setTimer!.toJson(),
     'updated_at_ms': updatedAtMs,
   };
 
@@ -366,6 +390,7 @@ class ActiveWorkoutSession {
               .map((item) => (item as num).toInt())
               .toList(),
       restEndsAtMs: (json['rest_ends_at_ms'] as num?)?.toInt(),
+      setTimer: SetTimer.tryParse(json['set_timer']),
       updatedAtMs:
           (json['updated_at_ms'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,

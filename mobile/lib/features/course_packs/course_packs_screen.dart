@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/course_pack.dart';
+import '../../models/set_timer.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
@@ -73,6 +74,7 @@ Future<void> openCoursePackPlan({
       start = false;
     }
   }
+  if (start && await offerExistingWorkout(context, store, apiClient)) return;
   if (start == startImmediately &&
       !pack.isBuiltIn &&
       plan.exercises.isNotEmpty) {
@@ -218,7 +220,12 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
               ),
               const SizedBox(height: 3),
               Text(
-                exercises.map((e) => e.name).take(5).join(' · '),
+                exercises
+                    .map(
+                      (e) => exerciseDisplayName(e.slug, fallbackName: e.name),
+                    )
+                    .take(5)
+                    .join(' · '),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: context.colors.muted, fontSize: 12),
@@ -514,7 +521,10 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              _selectedExercises[i].name,
+                              exerciseDisplayName(
+                                _selectedExercises[i].slug,
+                                fallbackName: _selectedExercises[i].name,
+                              ),
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w700,
@@ -522,8 +532,12 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
                               ),
                             ),
                             Text(
-                              _selectedExercises[i].isCardio
-                                  ? '${_selectedExercises[i].cardioMinutes} 分钟'
+                              _selectedExercises[i].isTimed
+                                  ? formatSetDuration(
+                                      _selectedExercises[i].timedSeconds(
+                                        _selectedExercises[i].initialReps,
+                                      ),
+                                    )
                                   : '${_selectedExercises[i].sets} 组 × ${_selectedExercises[i].repsLabel}'
                                         '${_selectedExercises[i].loadKg > 0 ? ' · ${_fmtPackWeight(_selectedExercises[i].loadKg)} kg' : ''}',
                               style: TextStyle(
@@ -998,12 +1012,10 @@ class _CoursePackRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final volumeText = pack.strengthSets > 0
-        ? '${pack.strengthSets} 组'
-        : '${pack.cardioMinutes} 分钟有氧';
     final metaParts = [
       '${pack.exercises.length} 个动作',
-      volumeText,
+      if (pack.strengthSets > 0) '${pack.strengthSets} 组',
+      if (pack.cardioSeconds > 0) '有氧 ${formatSetDuration(pack.cardioSeconds)}',
       '约 ${pack.estimatedMinutes} 分钟',
       if (!pack.isBuiltIn && pack.usageCount > 0) '已练 ${pack.usageCount} 次',
     ];
@@ -1055,15 +1067,20 @@ class _CoursePackRow extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 3),
-                  Text(
-                    metaParts.join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: context.colors.muted,
-                      fontFeatures: AppTextStyles.tabular,
-                    ),
+                  Wrap(
+                    spacing: 11,
+                    runSpacing: 3,
+                    children: [
+                      for (final part in metaParts)
+                        Text(
+                          part,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: context.colors.textSecondary,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -1083,9 +1100,9 @@ class _CoursePackRow extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   backgroundColor: context.colors.accent,
                   foregroundColor: context.colors.onAccent,
-                  minimumSize: const Size(0, 34),
+                  minimumSize: const Size(48, 40),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  tapTargetSize: MaterialTapTargetSize.padded,
                   textStyle: const TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
@@ -1097,7 +1114,7 @@ class _CoursePackRow extends StatelessWidget {
             IconButton(
               tooltip: '更多操作 ${pack.name}',
               onPressed: onMore,
-              visualDensity: VisualDensity.compact,
+              visualDensity: VisualDensity.standard,
               icon: Icon(
                 Icons.more_horiz_rounded,
                 size: 20,

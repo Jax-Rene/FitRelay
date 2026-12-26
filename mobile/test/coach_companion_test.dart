@@ -119,11 +119,12 @@ void main() {
     expect(find.text('3、2、1，稳住呼吸准备上！'), findsOneWidget);
     // Finish countdown
     await tester.pump(const Duration(seconds: 3));
-    expect(find.text('提示音已响，可以开始下一组'), findsOneWidget);
-
-    await tester.tap(find.text('休息完成 · 点击继续'));
     await tester.pumpAndSettle();
-    expect(find.text('开局很稳，抖抖手臂准备第二组。'), findsOneWidget);
+    expect(find.text('第 2 组 · 开始'), findsOneWidget);
+    expect(find.byKey(const ValueKey('workout_rest_fullscreen')), findsNothing);
+    // Once set 2 is active, the button describes the current action.
+    expect(find.text('开局很稳，抖抖手臂准备第二组。'), findsNothing);
+    expect(find.text('完成本组 · 长按标记体感'), findsOneWidget);
   });
 
   testWidgets('SummaryScreen persists mood sticker and self-note with updated coach commentary', (

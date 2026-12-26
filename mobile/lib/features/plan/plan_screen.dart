@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
+import '../../models/set_timer.dart';
 import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
 import '../../services/local_planner.dart';
@@ -661,11 +662,19 @@ class _PlanScreenState extends State<PlanScreen> {
           );
         return;
       }
+      if (await offerExistingWorkout(context, _store, _apiClient)) return;
+      if (!mounted ||
+          !_isAccountSessionActive ||
+          !identical(_plan, initialPlan) ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
       AppHaptics.setComplete();
+      final reduced = MediaQuery.disableAnimationsOf(context);
       await Navigator.of(context).pushReplacement(
         PageRouteBuilder<void>(
-          transitionDuration: AppMotion.medium,
-          reverseTransitionDuration: AppMotion.short,
+          transitionDuration: reduced ? Duration.zero : AppMotion.medium,
+          reverseTransitionDuration: reduced ? Duration.zero : AppMotion.short,
           pageBuilder: (_, _, _) => WorkoutScreen(
             plan: initialPlan,
             store: _store,
@@ -1310,8 +1319,11 @@ class _TimelineExerciseRow extends StatelessWidget {
       exercise.slug,
       fallbackName: exercise.name,
     );
-    final subtitle = exercise.isCardio
-        ? '${exercise.cardioMinutes} 分钟 · 稳态有氧'
+    final timedLabel = exercise.isTimed
+        ? formatSetDuration(exercise.timedSeconds(exercise.initialReps))
+        : '';
+    final subtitle = exercise.isTimed
+        ? '${exercise.sets > 1 ? '${exercise.sets} 组 × ' : ''}$timedLabel · ${exercise.isCardio ? '稳态有氧' : '计时'}'
         : exercise.loadKg > 0
         ? '${exercise.sets} 组 × ${exercise.repsLabel} · ${_formatWeight(exercise.loadKg)} kg · 休 ${exercise.restSeconds} 秒'
         : '${exercise.sets} 组 × ${exercise.repsLabel} · 休 ${exercise.restSeconds} 秒';

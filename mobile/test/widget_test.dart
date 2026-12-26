@@ -202,9 +202,10 @@ void main() {
     expect(find.text('1:29'), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 89));
-    expect(find.text('0:00'), findsOneWidget);
-    expect(find.text('休息完成 · 点击继续'), findsOneWidget);
-    expect(find.text('提示音已响，可以开始下一组'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('workout_rest_fullscreen')), findsNothing);
+    expect(find.text('第 2 组 · 开始'), findsOneWidget);
+    expect(find.byKey(const ValueKey('complete_set_button')), findsOneWidget);
     expect(soundCalls, 1);
 
     await tester.pump(const Duration(seconds: 3));

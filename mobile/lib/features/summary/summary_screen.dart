@@ -6,6 +6,7 @@ import '../../models/coach_memory.dart';
 import '../../models/course_pack.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/workout_plan.dart';
+import '../../models/set_timer.dart';
 import '../../models/workout_record.dart';
 import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
@@ -1304,8 +1305,17 @@ class _SetLogSection extends StatelessWidget {
                     final effort = log.effort != null
                         ? ' · ${log.effort!.label}'
                         : '';
+                    final seconds =
+                        log.durationSeconds ??
+                        (isCardioExercise(log.exerciseSlug)
+                            ? log.reps * 60
+                            : null);
                     return Text(
-                      '$load kg × ${log.reps}$effort',
+                      seconds != null
+                          ? '${formatSetDuration(seconds)}$effort'
+                          : log.loadKg == 0
+                          ? '${log.reps} 次$effort'
+                          : '$load kg × ${log.reps}$effort',
                       style: TextStyle(
                         color: context.colors.muted,
                         fontSize: 12,

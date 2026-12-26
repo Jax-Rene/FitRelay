@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'credential_store.dart';
@@ -133,7 +134,12 @@ class AccountPreferences {
     'health_cloud_sharing_enabled_v1',
   ];
 
-  static int _sessionEpoch = 0;
+  static final _epochNotifier = ValueNotifier<int>(0);
+  static int get _sessionEpoch => _epochNotifier.value;
+  static int _advanceEpoch() => ++_epochNotifier.value;
+
+  /// Invalidate in-memory sessions and native alarms before asynchronous I/O.
+  static ValueListenable<int> get epochChanges => _epochNotifier;
   static String? _lastManagedAccountId;
   static String? _lastManagedState;
 
@@ -252,7 +258,7 @@ class AccountPreferences {
           _lastManagedState != _stateSignedOut) {
         _lastManagedAccountId = null;
         _lastManagedState = _stateSignedOut;
-        _sessionEpoch++;
+        _advanceEpoch();
       }
       final epoch = _sessionEpoch;
       await prefs.setString(
@@ -303,7 +309,7 @@ class AccountPreferences {
         _lastManagedState != _stateActive) {
       _lastManagedAccountId = targetId;
       _lastManagedState = _stateActive;
-      _sessionEpoch++;
+      _advanceEpoch();
     }
     final epoch = _sessionEpoch;
 
@@ -390,7 +396,7 @@ class AccountPreferences {
     final targetId = AccountIdentity.deriveId(origin: origin, apiKey: apiKey);
     _lastManagedAccountId = targetId;
     _lastManagedState = _stateActive;
-    final epoch = ++_sessionEpoch;
+    final epoch = _advanceEpoch();
 
     await _quarantineLegacyUnownedData(prefs);
     await prefs.setString(AccountIdentity.activeAccountIdPrefKey, targetId);
@@ -423,7 +429,7 @@ class AccountPreferences {
     if (_lastManagedAccountId != null || _lastManagedState != _stateSignedOut) {
       _lastManagedAccountId = null;
       _lastManagedState = _stateSignedOut;
-      _sessionEpoch++;
+      _advanceEpoch();
     }
     await _quarantineLegacyUnownedData(prefs);
     await prefs.remove(AccountIdentity.activeAccountIdPrefKey);
@@ -440,7 +446,7 @@ class AccountPreferences {
   }) async {
     _lastManagedAccountId = null;
     _lastManagedState = _stateSignedOut;
-    _sessionEpoch++;
+    _advanceEpoch();
     await prefs.setBool('local_session_active', false);
     await prefs.remove('saved_api_key');
     await prefs.remove(AccountIdentity.keyHint);
