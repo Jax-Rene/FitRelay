@@ -1729,7 +1729,6 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final reconciled = reconcileLiveAdjustment(
       sentExercises: sentExercises,
       adjustedExercises: adjusted.exercises,
-      adjustmentType: type,
       isLocalFallback: adjusted.source == 'local_fallback',
       oldExerciseIndex: oldExerciseIndex,
       oldCompletedIndices: oldCompletedIndices,

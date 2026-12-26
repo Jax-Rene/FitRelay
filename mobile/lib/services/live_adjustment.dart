@@ -172,7 +172,6 @@ bool _hasSequentialRemoteItemIds(List<WorkoutExercise> exercises) {
 LiveAdjustmentState reconcileLiveAdjustment({
   required List<WorkoutExercise> sentExercises,
   required List<WorkoutExercise> adjustedExercises,
-  required String adjustmentType,
   bool isLocalFallback = false,
   required int oldExerciseIndex,
   required Set<int> oldCompletedIndices,
@@ -333,11 +332,10 @@ LiveAdjustmentState reconcileLiveAdjustment({
       }
 
       final oldLoad = oldLoadByExercise[oldIdx] ?? oldEx.loadKg;
+      // Keep the user's live load when remote AI omits suggested_load_kg (0).
       final loadChanged =
           adjustedEx.loadKg != oldEx.loadKg &&
-          (adjustedEx.loadKg > 0 ||
-              adjustmentType == 'reduce_intensity' ||
-              isLocalFallback);
+          (adjustedEx.loadKg > 0 || isLocalFallback);
       nextLoadByExercise[newIdx] = loadChanged ? adjustedEx.loadKg : oldLoad;
 
       final oldReps = oldRepsByExercise[oldIdx] ?? oldEx.initialReps;

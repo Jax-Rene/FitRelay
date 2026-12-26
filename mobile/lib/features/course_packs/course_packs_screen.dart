@@ -481,7 +481,7 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
               onPressed: _saving ? null : _save,
               style: FilledButton.styleFrom(
                 backgroundColor: context.colors.accent,
-                foregroundColor: Colors.white,
+                foregroundColor: context.colors.onAccent,
                 minimumSize: const Size.fromHeight(50),
               ),
               child: const Text('保存课程包'),
