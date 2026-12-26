@@ -113,7 +113,9 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
   Widget build(BuildContext context) {
     final exercises = widget.exercises;
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(22, 16, 22, 22),
@@ -383,10 +385,7 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
               runSpacing: 6,
               children: _quickPackNames.map((presetName) {
                 return ActionChip(
-                  label: Text(
-                    presetName,
-                    style: const TextStyle(fontSize: 12),
-                  ),
+                  label: Text(presetName, style: const TextStyle(fontSize: 12)),
                   visualDensity: VisualDensity.compact,
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   onPressed: () {
@@ -575,9 +574,9 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
     );
     if (startImmediately && plan.exercises.isEmpty) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('该课程包暂无动作，无法开始训练')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('该课程包暂无动作，无法开始训练')));
       return;
     }
     if (!pack.isBuiltIn && plan.exercises.isNotEmpty) {
@@ -744,7 +743,8 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                         content: const Text('删除后不影响已有训练记录。'),
                         actions: [
                           TextButton(
-                            onPressed: () => Navigator.pop(dialogContext, false),
+                            onPressed: () =>
+                                Navigator.pop(dialogContext, false),
                             child: const Text('取消'),
                           ),
                           TextButton(
@@ -836,83 +836,81 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                   ),
                 ),
               ],
-            StaggeredEntrance(
-              index: 0,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  EditorialSectionHeader(
-                    title: '我的课程包',
-                    meta: '${_packs.length} 个',
-                  ),
-                  const SizedBox(height: 8),
-                  Divider(height: 1, color: context.colors.line),
-                  if (_packs.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      child: Text(
-                        '还没有自定义课程包。每次练完可在复盘页保存，或点右上角「新建 +」编排常用训练。',
-                        style: TextStyle(
-                          color: context.colors.muted,
-                          fontSize: 13,
-                          height: 1.5,
+              StaggeredEntrance(
+                index: 0,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    EditorialSectionHeader(
+                      title: '我的课程包',
+                      meta: '${_packs.length} 个',
+                    ),
+                    const SizedBox(height: 8),
+                    Divider(height: 1, color: context.colors.line),
+                    if (_packs.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        child: Text(
+                          '还没有自定义课程包。每次练完可在复盘页保存，或点右上角「新建 +」编排常用训练。',
+                          style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 13,
+                            height: 1.5,
+                          ),
                         ),
-                      ),
-                    )
-                  else
-                    for (var i = 0; i < _packs.length; i++) ...[
+                      )
+                    else
+                      for (var i = 0; i < _packs.length; i++) ...[
+                        if (i > 0)
+                          Divider(height: 1, color: context.colors.line),
+                        _CoursePackRow(
+                          pack: _packs[i],
+                          onTap: () =>
+                              _launchPack(_packs[i], startImmediately: false),
+                          onStart: _packs[i].exercises.isEmpty
+                              ? null
+                              : () => _launchPack(
+                                  _packs[i],
+                                  startImmediately: true,
+                                ),
+                          onMore: () => _showPackMenu(_packs[i]),
+                        ),
+                      ],
+                    Divider(height: 1, color: context.colors.line),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 26),
+              StaggeredEntrance(
+                index: 1,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const EditorialSectionHeader(title: '常见训练模板', meta: '快速开练'),
+                    const SizedBox(height: 8),
+                    Divider(height: 1, color: context.colors.line),
+                    for (var i = 0; i < _starterPacks.length; i++) ...[
                       if (i > 0) Divider(height: 1, color: context.colors.line),
                       _CoursePackRow(
-                        pack: _packs[i],
-                        onTap: () =>
-                            _launchPack(_packs[i], startImmediately: false),
-                        onStart: _packs[i].exercises.isEmpty
+                        pack: _starterPacks[i],
+                        onTap: () => _launchPack(
+                          _starterPacks[i],
+                          startImmediately: false,
+                        ),
+                        onStart: _starterPacks[i].exercises.isEmpty
                             ? null
                             : () => _launchPack(
-                                _packs[i],
+                                _starterPacks[i],
                                 startImmediately: true,
                               ),
-                        onMore: () => _showPackMenu(_packs[i]),
+                        onMore: () => _showPackMenu(_starterPacks[i]),
                       ),
                     ],
-                  Divider(height: 1, color: context.colors.line),
-                ],
-              ),
-            ),
-            const SizedBox(height: 26),
-            StaggeredEntrance(
-              index: 1,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const EditorialSectionHeader(
-                    title: '常见训练模板',
-                    meta: '快速开练',
-                  ),
-                  const SizedBox(height: 8),
-                  Divider(height: 1, color: context.colors.line),
-                  for (var i = 0; i < _starterPacks.length; i++) ...[
-                    if (i > 0) Divider(height: 1, color: context.colors.line),
-                    _CoursePackRow(
-                      pack: _starterPacks[i],
-                      onTap: () => _launchPack(
-                        _starterPacks[i],
-                        startImmediately: false,
-                      ),
-                      onStart: _starterPacks[i].exercises.isEmpty
-                          ? null
-                          : () => _launchPack(
-                              _starterPacks[i],
-                              startImmediately: true,
-                            ),
-                      onMore: () => _showPackMenu(_starterPacks[i]),
-                    ),
+                    Divider(height: 1, color: context.colors.line),
                   ],
-                  Divider(height: 1, color: context.colors.line),
-                ],
+                ),
               ),
-            ),
-          ],
+            ],
           ),
         ),
       ),
@@ -1007,10 +1005,7 @@ class _CoursePackRow extends StatelessWidget {
                     pack.exercisePreview,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: context.colors.muted,
-                    ),
+                    style: TextStyle(fontSize: 12, color: context.colors.muted),
                   ),
                 ],
               ),
@@ -1022,7 +1017,7 @@ class _CoursePackRow extends StatelessWidget {
                 onPressed: onStart,
                 style: FilledButton.styleFrom(
                   backgroundColor: context.colors.accent,
-                  foregroundColor: Colors.white,
+                  foregroundColor: context.colors.onAccent,
                   minimumSize: const Size(0, 34),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,

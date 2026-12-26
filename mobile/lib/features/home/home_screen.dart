@@ -138,6 +138,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  bool _tabActive = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    final becameActive = active && !_tabActive;
+    _tabActive = active;
+    // Permissions or per-account consent can change in a different tab.
+    if (becameActive) {
+      unawaited(_loadHealthData().then((_) => _refreshCoachGreeting()));
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
@@ -208,7 +222,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _restoringGreeting = false;
     }
     if (!mounted || epoch != AccountPreferences.currentEpoch) return;
-    if (_store.hasRemoteSync) {
+    // The app already starts a sync when restoring or signing in. A fast
+    // response can finish before the embedded home completes local reads.
+    if (!widget.embeddedInShell && _store.hasRemoteSync) {
       unawaited(_store.syncWithRemote());
     }
     unawaited(_refreshCoachGreeting());
@@ -436,7 +452,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshCoachGreeting() async {
-    if (_restoringGreeting || !mounted) return;
+    if (_restoringGreeting || !mounted || !_tabActive) return;
     final epoch = AccountPreferences.currentEpoch;
     final today = widget.date ?? DateTime.now();
     final latest = _records.firstOrNull;

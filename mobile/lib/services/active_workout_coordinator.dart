@@ -51,14 +51,11 @@ class ActiveWorkoutCoordinator extends ChangeNotifier {
   void ensureEventStreamAttached() {
     if (_notifEventSub != null) return;
     try {
-      _notifEventSub = _notifEvents.receiveBroadcastStream().listen(
-        (event) {
-          if (event is String && event.isNotEmpty) {
-            _handleNotificationAction(event);
-          }
-        },
-        onError: (_) {},
-      );
+      _notifEventSub = _notifEvents.receiveBroadcastStream().listen((event) {
+        if (event is String && event.isNotEmpty) {
+          _handleNotificationAction(event);
+        }
+      }, onError: (_) {});
     } catch (_) {
       // Ignore in widget tests / unsupported platforms.
     }
@@ -69,21 +66,9 @@ class ActiveWorkoutCoordinator extends ChangeNotifier {
     if (session != null && !_isWorkoutScreenOpen) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (action == 'add_15s' && session.restEndsAtMs != null) {
-        final nextEnd = (session.restEndsAtMs! > now
-                ? session.restEndsAtMs!
-                : now) +
-            15000;
-        _minimizedSession = ActiveWorkoutSession(
-          sessionId: session.sessionId,
-          plan: session.plan,
-          startedAtMs: session.startedAtMs,
-          currentExerciseIndex: session.currentExerciseIndex,
-          perExerciseSetIndex: session.perExerciseSetIndex,
-          perExerciseLoadKg: session.perExerciseLoadKg,
-          perExerciseReps: session.perExerciseReps,
-          perExerciseRestSeconds: session.perExerciseRestSeconds,
-          completedSetLogs: session.completedSetLogs,
-          skippedExerciseIndices: session.skippedExerciseIndices,
+        final nextEnd =
+            (session.restEndsAtMs! > now ? session.restEndsAtMs! : now) + 15000;
+        _minimizedSession = session.copyWith(
           restEndsAtMs: nextEnd,
           updatedAtMs: now,
         );
@@ -92,18 +77,8 @@ class ActiveWorkoutCoordinator extends ChangeNotifier {
         }
         notifyListeners();
       } else if (action == 'skip_rest') {
-        _minimizedSession = ActiveWorkoutSession(
-          sessionId: session.sessionId,
-          plan: session.plan,
-          startedAtMs: session.startedAtMs,
-          currentExerciseIndex: session.currentExerciseIndex,
-          perExerciseSetIndex: session.perExerciseSetIndex,
-          perExerciseLoadKg: session.perExerciseLoadKg,
-          perExerciseReps: session.perExerciseReps,
-          perExerciseRestSeconds: session.perExerciseRestSeconds,
-          completedSetLogs: session.completedSetLogs,
-          skippedExerciseIndices: session.skippedExerciseIndices,
-          restEndsAtMs: null,
+        _minimizedSession = session.copyWith(
+          clearRestEndsAt: true,
           updatedAtMs: now,
         );
         notifyListeners();
@@ -129,10 +104,7 @@ class ActiveWorkoutCoordinator extends ChangeNotifier {
     _safeNotify();
   }
 
-  void minimizeWorkout(
-    ActiveWorkoutSession session, {
-    int? restTotalSeconds,
-  }) {
+  void minimizeWorkout(ActiveWorkoutSession session, {int? restTotalSeconds}) {
     if (session.plan.exercises.isEmpty) {
       clearWorkout();
       return;

@@ -2022,3 +2022,34 @@ func TestAuthRequiresStrictBearerHeaderRejectsQueryTokenAndRevocations(t *testin
 		t.Fatalf("expected 401 on live WS after invite revoked, got status=%d err=%v", status, wsRevokedErr)
 	}
 }
+
+func TestCORSPreflightAllowsHealthAIConsentHeader(t *testing.T) {
+	_, handler := testServer(t)
+	for _, path := range []string{"/v1/coach/plans", "/v1/coach/greeting"} {
+		t.Run(path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodOptions, path, nil)
+			req.Header.Set("Origin", "https://web.fitrelay.test")
+			req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			req.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type, "+healthAIConsentHeader)
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+
+			if resp.Code != http.StatusNoContent {
+				t.Fatalf("preflight status=%d want=%d", resp.Code, http.StatusNoContent)
+			}
+			allowHeaders := resp.Header().Get("Access-Control-Allow-Headers")
+			allowed := make(map[string]bool)
+			for _, part := range strings.Split(allowHeaders, ",") {
+				allowed[strings.ToLower(strings.TrimSpace(part))] = true
+			}
+			for _, want := range []string{"authorization", "content-type", strings.ToLower(healthAIConsentHeader)} {
+				if !allowed[want] {
+					t.Fatalf("Access-Control-Allow-Headers=%q missing %q", allowHeaders, want)
+				}
+			}
+			if !strings.Contains(allowHeaders, healthAIConsentHeader) {
+				t.Fatalf("Access-Control-Allow-Headers=%q does not explicitly include %q", allowHeaders, healthAIConsentHeader)
+			}
+		})
+	}
+}

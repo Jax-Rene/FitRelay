@@ -392,11 +392,13 @@ func (s *server) install(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"installation_id": id, "access_token": token})
 }
 
+const healthAIConsentHeader = "X-FitRelay-Health-AI"
+
 // Older clients may include Health Connect readings without having asked
 // for online coaching consent. Never relay those readings to an AI provider.
 // Keep only numeric summaries, excluding user-defined workout titles.
 func healthForAI(r *http.Request, input map[string]any) map[string]any {
-	if r.Header.Get("X-FitRelay-Health-AI") != "1" || len(input) == 0 {
+	if r.Header.Get(healthAIConsentHeader) != "1" || len(input) == 0 {
 		return nil
 	}
 	out := make(map[string]any)
@@ -1548,7 +1550,7 @@ func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, "+healthAIConsentHeader)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

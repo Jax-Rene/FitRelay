@@ -29,6 +29,19 @@ class _FakeEnvironmentService implements EnvironmentService {
   );
 }
 
+class _StartupSyncStore extends FitRelayStore {
+  int syncCalls = 0;
+
+  @override
+  bool get hasRemoteSync => true;
+
+  @override
+  Future<bool> syncWithRemote() async {
+    syncCalls++;
+    return true;
+  }
+}
+
 class _ControlledCloudSharingStore extends FitRelayStore {
   int saveCalls = 0;
   Completer<void>? started;
@@ -1449,7 +1462,7 @@ void main() {
       );
       await signIn(prefs, apiKey: 'GREET-SYNC-A');
       expect(await service.confirmCurrentAccountConsent(), isTrue);
-      final store = FitRelayStore();
+      final store = _StartupSyncStore();
       await store.saveHealthCloudSharingEnabled(true);
       final payloads = <Map<String, dynamic>>[];
       final api = ApiClient(
@@ -1472,9 +1485,10 @@ void main() {
           );
         }),
       );
-      Widget home() => MaterialApp(
+      Widget home({bool embedded = false}) => MaterialApp(
         theme: AppTheme.light,
         home: HomeScreen(
+          embeddedInShell: embedded,
           date: DateTime(2026, 12, 20, 14),
           environmentService: _FakeEnvironmentService(),
           healthService: service,
@@ -1483,7 +1497,7 @@ void main() {
           autoCheckUpdate: false,
         ),
       );
-      await tester.pumpWidget(home());
+      await tester.pumpWidget(home(embedded: true));
       await tester.pumpAndSettle();
       expect(
         payloads,
@@ -1498,6 +1512,7 @@ void main() {
       });
       await tester.pump();
       await tester.pumpAndSettle();
+      expect(store.syncCalls, 0, reason: 'The shell already syncs on login.');
       expect(payloads, hasLength(1));
       expect(
         (payloads.single['health_context']
@@ -1508,6 +1523,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pumpWidget(home());
       await tester.pumpAndSettle();
+      expect(
+        store.syncCalls,
+        1,
+        reason: 'Standalone home still owns its sync.',
+      );
       expect(
         payloads,
         hasLength(1),
