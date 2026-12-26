@@ -40,9 +40,10 @@ String normalizeLoginErrorMessage(Object error) {
 }
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key, required this.onLogin});
+  const LoginScreen({super.key, required this.onLogin, this.notice});
 
   final Future<void> Function(String apiKey) onLogin;
+  final String? notice;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -54,7 +55,6 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _loading = false;
   String? _error;
   int _errorShakeCount = 0;
-  int _submitSeq = 0;
 
   @override
   void dispose() {
@@ -73,7 +73,6 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
     FocusScope.of(context).unfocus();
-    final submitSeq = ++_submitSeq;
     setState(() {
       _loading = true;
       _error = null;
@@ -81,13 +80,13 @@ class _LoginScreenState extends State<LoginScreen> {
     try {
       await widget.onLogin(key);
     } catch (error) {
-      if (!mounted || submitSeq != _submitSeq) return;
+      if (!mounted) return;
       setState(() {
         _error = normalizeLoginErrorMessage(error);
         _errorShakeCount++;
       });
     } finally {
-      if (mounted && submitSeq == _submitSeq) {
+      if (mounted) {
         setState(() => _loading = false);
       }
     }
@@ -154,6 +153,52 @@ class _LoginScreenState extends State<LoginScreen> {
                       children: [
                         Divider(height: 1, color: context.colors.line),
                         const SizedBox(height: 24),
+                        if (widget.notice != null &&
+                            widget.notice!.trim().isNotEmpty) ...[
+                          Container(
+                            key: const Key('login_notice'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.error.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.error.withValues(alpha: 0.28),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 16,
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    widget.notice!.trim(),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.4,
+                                      fontWeight: FontWeight.w600,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.error,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
                         Text(
                           '个人访问密钥',
                           style: TextStyle(
@@ -176,19 +221,18 @@ class _LoginScreenState extends State<LoginScreen> {
                           child: TextField(
                             key: const Key('api_key_input'),
                             controller: _controller,
+                            enabled: !_loading,
+                            readOnly: _loading,
                             obscureText: _obscure,
                             autocorrect: false,
                             enableSuggestions: false,
                             textInputAction: TextInputAction.done,
                             scrollPadding: const EdgeInsets.only(bottom: 130),
-                            onSubmitted: (_) => _submit(),
+                            onSubmitted: _loading ? null : (_) => _submit(),
                             onChanged: (_) {
+                              if (_loading) return;
                               if (_error != null) {
                                 setState(() => _error = null);
-                              } else if (_loading) {
-                                // Invalidate any in-flight error for edited input.
-                                _submitSeq++;
-                                setState(() => _loading = false);
                               }
                             },
                             style: TextStyle(
@@ -209,8 +253,10 @@ class _LoginScreenState extends State<LoginScreen> {
                               ),
                               suffixIcon: IconButton(
                                 tooltip: _obscure ? '显示密钥' : '隐藏密钥',
-                                onPressed: () =>
-                                    setState(() => _obscure = !_obscure),
+                                onPressed: _loading
+                                    ? null
+                                    : () =>
+                                          setState(() => _obscure = !_obscure),
                                 icon: Icon(
                                   _obscure
                                       ? Icons.visibility_outlined

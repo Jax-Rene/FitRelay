@@ -242,7 +242,9 @@ void main() {
       expect(await healthService.readRecentSummary(), isNull);
       expect(nativeHealthReads, 0);
 
-      expect(await healthService.requestPermissions(), isTrue);
+      expect((await healthService.getStatus()).needsAccountConsent, isTrue);
+      expect(await healthService.requestPermissions(), isFalse);
+      expect(await healthService.confirmCurrentAccountConsent(), isTrue);
       final consentedHealthStatusA = await healthService.getStatus();
       expect(consentedHealthStatusA.granted, isTrue);
       final healthA = await healthService.readRecentSummary();
@@ -498,7 +500,9 @@ void main() {
       );
       await signOutAccount(prefs, store);
       await signInAccount(prefs, store, apiKey: 'SYNC-A');
-      expect(await healthService.requestPermissions(), isTrue);
+      expect((await healthService.getStatus()).needsAccountConsent, isTrue);
+      expect(await healthService.requestPermissions(), isFalse);
+      expect(await healthService.confirmCurrentAccountConsent(), isTrue);
       final staleHealthRead = healthService.readRecentSummary();
       await healthReadStarted.future;
       await signOutAccount(prefs, store);
@@ -589,7 +593,9 @@ void main() {
       expect(await healthService.readRecentSummary(), isNull);
       expect(legacyHealthReads, 0);
       expect(await healthService.cachedSummary(), isNull);
-      expect(await healthService.requestPermissions(), isTrue);
+      expect((await healthService.getStatus()).needsAccountConsent, isTrue);
+      expect(await healthService.requestPermissions(), isFalse);
+      expect(await healthService.confirmCurrentAccountConsent(), isTrue);
       expect((await healthService.readRecentSummary())?.stepsToday, 6500);
       expect((await healthService.cachedSummary())?.stepsToday, 6500);
       expect((await envService.cached())?.locationLabel, '杭州市 · 西湖区');

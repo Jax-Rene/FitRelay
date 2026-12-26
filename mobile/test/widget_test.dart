@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -8,9 +9,12 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/app.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
+import 'package:suilian_ai/features/home/main_tab_shell.dart';
 import 'package:suilian_ai/features/workout/workout_screen.dart';
 import 'package:suilian_ai/models/workout_record.dart';
+import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/api_client.dart';
+import 'package:suilian_ai/services/credential_store.dart';
 import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
@@ -244,6 +248,260 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('locks API key input while login request is pending', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final pendingResponse = Completer<http.Response>();
+    var loginCalls = 0;
+    final mockHttp = MockClient((request) {
+      if (request.url.path == '/v1/installations') {
+        loginCalls++;
+        return pendingResponse.future;
+      }
+      return Future.value(http.Response('{}', 404));
+    });
+    final credStore = CredentialStore(storage: _InMemorySecureStorage());
+    final apiClient = ApiClient(
+      client: mockHttp,
+      baseUrl: 'http://api.test',
+      credentialStore: credStore,
+    );
+
+    await tester.pumpWidget(
+      SuilianApp(
+        key: const ValueKey('login_lock_test'),
+        apiClient: apiClient,
+        autoCheckUpdate: false,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.enterText(find.byKey(const Key('api_key_input')), 'FIRST-KEY');
+    await tester.tap(find.byKey(const Key('login_submit')));
+    await tester.pump();
+
+    expect(loginCalls, 1);
+    expect(find.text('正在验证…'), findsOneWidget);
+    final lockedField = tester.widget<TextField>(
+      find.byKey(const Key('api_key_input')),
+    );
+    expect(lockedField.enabled, isFalse);
+    expect(lockedField.readOnly, isTrue);
+
+    // Tapping the locked input or submit while pending must not focus, edit,
+    // or fire a duplicate login request.
+    await tester.tap(
+      find.byKey(const Key('api_key_input')),
+      warnIfMissed: false,
+    );
+    await tester.tap(find.byKey(const Key('login_submit')));
+    await tester.pump();
+    final lockedEditable = tester.widget<EditableText>(
+      find.descendant(
+        of: find.byKey(const Key('api_key_input')),
+        matching: find.byType(EditableText),
+      ),
+    );
+    expect(lockedEditable.readOnly, isTrue);
+    expect(lockedEditable.focusNode.hasFocus, isFalse);
+    expect(lockedField.controller?.text, 'FIRST-KEY');
+    expect(find.text('正在验证…'), findsOneWidget);
+    expect(loginCalls, 1);
+
+    // Once the pending request fails, the input unlocks for editing and retry.
+    pendingResponse.complete(
+      http.Response(
+        jsonEncode({
+          'error': {'code': 'invalid_installation', 'message': 'API Key 无效'},
+        }),
+        400,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('访问密钥无效'), findsOneWidget);
+    final unlockedField = tester.widget<TextField>(
+      find.byKey(const Key('api_key_input')),
+    );
+    expect(unlockedField.enabled, isTrue);
+    expect(unlockedField.readOnly, isFalse);
+    await tester.enterText(find.byKey(const Key('api_key_input')), 'RETRY-KEY');
+    await tester.pump();
+    expect(unlockedField.controller?.text, 'RETRY-KEY');
+  });
+
+  testWidgets(
+    'sessionExpired shows expired hint on background and foreground 401, but manual logout does not',
+    (tester) async {
+      const origin = 'http://api.test';
+      const expiredHint = '登录已过期，请重新输入密钥';
+      final accountId = AccountIdentity.deriveId(
+        origin: origin,
+        apiKey: 'KEY-EXPIRE-TEST',
+      );
+      final credStore = CredentialStore(storage: _InMemorySecureStorage());
+
+      // 1. Background 401 (during post-restore syncWithRemote) lands on login with hint.
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        AccountIdentity.activeAccountIdPrefKey: accountId,
+        AccountIdentity.sessionStatePrefKey: 'active',
+        AccountIdentity.scopedKey(accountId, 'onboarding_completed'): true,
+      });
+      final bgPrefs = await SharedPreferences.getInstance();
+      await credStore.saveToken(
+        bgPrefs,
+        token: 'tok_expired_bg',
+        origin: origin,
+      );
+
+      final bgApi = ApiClient(
+        baseUrl: origin,
+        credentialStore: credStore,
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'error': {'code': 'unauthorized', 'message': '访问凭证无效。'},
+            }),
+            401,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        SuilianApp(
+          key: const ValueKey('bg_401_test'),
+          apiClient: bgApi,
+          autoCheckUpdate: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byKey(const Key('api_key_input')), findsOneWidget);
+      expect(find.text(expiredHint), findsOneWidget);
+
+      // 2. Foreground 401 lands on login with hint; re-login clears it; manual logout has no hint.
+      var return401 = false;
+      final fgApi = ApiClient(
+        baseUrl: origin,
+        credentialStore: credStore,
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/installations') {
+            return http.Response(
+              jsonEncode({
+                'installation_id': 'ins_fg',
+                'access_token': 'tok_fg_fresh',
+              }),
+              201,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (return401) {
+            return http.Response(
+              jsonEncode({
+                'error': {'code': 'unauthorized', 'message': '访问凭证无效。'},
+              }),
+              401,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'course_packs': [],
+              'exercise_presets': {},
+              'messages': [],
+              'memories': [],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        AccountIdentity.activeAccountIdPrefKey: accountId,
+        AccountIdentity.sessionStatePrefKey: 'active',
+        AccountIdentity.scopedKey(accountId, 'onboarding_completed'): true,
+      });
+      final fgPrefs = await SharedPreferences.getInstance();
+      await credStore.saveToken(
+        fgPrefs,
+        token: 'tok_fg_active',
+        origin: origin,
+      );
+
+      await tester.pumpWidget(
+        SuilianApp(
+          key: const ValueKey('fg_401_and_logout_test'),
+          apiClient: fgApi,
+          autoCheckUpdate: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(MainTabShell), findsOneWidget);
+      expect(find.text(expiredHint), findsNothing);
+
+      // Trigger foreground 401 -> returns to LoginScreen with expired hint.
+      return401 = true;
+      await expectLater(
+        fgApi.fetchCoursePacks(),
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'statusCode', 401),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('api_key_input')), findsOneWidget);
+      expect(find.text(expiredHint), findsOneWidget);
+
+      // Re-login clears hint and enters MainTabShell.
+      return401 = false;
+      await tester.enterText(
+        find.byKey(const Key('api_key_input')),
+        'KEY-EXPIRE-TEST',
+      );
+      await tester.tap(find.byKey(const Key('login_submit')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(MainTabShell), findsOneWidget);
+      expect(find.text(expiredHint), findsNothing);
+
+      // Manual logout lands on LoginScreen with NO expired hint.
+      final shell = tester.widget<MainTabShell>(find.byType(MainTabShell));
+      await Future<void>.sync(shell.onLogout);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('api_key_input')), findsOneWidget);
+      expect(find.text(expiredHint), findsNothing);
+    },
+  );
+}
+
+class _InMemorySecureStorage implements SecureKeyValueStorage {
+  final Map<String, String> _values = {};
+
+  @override
+  Future<String?> read(String key) async => _values[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _values.remove(key);
+  }
 }
 
 class _FakeEnvironmentService implements EnvironmentService {

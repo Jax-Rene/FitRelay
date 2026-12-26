@@ -133,6 +133,10 @@ class ActiveWorkoutCoordinator extends ChangeNotifier {
     ActiveWorkoutSession session, {
     int? restTotalSeconds,
   }) {
+    if (session.plan.exercises.isEmpty) {
+      clearWorkout();
+      return;
+    }
     _isWorkoutScreenOpen = false;
     _minimizedSession = session;
     _restTotalSeconds = restTotalSeconds;

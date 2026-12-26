@@ -32,6 +32,8 @@ class SuilianApp extends StatefulWidget {
 }
 
 class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
+  static const _sessionExpiredHint = '登录已过期，请重新输入密钥';
+
   final _navigatorKey = GlobalKey<NavigatorState>();
   late final FitRelayStore _store = FitRelayStore();
   late final ApiClient _apiClient =
@@ -40,6 +42,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
       widget.updateService ?? UpdateService(baseUrl: _apiClient.baseUrl);
   late final StreamSubscription<void> _expiry;
   String? _activeAccountId;
+  String? _loginNotice;
   bool _loggedIn = false;
   bool _onboardingCompleted = false;
   bool _ready = false;
@@ -51,7 +54,9 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _store.attachRemoteSync(_apiClient);
-    _expiry = ApiClient.sessionExpired.listen((_) => _closeSession());
+    _expiry = ApiClient.sessionExpired.listen(
+      (_) => _closeSession(expired: true),
+    );
     WidgetsBinding.instance.addObserver(this);
     _restore();
   }
@@ -85,18 +90,22 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
     final preferences = results[0] as SharedPreferences;
     final accountPrefs = await AccountPreferences.restoreSession(
       preferences,
+      expectedOrigin: _apiClient.baseUrl,
       defaultOrigin: _apiClient.baseUrl,
       credentialStore: _apiClient.credentialStore,
     );
-    final loggedIn = accountPrefs.isScoped;
+    final loggedIn = accountPrefs.isScoped && accountPrefs.isStillActive();
     final onboardingCompleted = loggedIn
         ? (accountPrefs.getBool('onboarding_completed') ?? false)
         : false;
     if (!mounted) return;
     setState(() {
-      _activeAccountId = accountPrefs.accountId;
+      _activeAccountId = loggedIn ? accountPrefs.accountId : null;
       _loggedIn = loggedIn;
       _onboardingCompleted = onboardingCompleted;
+      if (loggedIn) {
+        _loginNotice = null;
+      }
       _ready = true;
     });
     if (_loggedIn) {
@@ -170,6 +179,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
       _activeAccountId = accountPrefs.accountId;
       _loggedIn = true;
       _onboardingCompleted = onboardingCompleted;
+      _loginNotice = null;
     });
     unawaited(_store.syncWithRemote());
     if (widget.autoCheckUpdate && _onboardingCompleted) {
@@ -182,7 +192,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
     _closeSession();
   }
 
-  void _closeSession() {
+  void _closeSession({bool expired = false}) {
     ActiveWorkoutCoordinator.instance.clearWorkout();
     _store.handleAccountSwitch();
     if (!mounted) return;
@@ -191,6 +201,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
       _activeAccountId = null;
       _loggedIn = false;
       _onboardingCompleted = false;
+      _loginNotice = expired ? _sessionExpiredHint : null;
     });
   }
 
@@ -219,7 +230,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
         home: !_ready
             ? const Scaffold(body: Center(child: CircularProgressIndicator()))
             : !_loggedIn
-            ? LoginScreen(onLogin: _loginWithKey)
+            ? LoginScreen(onLogin: _loginWithKey, notice: _loginNotice)
             : _onboardingCompleted
             ? KeyedSubtree(
                 key: ValueKey('main_${_activeAccountId ?? 'anon'}'),

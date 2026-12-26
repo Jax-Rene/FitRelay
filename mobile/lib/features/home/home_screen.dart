@@ -8,6 +8,7 @@ import '../../models/training_intent.dart';
 import '../../models/user_profile.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/account_preferences.dart';
 import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
 import '../../services/checkin_parser.dart';
@@ -95,6 +96,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   CoachGreetingResult? _coachGreeting;
   String? _lastGreetingCacheKey;
   bool _greetingFetching = false;
+  bool _restoringGreeting = true;
+  bool _authorizingHealth = false;
   int _healthLoadSeq = 0;
   int _greetingSeq = 0;
   int _memoryCount = 0;
@@ -192,11 +195,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _restore() async {
-    await Future.wait([
-      _loadLocalState(),
-      _loadEnvironmentQuietly(),
-      _loadHealthData(),
-    ]);
+    // Wait for one consistent local snapshot, instead of first requesting a
+    // greeting without health data and then discarding it on every tab visit.
+    final epoch = AccountPreferences.currentEpoch;
+    try {
+      await Future.wait([
+        _loadLocalState(),
+        _loadEnvironmentQuietly(),
+        _loadHealthData(),
+      ]);
+    } finally {
+      _restoringGreeting = false;
+    }
+    if (!mounted || epoch != AccountPreferences.currentEpoch) return;
     if (_store.hasRemoteSync) {
       unawaited(_store.syncWithRemote());
     }
@@ -216,14 +227,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _store.loadMemories(),
     ]);
     if (!mounted) return;
+    final loadedSession = results[1] as ActiveWorkoutSession?;
+    final validSession =
+        loadedSession != null && loadedSession.plan.exercises.isNotEmpty
+        ? loadedSession
+        : null;
+    if (loadedSession != null && validSession == null) {
+      unawaited(_store.clearActiveSession());
+    }
     final loadedIntent = results[2] as TrainingIntent?;
+    final loadedCachedPlan = results[6] as WorkoutPlan?;
+    final validCachedPlan =
+        loadedCachedPlan != null && loadedCachedPlan.exercises.isNotEmpty
+        ? loadedCachedPlan
+        : null;
     setState(() {
       _records = results[0] as List<WorkoutRecord>;
-      _activeSession = results[1] as ActiveWorkoutSession?;
+      _activeSession = validSession;
       _coursePacks = results[3] as List<WorkoutCoursePack>;
       _profile = results[4] as UserProfile;
       _muscleStates = results[5] as List<MuscleState>;
-      _todayCachedPlan = results[6] as WorkoutPlan?;
+      _todayCachedPlan = validCachedPlan;
       _memoryCount = (results[7] as List).length;
       if (loadedIntent != null && _controller.text.isEmpty) {
         _selectedMinutes = _snapMinutes(loadedIntent.availableMinutes);
@@ -284,6 +308,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         !status.grantedAll;
   }
 
+  bool get _isHealthPendingAccountConsent {
+    final status = _healthStatus;
+    return status != null &&
+        status.isAvailable &&
+        !status.granted &&
+        status.needsAccountConsent;
+  }
+
   String _healthSnapshotSignature(HealthSnapshot? snapshot) {
     if (snapshot == null || !snapshot.hasAnyData) return 'none';
     final sleepBucket = snapshot.sleep == null
@@ -294,6 +326,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _loadHealthData() async {
     if (widget.initialHealthSnapshot != null) return;
+    final epoch = AccountPreferences.currentEpoch;
     final requestSeq = ++_healthLoadSeq;
     final previousSig = _healthSnapshotSignature(_authorizedHealthSnapshot);
     final previousStatus = _healthStatus;
@@ -304,7 +337,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {
       status = HealthConnectStatus.unavailable;
     }
-    if (!mounted || requestSeq != _healthLoadSeq) return;
+    if (!mounted ||
+        epoch != AccountPreferences.currentEpoch ||
+        requestSeq != _healthLoadSeq) {
+      return;
+    }
 
     if (!status.isAvailable || !status.granted) {
       final hadData = _healthSnapshot != null;
@@ -318,6 +355,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       });
       if (hadData) {
+        unawaited(_store.clearCachedCoachGreeting());
         unawaited(_refreshCoachGreeting());
       }
       return;
@@ -325,7 +363,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     // Clear previous snapshot immediately if permissions narrowed so revoked
     // metrics do not linger while fresh authorized metrics are fetched.
-    final narrowed = previousStatus?.grantedAll == true && !status.grantedAll;
+    final narrowed =
+        previousStatus != null &&
+        previousStatus.granted &&
+        !status.grantedAll &&
+        (previousStatus.grantedAll ||
+            (previousStatus.grantedPermissions?.any(
+                  (permission) => !status.allowsPermission(permission),
+                ) ??
+                false));
     setState(() {
       _healthStatus = status;
       if (narrowed) {
@@ -335,6 +381,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _greetingSeq++;
       }
     });
+    if (narrowed) {
+      unawaited(_store.clearCachedCoachGreeting());
+    }
 
     HealthSnapshot? fresh;
     try {
@@ -342,11 +391,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {
       fresh = null;
     }
-    if (!mounted || requestSeq != _healthLoadSeq) return;
+    if (!mounted ||
+        epoch != AccountPreferences.currentEpoch ||
+        requestSeq != _healthLoadSeq) {
+      return;
+    }
 
     final nextSnapshot = (fresh != null && fresh.hasAnyData) ? fresh : null;
     final nextSig = _healthSnapshotSignature(nextSnapshot);
-    final changed = previousSig != nextSig;
+    final changed = narrowed || previousSig != nextSig;
     setState(() {
       _healthStatus = status;
       _healthSnapshot = nextSnapshot;
@@ -356,50 +409,66 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _greetingSeq++;
       }
     });
-    if (changed) {
-      unawaited(_refreshCoachGreeting());
+    if (changed && !_restoringGreeting) {
+      // The persisted entry already includes the health scope in its key.
+      // Do not delete a matching same-account entry on the initial read.
+      await _store.clearCachedCoachGreeting();
+      if (mounted && epoch == AccountPreferences.currentEpoch) {
+        unawaited(_refreshCoachGreeting());
+      }
     }
   }
 
   Future<void> _connectHealth() async {
+    if (_authorizingHealth) return;
     AppHaptics.selection();
-    final granted = await _healthService.requestPermissions();
-    if (!mounted) return;
-    await _loadHealthData();
-    if (!mounted) return;
-    if (!granted && _healthStatus?.granted != true) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('尚未开启健康数据读取权限'),
-          action: SnackBarAction(
-            label: '去授权',
-            onPressed: () => unawaited(_healthService.openSettings()),
-          ),
-        ),
+    _authorizingHealth = true;
+    try {
+      await authorizeHealthConnectWithConsent(
+        context: context,
+        healthService: _healthService,
+        onRefresh: _loadHealthData,
+        getCurrentStatus: () => _healthStatus,
       );
+    } finally {
+      _authorizingHealth = false;
     }
   }
 
   Future<void> _refreshCoachGreeting() async {
+    if (_restoringGreeting || !mounted) return;
+    final epoch = AccountPreferences.currentEpoch;
     final today = widget.date ?? DateTime.now();
     final latest = _records.firstOrNull;
     final hasToday = latest != null && _isSameDay(latest.completedAt, today);
     final bucket = today.hour ~/ 4;
     final health = _authorizedHealthSnapshot;
+    final cloudHealthEnabled = await _store.loadHealthCloudSharingEnabled();
+    if (!mounted || epoch != AccountPreferences.currentEpoch) return;
     final healthSig = _healthSnapshotSignature(health);
+    final cacheHealthKey = cloudHealthEnabled ? 'hc1_$healthSig' : 'hc0';
     final noteKey = latest?.selfNote?.trim() ?? '';
     final cacheKey =
-        '${today.year}-${today.month}-${today.day}_b${bucket}_${latest?.id ?? "none"}_${hasToday ? 1 : 0}_${healthSig}_${noteKey.hashCode}';
+        '${today.year}-${today.month}-${today.day}_b${bucket}_${latest?.id ?? "none"}_${hasToday ? 1 : 0}_${cacheHealthKey}_${noteKey.hashCode}';
 
     if (_lastGreetingCacheKey == cacheKey &&
         (_coachGreeting != null || _greetingFetching)) {
       return;
     }
     final requestSeq = ++_greetingSeq;
+    final keyChanged =
+        _lastGreetingCacheKey != null && _lastGreetingCacheKey != cacheKey;
     _lastGreetingCacheKey = cacheKey;
+    if (keyChanged && _coachGreeting != null) {
+      setState(() => _coachGreeting = null);
+    }
 
     final cached = await _store.loadCachedCoachGreeting(cacheKey);
-    if (!mounted || requestSeq != _greetingSeq) return;
+    if (!mounted ||
+        epoch != AccountPreferences.currentEpoch ||
+        requestSeq != _greetingSeq) {
+      return;
+    }
     if (cached != null) {
       final parsed = CoachGreetingResult.fromJson(cached);
       if (parsed.greeting.isNotEmpty) {
@@ -436,10 +505,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         weather: _environment?.weatherLabel,
         healthContext: healthCtx,
         lastWorkout: lastWorkout,
+        healthService: widget.initialHealthSnapshot != null
+            ? null
+            : _healthService,
       );
-      if (!mounted || requestSeq != _greetingSeq) return;
+      if (!mounted ||
+          epoch != AccountPreferences.currentEpoch ||
+          requestSeq != _greetingSeq) {
+        return;
+      }
       setState(() => _coachGreeting = result);
-      if (result.source == 'ai') {
+      if (result.source == 'ai' &&
+          await _store.loadHealthCloudSharingEnabled() == cloudHealthEnabled &&
+          epoch == AccountPreferences.currentEpoch &&
+          requestSeq == _greetingSeq) {
         await _store.saveCachedCoachGreeting(cacheKey, result.toJson());
       }
     } finally {
@@ -607,7 +686,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _generate({String? rawTextOverride, int? minutesOverride}) async {
+  Future<void> _generate({
+    String? rawTextOverride,
+    int? minutesOverride,
+  }) async {
     if (_loading) return;
     AppHaptics.selection();
     final targetMinutes = minutesOverride ?? _selectedMinutes;
@@ -615,14 +697,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? rawTextOverride!.trim()
         : _composeEffectiveRawText(targetMinutes);
 
-    final authorizedHealth = _authorizedHealthSnapshot;
+    final epoch = AccountPreferences.currentEpoch;
     setState(() => _loading = true);
     try {
+      final cloudHealthEnabled = await _store.loadHealthCloudSharingEnabled();
+      if (!mounted) return;
+      if (epoch != AccountPreferences.currentEpoch) {
+        setState(() => _loading = false);
+        return;
+      }
+      final authorizedHealth = _authorizedHealthSnapshot;
       final result = await showPlanThinkingSheet(
         context,
         minutes: targetMinutes,
         energyLevel: _selectedEnergy,
-        healthSnapshot: authorizedHealth,
+        healthSnapshot: cloudHealthEnabled ? authorizedHealth : null,
         recentWorkoutCount: _records.length,
         fallbackTask: () => _buildInstantLocalPlan(rawText, targetMinutes),
         task: () => _apiClient.generatePlanResult(
@@ -631,11 +720,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           overrideEnergy: _selectedEnergy,
           avoidedFocus: _avoidedFocus.isEmpty ? null : _avoidedFocus.toList(),
           healthSnapshot: authorizedHealth,
+          healthService: widget.initialHealthSnapshot != null
+              ? null
+              : _healthService,
         ),
       );
       if (!mounted) return;
       setState(() => _loading = false);
-      if (result == null) return;
+      if (result == null || epoch != AccountPreferences.currentEpoch) return;
 
       switch (result) {
         case StopGuidanceResult(:final message):
@@ -672,7 +764,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               updatedAtMs: DateTime.now().millisecondsSinceEpoch,
             ),
           );
-          await _store.saveTodayCachedPlan(plan, now: widget.date);
+          if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+          if (plan.exercises.isNotEmpty) {
+            await _store.saveTodayCachedPlan(plan, now: widget.date);
+          }
           if (!mounted) return;
           await _openPlan(plan);
       }
@@ -694,7 +789,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _openPlan(WorkoutPlan plan) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => PlanScreen(plan: plan, store: _store),
+        builder: (_) =>
+            PlanScreen(plan: plan, store: _store, apiClient: _apiClient),
       ),
     );
     await _loadLocalState();
@@ -702,7 +798,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _resumeActiveSession() async {
     final session = _activeSession;
-    if (session == null) return;
+    if (session == null || session.plan.exercises.isEmpty) {
+      if (session != null) {
+        ActiveWorkoutCoordinator.instance.clearWorkout();
+        await _store.clearActiveSession();
+        await _loadLocalState();
+      }
+      return;
+    }
     AppHaptics.selection();
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -730,10 +833,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              '放弃',
-              style: TextStyle(color: context.colors.danger),
-            ),
+            child: Text('放弃', style: TextStyle(color: context.colors.danger)),
           ),
         ],
       ),
@@ -766,14 +866,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       presets: presets,
       capabilities: capabilities,
     );
-    if (!pack.isBuiltIn) {
+    if (startImmediately && plan.exercises.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('该课程包暂无动作，无法开始训练')));
+      return;
+    }
+    if (!pack.isBuiltIn && plan.exercises.isNotEmpty) {
       unawaited(_store.recordCoursePackUsed(pack.id));
     }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => startImmediately
             ? WorkoutScreen(plan: plan, store: _store, apiClient: _apiClient)
-            : PlanScreen(plan: plan, store: _store),
+            : PlanScreen(plan: plan, store: _store, apiClient: _apiClient),
       ),
     );
     await _loadLocalState();
@@ -805,6 +911,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final hasTodayRecord = todayRecord != null;
     final hasUnminimizedActive =
         _activeSession != null &&
+        _activeSession!.plan.exercises.isNotEmpty &&
         ActiveWorkoutCoordinator.instance.minimizedSession == null;
 
     final daysSince = latest == null
@@ -847,7 +954,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _UpdateBanner(
                 result: pendingUpdate,
                 onTap: () => _openUpdateDialog(pendingUpdate),
-                onDismiss: ActiveWorkoutCoordinator.instance.dismissPendingUpdate,
+                onDismiss:
+                    ActiveWorkoutCoordinator.instance.dismissPendingUpdate,
               ),
               const SizedBox(height: 12),
             ],
@@ -903,7 +1011,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         GestureDetector(
                           onTap: _connectHealth,
                           child: Text(
-                            '连接 Android 健康',
+                            _isHealthPendingAccountConsent
+                                ? '本设备已授权健康数据 · 确认当前账号读取'
+                                : '连接 Android 健康',
                             style: TextStyle(
                               color: c.accent,
                               fontSize: 11.5,
@@ -1048,7 +1158,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     }
                     await Navigator.of(context).push<void>(
                       MaterialPageRoute(
-                        builder: (_) => CoursePacksScreen(store: _store),
+                        builder: (_) => CoursePacksScreen(
+                          store: _store,
+                          apiClient: _apiClient,
+                        ),
                       ),
                     );
                     await _loadLocalState();
@@ -1063,23 +1176,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ],
             ),
             const SizedBox(height: 8),
-            SizedBox(
-              height: (106 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5)),
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: displayPacks.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 10),
-                itemBuilder: (context, index) {
-                  final pack = displayPacks[index];
-                  return _CompactPackTile(
-                    pack: pack,
-                    onTap: () =>
-                        _launchCoursePack(pack, startImmediately: false),
-                    onStart: () =>
-                        _launchCoursePack(pack, startImmediately: true),
-                  );
-                },
-              ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                const tileGap = 10.0;
+                final availableWidth = constraints.maxWidth;
+                final textScale =
+                    (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(
+                      1.0,
+                      3.0,
+                    );
+                final safeMax = availableWidth > 0
+                    ? availableWidth.floorToDouble()
+                    : 0.0;
+                // Show two complete tiles across common 360-460dp phones while
+                // preserving readability on very narrow displays or large text.
+                final twoUpWidth = ((availableWidth - tileGap) / 2)
+                    .floorToDouble();
+                final minReadableWidth = textScale > 1.35 ? 168.0 : 148.0;
+                final tileWidth = twoUpWidth
+                    .clamp(minReadableWidth, 212.0)
+                    .clamp(0.0, safeMax)
+                    .toDouble();
+                final tileHeight = 56.0 + 74.0 * textScale;
+                return SizedBox(
+                  height: tileHeight,
+                  child: ListView.separated(
+                    key: const ValueKey('home_pack_list'),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: displayPacks.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: tileGap),
+                    itemBuilder: (context, index) {
+                      final pack = displayPacks[index];
+                      return _CompactPackTile(
+                        key: ValueKey('home_pack_tile_$index'),
+                        openKey: ValueKey('home_pack_open_$index'),
+                        startKey: ValueKey('home_pack_start_$index'),
+                        width: tileWidth,
+                        pack: pack,
+                        onTap: () =>
+                            _launchCoursePack(pack, startImmediately: false),
+                        onStart: pack.exercises.isEmpty
+                            ? null
+                            : () => _launchCoursePack(
+                                pack,
+                                startImmediately: true,
+                              ),
+                      );
+                    },
+                  ),
+                );
+              },
             ),
 
             const SizedBox(height: 18),
@@ -1247,9 +1393,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 haptic: true,
                 child: FilledButton(
                   onPressed: _resumeActiveSession,
-                  style: FilledButton.styleFrom(
-                    shape: const StadiumBorder(),
-                  ),
+                  style: FilledButton.styleFrom(shape: const StadiumBorder()),
                   child: const Text('继续训练  →'),
                 ),
               ),
@@ -1294,11 +1438,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         const SizedBox(height: 10),
         Text(
           _coachGreeting?.greeting ?? '这一练已经稳稳落袋，剩下的时间安心吃饭休息。',
-          style: TextStyle(
-            color: c.textSecondary,
-            fontSize: 14,
-            height: 1.55,
-          ),
+          style: TextStyle(color: c.textSecondary, fontSize: 14, height: 1.55),
         ),
         const SizedBox(height: 18),
         TactilePress(
@@ -1323,11 +1463,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       color: c.sageSoft,
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(
-                      Icons.check_rounded,
-                      color: c.sage,
-                      size: 24,
-                    ),
+                    child: Icon(Icons.check_rounded, color: c.sage, size: 24),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -1683,10 +1819,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ],
                       ),
                       alignment: Alignment.center,
-                      child: const Icon(
+                      child: Icon(
                         Icons.mic_rounded,
                         size: 36,
-                        color: Colors.white,
+                        color: c.onAccent,
                       ),
                     ),
                   ),
@@ -1844,72 +1980,108 @@ class _UpdateBanner extends StatelessWidget {
 
 class _CompactPackTile extends StatelessWidget {
   const _CompactPackTile({
+    super.key,
+    required this.width,
     required this.pack,
     required this.onTap,
     required this.onStart,
+    this.openKey,
+    this.startKey,
   });
 
+  final double width;
   final WorkoutCoursePack pack;
   final VoidCallback onTap;
-  final VoidCallback onStart;
+  final VoidCallback? onStart;
+  final Key? openKey;
+  final Key? startKey;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     return Material(
       color: c.panel,
-      borderRadius: BorderRadius.circular(AppRadius.lg),
-      child: InkWell(
-        onTap: onTap,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.lg),
-        child: Container(
-          width: 196,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: c.line),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                pack.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: c.text,
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                '${pack.exercises.length} 个动作 · 约 ${pack.estimatedMinutes} 分钟',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: c.muted,
-                  fontSize: 12,
-                  fontFeatures: AppTextStyles.tabular,
-                ),
-              ),
-              const Spacer(),
-              Align(
-                alignment: Alignment.centerRight,
-                child: GestureDetector(
-                  onTap: onStart,
-                  child: Text(
-                    '直接开练 ›',
-                    style: TextStyle(
-                      color: c.accent,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
+        side: BorderSide(color: c.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: width,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Semantics(
+                container: true,
+                child: InkWell(
+                  key: openKey,
+                  onTap: onTap,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          pack.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.text,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Flexible(
+                          child: Text(
+                            '${pack.exercises.length} 个动作 · 约 ${pack.estimatedMinutes} 分钟',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: c.muted,
+                              fontSize: 12,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+            Divider(height: 1, thickness: 1, color: c.line),
+            Semantics(
+              container: true,
+              child: InkWell(
+                key: startKey,
+                onTap: onStart,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        '直接开练 ›',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: onStart == null ? c.muted : c.accent,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

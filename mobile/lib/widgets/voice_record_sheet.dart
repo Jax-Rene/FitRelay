@@ -574,7 +574,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
                           : null,
                       style: FilledButton.styleFrom(
                         backgroundColor: c.accent,
-                        foregroundColor: Colors.white,
+                        foregroundColor: c.onAccent,
                       ),
                       child: const Text('完成并填入'),
                     ),

@@ -8,7 +8,6 @@ import '../../models/coach_memory.dart';
 import '../../models/exercise_preferences.dart';
 import '../../models/user_profile.dart';
 import '../../services/account_preferences.dart';
-import '../../services/api_client.dart';
 import '../../services/health_connect_service.dart';
 import '../../services/local_store.dart';
 import '../../services/update_service.dart';
@@ -56,6 +55,11 @@ class _AccountScreenState extends State<AccountScreen>
   HealthConnectStatus _healthStatus = HealthConnectStatus.unavailable;
   HealthSnapshot? _healthSnapshot;
   bool _syncingHealth = false;
+  bool _authorizingHealth = false;
+  bool _healthCloudSharingEnabled = false;
+  bool _savingHealthCloudSharing = false;
+  int _healthCloudSharingSeq = 0;
+  int _loadedAccountEpoch = AccountPreferences.currentEpoch;
   bool _weatherSyncEnabled = false;
   int _loadSeq = 0;
   bool _loggingOut = false;
@@ -71,12 +75,18 @@ class _AccountScreenState extends State<AccountScreen>
       _healthStatus.granted &&
       !_healthStatus.grantedAll;
 
+  bool get _isHealthPendingAccountConsent =>
+      _healthStatus.isAvailable &&
+      !_healthStatus.granted &&
+      _healthStatus.needsAccountConsent;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     FitRelayStore.revision.addListener(_handleStoreRevision);
     _load();
+    unawaited(_loadVersion());
   }
 
   @override
@@ -111,7 +121,12 @@ class _AccountScreenState extends State<AccountScreen>
       } catch (_) {
         status = HealthConnectStatus.unavailable;
       }
-      if (!mounted || _loggingOut || epoch != AccountPreferences.currentEpoch || requestSeq != _healthLoadSeq) return;
+      if (!mounted ||
+          _loggingOut ||
+          epoch != AccountPreferences.currentEpoch ||
+          requestSeq != _healthLoadSeq) {
+        return;
+      }
 
       if (!status.isAvailable || !status.granted) {
         setState(() {
@@ -122,14 +137,18 @@ class _AccountScreenState extends State<AccountScreen>
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                status.isAvailable
+                status.needsAccountConsent
+                    ? '本设备已开启健康权限，需确认允许当前账号读取'
+                    : status.isAvailable
                     ? '尚未开启健康数据读取权限'
                     : '当前设备暂不支持 Health Connect',
               ),
               action: status.isAvailable
                   ? SnackBarAction(
-                      label: '去授权',
-                      onPressed: _healthService.openSettings,
+                      label: status.needsAccountConsent ? '允许读取' : '去授权',
+                      onPressed: status.needsAccountConsent
+                          ? () => unawaited(_authorizeHealth())
+                          : () => unawaited(_healthService.openSettings()),
                     )
                   : null,
             ),
@@ -152,10 +171,16 @@ class _AccountScreenState extends State<AccountScreen>
       } catch (_) {
         snapshot = null;
       }
-      if (!mounted || _loggingOut || epoch != AccountPreferences.currentEpoch || requestSeq != _healthLoadSeq) return;
+      if (!mounted ||
+          _loggingOut ||
+          epoch != AccountPreferences.currentEpoch ||
+          requestSeq != _healthLoadSeq) {
+        return;
+      }
 
-      final freshSnapshot =
-          (snapshot != null && snapshot.hasAnyData) ? snapshot : null;
+      final freshSnapshot = (snapshot != null && snapshot.hasAnyData)
+          ? snapshot
+          : null;
       setState(() {
         _healthStatus = status;
         _healthSnapshot = freshSnapshot;
@@ -164,9 +189,7 @@ class _AccountScreenState extends State<AccountScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              freshSnapshot != null
-                  ? '已同步最新健康数据'
-                  : '暂时没有可读取的已授权健康记录',
+              freshSnapshot != null ? '已同步最新健康数据' : '暂时没有可读取的已授权健康记录',
             ),
           ),
         );
@@ -178,34 +201,94 @@ class _AccountScreenState extends State<AccountScreen>
     }
   }
 
+  // An unavailable version channel must not delay the privacy controls.
+  Future<void> _loadVersion() async {
+    final version = await _updateService.currentVersion();
+    if (mounted) setState(() => _versionLabel = version?.displayLabel ?? '开发版');
+  }
+
   Future<void> _load() async {
     if (_loggingOut) return;
     final epoch = AccountPreferences.currentEpoch;
     final requestSeq = ++_loadSeq;
+    final sharingSeq = _healthCloudSharingSeq;
     final healthFuture = _refreshHealthData();
     final results = await Future.wait([
       _store.loadProfile(),
       _store.loadMemories(),
       SharedPreferences.getInstance(),
-      _updateService.currentVersion(),
       _store.loadExercisePreferences(),
       _store.loadCoursePacks(),
       _store.loadWeatherSyncEnabled(),
+      _store.loadHealthCloudSharingEnabled(),
     ]);
-    if (!mounted || _loggingOut || epoch != AccountPreferences.currentEpoch || requestSeq != _loadSeq) return;
+    if (!mounted ||
+        _loggingOut ||
+        epoch != AccountPreferences.currentEpoch ||
+        requestSeq != _loadSeq) {
+      return;
+    }
     final prefs = results[2] as SharedPreferences;
-    final version = results[3] as AppVersionInfo?;
     final masked = prefs.getString(AccountIdentity.keyHint) ?? '已登录';
     setState(() {
+      final accountChanged = epoch != _loadedAccountEpoch;
+      _loadedAccountEpoch = epoch;
       _profile = results[0] as UserProfile;
       _memories = results[1] as List<CoachMemory>;
       _maskedApiKey = masked;
-      _versionLabel = version?.displayLabel ?? '开发版';
-      _exercisePrefs = results[4] as ExercisePreferences;
-      _coursePackCount = (results[5] as List).length;
-      _weatherSyncEnabled = results[6] as bool;
+      _exercisePrefs = results[3] as ExercisePreferences;
+      _coursePackCount = (results[4] as List).length;
+      _weatherSyncEnabled = results[5] as bool;
+      if (accountChanged ||
+          (!_savingHealthCloudSharing &&
+              sharingSeq == _healthCloudSharingSeq)) {
+        _healthCloudSharingEnabled = results[6] as bool;
+      }
     });
     await healthFuture;
+  }
+
+  Future<void> _toggleHealthCloudSharing(bool next) async {
+    if (_loggingOut || _savingHealthCloudSharing) return;
+    final epoch = _loadedAccountEpoch;
+    if (epoch != AccountPreferences.currentEpoch) {
+      unawaited(_load());
+      return;
+    }
+    AppHaptics.selection();
+    _savingHealthCloudSharing = true;
+    final opSeq = ++_healthCloudSharingSeq;
+    try {
+      var saved = false;
+      try {
+        saved = await _store.saveHealthCloudSharingEnabled(
+          next,
+          expectedEpoch: epoch,
+        );
+      } catch (_) {}
+      if (!mounted || _loggingOut) return;
+      if (epoch != AccountPreferences.currentEpoch) {
+        unawaited(_load());
+        return;
+      }
+      if (saved) {
+        setState(() => _healthCloudSharingEnabled = next);
+        return;
+      }
+      var persisted = _healthCloudSharingEnabled;
+      try {
+        persisted = await _store.loadHealthCloudSharingEnabled();
+      } catch (_) {}
+      if (!mounted || _loggingOut || epoch != AccountPreferences.currentEpoch) {
+        return;
+      }
+      setState(() => _healthCloudSharingEnabled = persisted);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('设置保存失败，请重试')));
+    } finally {
+      if (opSeq == _healthCloudSharingSeq) _savingHealthCloudSharing = false;
+    }
   }
 
   Future<void> _toggleWeatherSync(bool next) async {
@@ -219,27 +302,25 @@ class _AccountScreenState extends State<AccountScreen>
       MaterialPageRoute(
         builder: (_) => _AdvancedConnectionScreen(
           maskedApiKey: _maskedApiKey,
-          baseUrl: ApiClient.productionBaseUrl,
+          baseUrl: _updateService.baseUrl,
         ),
       ),
     );
   }
 
   Future<void> _authorizeHealth() async {
-    final granted = await _healthService.requestPermissions();
-    if (!mounted) return;
-    await _refreshHealthData();
-    if (!mounted) return;
-    if (!granted && !_healthStatus.granted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('尚未开启健康数据读取权限'),
-          action: SnackBarAction(
-            label: '去授权',
-            onPressed: _healthService.openSettings,
-          ),
-        ),
+    if (_authorizingHealth || _loggingOut) return;
+    _authorizingHealth = true;
+    try {
+      await authorizeHealthConnectWithConsent(
+        context: context,
+        healthService: _healthService,
+        onRefresh: _refreshHealthData,
+        getCurrentStatus: () => _healthStatus,
+        isStale: () => _loggingOut,
       );
+    } finally {
+      _authorizingHealth = false;
     }
   }
 
@@ -255,9 +336,9 @@ class _AccountScreenState extends State<AccountScreen>
       final result = await _updateService.checkForUpdate(ignoreSkipped: true);
       if (!mounted) return;
       if (result == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前环境暂不支持自动检查更新')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('当前环境暂不支持自动检查更新')));
         return;
       }
       if (result.hasUpdate) {
@@ -410,12 +491,14 @@ class _AccountScreenState extends State<AccountScreen>
                   const SizedBox(height: 16),
                   FilledButton(
                     onPressed: () {
-                      final height = (int.tryParse(heightController.text) ??
-                              current.heightCm)
-                          .clamp(120, 220);
-                      final weight = (int.tryParse(weightController.text) ??
-                              current.weightKg)
-                          .clamp(35, 200);
+                      final height =
+                          (int.tryParse(heightController.text) ??
+                                  current.heightCm)
+                              .clamp(120, 220);
+                      final weight =
+                          (int.tryParse(weightController.text) ??
+                                  current.weightKg)
+                              .clamp(35, 200);
                       Navigator.pop(
                         sheetContext,
                         current.copyWith(
@@ -428,8 +511,9 @@ class _AccountScreenState extends State<AccountScreen>
                           spokenIntroduction: noteController.text.trim().isEmpty
                               ? null
                               : noteController.text.trim(),
-                          clearSpokenIntroduction:
-                              noteController.text.trim().isEmpty,
+                          clearSpokenIntroduction: noteController.text
+                              .trim()
+                              .isEmpty,
                         ),
                       );
                     },
@@ -553,9 +637,9 @@ class _AccountScreenState extends State<AccountScreen>
               if (!dialogContext.mounted) return;
               Navigator.pop(dialogContext);
               if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('训练数据已复制到剪贴板')),
-              );
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('训练数据已复制到剪贴板')));
             },
             child: const Text('复制内容'),
           ),
@@ -577,10 +661,7 @@ class _AccountScreenState extends State<AccountScreen>
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(
-              '确认清空',
-              style: TextStyle(color: context.colors.danger),
-            ),
+            child: Text('确认清空', style: TextStyle(color: context.colors.danger)),
           ),
         ],
       ),
@@ -589,9 +670,9 @@ class _AccountScreenState extends State<AccountScreen>
     await _store.clearAllData(keepLogin: true);
     await _load();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已清空训练数据')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('已清空训练数据')));
   }
 
   ({String label, Color fg, Color bg}) _healthBadge(BuildContext context) {
@@ -602,6 +683,9 @@ class _AccountScreenState extends State<AccountScreen>
     if (_healthStatus.availability ==
         HealthConnectAvailability.updateRequired) {
       return (label: '需更新', fg: c.amber, bg: c.amberSoft);
+    }
+    if (_isHealthPendingAccountConsent) {
+      return (label: '待当前账号确认', fg: c.amber, bg: c.amberSoft);
     }
     if (!_healthStatus.granted) {
       return (label: '未授权', fg: c.muted, bg: c.panelSoft);
@@ -620,13 +704,15 @@ class _AccountScreenState extends State<AccountScreen>
         HealthConnectAvailability.updateRequired) {
       return '需要更新 Health Connect 应用以启用同步';
     }
+    if (_isHealthPendingAccountConsent) {
+      return '本设备已授予系统健康权限，但当前账号尚未开启读取；确认后仅同步当前已授权数据';
+    }
     if (!_healthStatus.granted) {
       return '未开启读取权限。授权后可同步睡眠、运动、步数与静息心率';
     }
     final snapshot = _healthSnapshot;
     final parts = <String>[
-      if (snapshot?.sleep != null)
-        '睡眠 ${snapshot!.sleep!.formattedDuration}',
+      if (snapshot?.sleep != null) '睡眠 ${snapshot!.sleep!.formattedDuration}',
       if (snapshot != null && snapshot.workoutsLast7DaysCount > 0)
         '近 7 天运动 ${snapshot.workoutsLast7DaysCount} 次',
       if (snapshot?.stepsToday != null) '今日 ${snapshot!.stepsToday} 步',
@@ -643,9 +729,25 @@ class _AccountScreenState extends State<AccountScreen>
     return parts.isEmpty ? '已授权，暂无近期可读取记录' : parts.join(' · ');
   }
 
+  String _healthCloudSharingSubtitle() {
+    const detail =
+        '随练服务器及 AI 服务会收到已授权的睡眠、运动统计、步数、静息心率、活动热量摘要，不含运动名称，用于教练问候与训练计划。';
+    if (!_healthCloudSharingEnabled) return '已关闭，健康数据仅在本机使用。开启后，$detail';
+    if (_healthStatus.isAvailable && _healthStatus.granted) {
+      return '已开启，$detail';
+    }
+    final reason = !_healthStatus.isAvailable
+        ? '当前设备无法使用 Health Connect'
+        : _isHealthPendingAccountConsent
+        ? '当前账号尚未确认健康读取权限'
+        : '尚未完成当前账号健康授权';
+    return '已开启，暂未生效。$reason，暂不发送。生效后，$detail';
+  }
+
   @override
   Widget build(BuildContext context) {
     final profile = _profile;
+    final c = context.colors;
     return Scaffold(
       appBar: AppBar(title: const Text('个人中心')),
       body: SafeArea(
@@ -853,7 +955,11 @@ class _AccountScreenState extends State<AccountScreen>
                                       foregroundColor: AppColors.obsidian,
                                       minimumSize: const Size.fromHeight(44),
                                     ),
-                                    child: const Text('授权读取健康数据'),
+                                    child: Text(
+                                      _isHealthPendingAccountConsent
+                                          ? '允许当前账号读取'
+                                          : '授权读取健康数据',
+                                    ),
                                   ),
                                 ),
                               ),
@@ -887,6 +993,54 @@ class _AccountScreenState extends State<AccountScreen>
                             ),
                           ),
                         ],
+                        const SizedBox(height: 12),
+                        Divider(height: 1, color: context.colors.line),
+                        SwitchListTile(
+                          key: const ValueKey('health_cloud_sharing_switch'),
+                          contentPadding: EdgeInsets.zero,
+                          thumbColor: WidgetStateProperty.resolveWith((s) {
+                            final base = s.contains(WidgetState.selected)
+                                ? c.onAccent
+                                : c.textSecondary;
+                            return s.contains(WidgetState.disabled)
+                                ? base.withValues(alpha: 0.5)
+                                : base;
+                          }),
+                          trackColor: WidgetStateProperty.resolveWith(
+                            (s) => s.contains(WidgetState.selected)
+                                ? (s.contains(WidgetState.disabled)
+                                      ? c.accent.withValues(alpha: 0.45)
+                                      : c.accent)
+                                : c.panelSoft,
+                          ),
+                          trackOutlineColor: WidgetStateProperty.resolveWith(
+                            (s) => s.contains(WidgetState.selected)
+                                ? Colors.transparent
+                                : (s.contains(WidgetState.disabled)
+                                      ? c.muted.withValues(alpha: 0.5)
+                                      : c.muted),
+                          ),
+                          title: Text(
+                            '让在线教练参考健康摘要',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: c.text,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _healthCloudSharingSubtitle(),
+                            style: TextStyle(
+                              color: c.muted,
+                              fontSize: 12,
+                              height: 1.4,
+                            ),
+                          ),
+                          value: _healthCloudSharingEnabled,
+                          onChanged: _loggingOut
+                              ? null
+                              : _toggleHealthCloudSharing,
+                        ),
                       ],
                     ),
                   ),
@@ -1240,7 +1394,8 @@ class _AccountScreenState extends State<AccountScreen>
                   Divider(height: 1, color: context.colors.line),
                   const _SettingsRow(
                     title: '隐私说明',
-                    subtitle: '位置仅用于获取本地天气；健康数据仅只读用于调整建议；语音仅用于即时转写，不保存录音',
+                    subtitle:
+                        '开启本地天气参考后才会获取位置。健康数据默认仅在本机使用。开启在线健康摘要后，随练服务器及 AI 服务会收到不含运动名称的摘要。语音仅用于即时转写，不保存录音。',
                   ),
                   Divider(height: 1, color: context.colors.line),
                 ],
@@ -1255,9 +1410,9 @@ class _AccountScreenState extends State<AccountScreen>
                       try {
                         await widget.onLogout();
                         if (context.mounted) {
-                          Navigator.of(context).popUntil(
-                            (route) => route.isFirst,
-                          );
+                          Navigator.of(
+                            context,
+                          ).popUntil((route) => route.isFirst);
                         }
                       } finally {
                         if (mounted) {
@@ -1364,10 +1519,7 @@ class _SettingsRow extends StatelessWidget {
                 fontFeatures: AppTextStyles.tabular,
               ),
             ),
-          if (trailing != null) ...[
-            const SizedBox(width: 8),
-            trailing!,
-          ],
+          if (trailing != null) ...[const SizedBox(width: 8), trailing!],
         ],
       ),
     );

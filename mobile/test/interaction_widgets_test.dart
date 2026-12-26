@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/history/history_screen.dart';
@@ -11,6 +12,14 @@ import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/services/update_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 import 'package:suilian_ai/widgets/interaction_widgets.dart';
+
+double _contrastRatio(Color a, Color b) {
+  final l1 = a.computeLuminance();
+  final l2 = b.computeLuminance();
+  final lighter = l1 > l2 ? l1 : l2;
+  final darker = l1 > l2 ? l2 : l1;
+  return (lighter + 0.05) / (darker + 0.05);
+}
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -102,6 +111,43 @@ void main() {
       await tester.pump();
       expect(rmCalls, 1);
     });
+
+    testWidgets(
+      'uses AA-contrasting foreground on orange surfaces in dark and light themes',
+      (tester) async {
+        for (final theme in [AppTheme.dark, AppTheme.light]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: CompletionFeedbackButton(
+                    label: '完成动作',
+                    onPressed: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final material = tester.widget<Material>(
+            find.descendant(
+              of: find.byType(CompletionFeedbackButton),
+              matching: find.byType(Material),
+            ),
+          );
+          final text = tester.widget<Text>(find.text('完成动作'));
+          expect(material.color, isNotNull);
+          expect(text.style?.color, isNotNull);
+          expect(
+            _contrastRatio(material.color!, text.style!.color!),
+            greaterThanOrEqualTo(4.5),
+          );
+        }
+      },
+    );
   });
 
   group('2. Linked Check-off in WorkoutScreen', () {
@@ -357,5 +403,156 @@ void main() {
         expect(tester.takeException(), isNull);
       }
     });
+  });
+
+  group('7. SlideToStartButton', () {
+    testWidgets(
+      'meets AA contrast, exposes Semantics enabled/onTap, prevents double fire, and resets after cancel',
+      (tester) async {
+        var triggers = 0;
+
+        for (final theme in [AppTheme.dark, AppTheme.light]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: SlideToStartButton(
+                    label: '开始训练  →',
+                    hint: '滑动或点击开始  →',
+                    enabled: true,
+                    onTrigger: () => triggers++,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final track = tester.widget<Container>(
+            find
+                .descendant(
+                  of: find.byType(SlideToStartButton),
+                  matching: find.byType(Container),
+                )
+                .first,
+          );
+          final bg = (track.decoration as BoxDecoration?)?.color;
+          final label = tester.widget<Text>(find.text('开始训练  →'));
+          expect(bg, isNotNull);
+          expect(label.style?.color, isNotNull);
+          expect(
+            _contrastRatio(bg!, label.style!.color!),
+            greaterThanOrEqualTo(4.5),
+          );
+        }
+
+        // Enabled semantics include button, enabled state, and tap action.
+        final enabledNode = tester.getSemantics(
+          find.bySemanticsLabel('开始训练  →'),
+        );
+        expect(
+          enabledNode,
+          matchesSemantics(
+            label: '开始训练  →',
+            isButton: true,
+            hasEnabledState: true,
+            isEnabled: true,
+            hasTapAction: true,
+          ),
+        );
+
+        // Semantics tap fires once; rapid pointer tap during cooldown does not double fire.
+        enabledNode.owner!.performAction(
+          enabledNode.id,
+          SemanticsAction.tap,
+        );
+        await tester.pump();
+        expect(triggers, 1);
+
+        await tester.tap(find.byType(SlideToStartButton));
+        await tester.pump();
+        expect(triggers, 1);
+
+        await tester.pump(const Duration(milliseconds: 400));
+
+        // Partial drag followed by cancel resets thumb and label opacity without firing.
+        final rect = tester.getRect(find.byType(SlideToStartButton));
+        final cancelGesture = await tester.startGesture(
+          Offset(rect.left + 24, rect.center.dy),
+        );
+        await cancelGesture.moveBy(const Offset(30, 0));
+        await tester.pump();
+        await cancelGesture.moveBy(const Offset(80, 0));
+        await tester.pump();
+        expect(find.byIcon(Icons.arrow_forward_rounded), findsOneWidget);
+
+        await cancelGesture.cancel();
+        await tester.pump();
+        expect(find.byIcon(Icons.arrow_forward_rounded), findsNothing);
+        final resetOpacity = tester.widget<Opacity>(
+          find.descendant(
+            of: find.byType(SlideToStartButton),
+            matching: find.byType(Opacity),
+          ),
+        );
+        expect(resetOpacity.opacity, 1.0);
+        expect(triggers, 1);
+
+        // Full swipe triggers once and prevents immediate double fire on tap.
+        final swipeGesture = await tester.startGesture(
+          Offset(rect.left + 24, rect.center.dy),
+        );
+        await swipeGesture.moveBy(const Offset(30, 0));
+        await tester.pump();
+        await swipeGesture.moveBy(Offset(rect.width * 0.9, 0));
+        await tester.pump();
+        await swipeGesture.up();
+        await tester.pump();
+        expect(triggers, 2);
+
+        await tester.tap(find.byType(SlideToStartButton));
+        await tester.pump();
+        expect(triggers, 2);
+        await tester.pump(const Duration(milliseconds: 400));
+
+        // Disabled semantics expose disabled state without tap action and ignore input.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark,
+            home: Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.all(20),
+                child: SlideToStartButton(
+                  label: '开始训练  →',
+                  hint: '滑动或点击开始  →',
+                  enabled: false,
+                  onTrigger: () => triggers++,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final disabledNode = tester.getSemantics(
+          find.bySemanticsLabel('开始训练  →'),
+        );
+        expect(
+          disabledNode,
+          matchesSemantics(
+            label: '开始训练  →',
+            isButton: true,
+            hasEnabledState: true,
+            isEnabled: false,
+            hasTapAction: false,
+          ),
+        );
+        await tester.tap(find.byType(SlideToStartButton));
+        await tester.pump();
+        expect(triggers, 2);
+      },
+    );
   });
 }

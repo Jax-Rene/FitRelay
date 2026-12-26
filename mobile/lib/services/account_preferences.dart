@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'api_client.dart';
 import 'credential_store.dart';
 
 /// Storage mode resolved for the current account session.
@@ -148,6 +147,7 @@ class AccountPreferences {
     // Health Connect cache
     'health_connect_summary_v1',
     'health_connect_consent_v1',
+    'health_cloud_sharing_enabled_v1',
   ];
 
   static int _sessionEpoch = 0;
@@ -208,14 +208,17 @@ class AccountPreferences {
   /// Restores the persisted session at app startup.
   ///
   /// - If a user is already signed in (`local_session_active == true`),
-  ///   resolves their opaque account ID and migrates any unprefixed legacy
-  ///   keys into that account's namespace (active upgrade).
+  ///   enforces [expectedOrigin] (or [defaultOrigin] when provided) using
+  ///   normalized origin semantics, resolves their opaque account ID, and
+  ///   migrates any unprefixed legacy keys into that account's namespace
+  ///   (active upgrade). Fails closed if origin/scope cannot be established.
   /// - If signed out, quarantines any unprefixed orphaned legacy keys into
   ///   the non-destructive `legacy_unowned_v1__` archive so future sign-ins
   ///   never inherit or lose unowned history.
   static Future<AccountPreferences> restoreSession(
     SharedPreferences prefs, {
-    String defaultOrigin = ApiClient.productionBaseUrl,
+    String? expectedOrigin,
+    String? defaultOrigin,
     CredentialStore? credentialStore,
   }) async {
     final store = credentialStore ?? CredentialStore.instance;
@@ -230,7 +233,35 @@ class AccountPreferences {
       );
     }
 
-    final credential = await store.readToken(prefs);
+    final rawExpectedOrigin = expectedOrigin ?? defaultOrigin;
+    final normalizedExpectedOrigin = rawExpectedOrigin == null
+        ? null
+        : CredentialStore.normalizeOrigin(rawExpectedOrigin);
+    final storedOrigin =
+        prefs.getString(CredentialStore.prefKeyOrigin)?.trim() ?? '';
+    final normalizedStoredOrigin = CredentialStore.normalizeOrigin(
+      storedOrigin,
+    );
+    // Fail closed if persisted origin is missing or does not match the
+    // expected server origin under normalized origin semantics.
+    if (normalizedStoredOrigin.isEmpty ||
+        (rawExpectedOrigin != null &&
+            (normalizedExpectedOrigin == null ||
+                normalizedExpectedOrigin.isEmpty ||
+                normalizedStoredOrigin != normalizedExpectedOrigin))) {
+      await _finalizeSignedOutRestore(prefs, credentialStore: store);
+      return AccountPreferences._(
+        prefs: prefs,
+        mode: AccountStorageMode.signedOut,
+        accountId: null,
+        epoch: _sessionEpoch,
+      );
+    }
+
+    final credential = await store.readToken(
+      prefs,
+      expectedOrigin: rawExpectedOrigin ?? storedOrigin,
+    );
     if (credential.status == CredentialReadStatus.storageError) {
       // Fail closed to signed-out UI on secure storage plugin failure without
       // crashing startup or wiping/quarantining persisted user data.
@@ -267,11 +298,7 @@ class AccountPreferences {
     final existingActiveId = prefs.getString(
       AccountIdentity.activeAccountIdPrefKey,
     );
-    final storedOrigin = prefs.getString('access_token_origin')?.trim();
-    final effectiveOrigin =
-        (storedOrigin != null && storedOrigin.isNotEmpty)
-            ? storedOrigin
-            : defaultOrigin;
+    final effectiveOrigin = storedOrigin;
     final savedKey = prefs.getString('saved_api_key')?.trim();
 
     final String targetId;
@@ -318,6 +345,51 @@ class AccountPreferences {
       accountId: targetId,
       epoch: epoch,
     );
+  }
+
+  /// Attributes unprefixed legacy account-scoped keys to their provable owner
+  /// namespace before a login overwrites legacy ownership context.
+  ///
+  /// Only migrates when an active pre-isolation legacy session is still
+  /// present (`local_session_active == true`, no `active_account_id_v1`) with
+  /// a non-empty `saved_api_key`, a credential marker, and a stored origin
+  /// matching [expectedOrigin]. Otherwise returns `null` so [activateForLogin]
+  /// quarantines any unknown-ownership legacy keys.
+  static Future<String?> attributeProvablyOwnedLegacyData(
+    SharedPreferences prefs, {
+    required String expectedOrigin,
+  }) async {
+    if (prefs.getBool('local_session_active') != true) return null;
+    final existingActiveId = prefs.getString(
+      AccountIdentity.activeAccountIdPrefKey,
+    );
+    if (existingActiveId != null && existingActiveId.isNotEmpty) return null;
+
+    final savedKey = prefs.getString('saved_api_key')?.trim();
+    if (savedKey == null || savedKey.isEmpty) return null;
+    if (!CredentialStore.hasCredentialMarker(prefs)) return null;
+
+    final storedOrigin =
+        prefs.getString(CredentialStore.prefKeyOrigin)?.trim() ?? '';
+    final normalizedStoredOrigin = CredentialStore.normalizeOrigin(
+      storedOrigin,
+    );
+    final normalizedExpectedOrigin = CredentialStore.normalizeOrigin(
+      expectedOrigin,
+    );
+    if (normalizedStoredOrigin.isEmpty ||
+        normalizedExpectedOrigin.isEmpty ||
+        normalizedStoredOrigin != normalizedExpectedOrigin) {
+      return null;
+    }
+
+    final ownerId = AccountIdentity.deriveId(
+      origin: storedOrigin,
+      apiKey: savedKey,
+    );
+    await _migrateLegacyKeysToAccount(prefs, ownerId);
+    await prefs.remove('saved_api_key');
+    return ownerId;
   }
 
   /// Activates the scoped storage namespace for a freshly authenticated user.
