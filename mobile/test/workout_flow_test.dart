@@ -902,6 +902,396 @@ void main() {
   );
 
   testWidgets(
+    'completed slot blocks repeat tap/long-press, navigates to next pending exercise, and +1 set logs set 2 once',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FitRelayStore();
+      final plan = WorkoutPlan.fromJson({
+        'exercises': [
+          <String, dynamic>{
+            'exercise_slug': 'leg_press',
+            'sets': 1,
+            'rest_seconds': 0,
+            'suggested_load_kg': 10,
+          },
+          <String, dynamic>{
+            'exercise_slug': 'machine_leg_curl',
+            'sets': 4,
+            'rest_seconds': 0,
+            'suggested_load_kg': 30,
+          },
+        ],
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(plan: plan, store: store),
+        ),
+      );
+      await tester.pump();
+
+      // Complete 1/1 leg press -> auto-advances to seated leg curl without stale reaction text.
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('坐姿腿弯举'), findsOneWidget);
+      expect(find.text('第 1 组 / 共 4 组'), findsOneWidget);
+      expect(find.textContaining('准备第二组'), findsNothing);
+
+      // Return to completed leg press via exercise list.
+      await tester.tap(find.text('全部'));
+      await tester.pumpAndSettle();
+      expect(find.text('全部动作 · 1/5 组'), findsOneWidget);
+      expect(find.text('已完成 1 / 1 组 · 10 kg'), findsOneWidget);
+      await tester.tap(
+        find.descendant(of: find.byType(ListTile), matching: find.text('腿举')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('已完成 1 / 1 组'), findsOneWidget);
+      expect(find.text('已完成 · 继续训练'), findsOneWidget);
+      expect(find.byIcon(Icons.arrow_forward_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.check_rounded), findsNothing);
+
+      // Long-pressing a completed slot must not open effort picker or double-log.
+      await tester.longPress(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('这组体感如何？'), findsNothing);
+      var saved = await store.loadActiveSession();
+      expect(saved?.completedSets, 1);
+      expect(saved?.completedSetLogs.length, 1);
+      expect(saved?.completedSetsBySlot?[0], 1);
+      expect(saved?.completedSetLogs.single.setIndex, 1);
+
+      // Short-tapping a completed slot navigates to the next pending exercise without logging.
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('坐姿腿弯举'), findsOneWidget);
+      expect(find.text('第 1 组 / 共 4 组'), findsOneWidget);
+      saved = await store.loadActiveSession();
+      expect(saved?.completedSets, 1);
+      expect(saved?.completedSetLogs.length, 1);
+      expect(saved?.completedSetsBySlot?[0], 1);
+
+      // Return to completed leg press and manually add one set (1/1 -> 2/2).
+      await tester.tap(find.text('全部'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: find.byType(ListTile), matching: find.text('腿举')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('调整'));
+      await tester.pumpAndSettle();
+      expect(find.text('已完成 1/1 组，可加一组继续'), findsOneWidget);
+      expect(find.text('− 减一组'), findsNothing);
+      expect(find.text('跳过本动作'), findsNothing);
+
+      await tester.tap(find.text('＋ 加一组（现 1 组）'));
+      await tester.pumpAndSettle();
+      expect(find.text('第 2 组 / 共 2 组'), findsOneWidget);
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+
+      // Completing the added set logs setIndex 2 exactly once and returns to seated leg curl.
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('坐姿腿弯举'), findsOneWidget);
+      saved = await store.loadActiveSession();
+      expect(saved?.completedSets, 2);
+      expect(saved?.completedSetsBySlot?[0], 2);
+      expect(
+        saved?.completedSetLogs
+            .map((log) => (log.exerciseSlug, log.setIndex))
+            .toList(),
+        [('leg_press', 1), ('leg_press', 2)],
+      );
+
+      // Returning again shows 2/2 completed and does not log a third set.
+      await tester.tap(find.text('全部'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: find.byType(ListTile), matching: find.text('腿举')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已完成 2 / 2 组'), findsOneWidget);
+      expect(find.text('已完成 · 继续训练'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('坐姿腿弯举'), findsOneWidget);
+      expect((await store.loadActiveSession())?.completedSets, 2);
+    },
+  );
+
+  testWidgets(
+    'out-of-order last exercise returns to earlier unfinished slot and honors skipped slots',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FitRelayStore();
+      final offlineApi = ApiClient(
+        baseUrl: 'https://offline.fitrelay.test',
+        store: store,
+        client: MockClient((_) async => http.Response('{}', 503)),
+      );
+      final plan = WorkoutPlan.fromJson({
+        'exercises': [
+          <String, dynamic>{
+            'exercise_slug': 'leg_press',
+            'sets': 1,
+            'rest_seconds': 0,
+            'suggested_load_kg': 40,
+          },
+          <String, dynamic>{
+            'exercise_slug': 'machine_chest_press',
+            'sets': 1,
+            'rest_seconds': 0,
+            'suggested_load_kg': 30,
+          },
+          <String, dynamic>{
+            'exercise_slug': 'machine_leg_curl',
+            'sets': 1,
+            'rest_seconds': 0,
+            'suggested_load_kg': 25,
+          },
+        ],
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(plan: plan, store: store, apiClient: offlineApi),
+        ),
+      );
+      await tester.pump();
+
+      // Explicitly skip the middle exercise, landing on the last exercise.
+      await tester.tap(find.text('全部'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: find.byType(ListTile), matching: find.text('器械推胸')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('调整'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('跳过本动作'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('坐姿腿弯举'), findsOneWidget);
+      expect(find.text('完成最后一组'), findsNothing);
+
+      // Completing the last exercise cycles back to unfinished slot 0 instead of auto-finishing.
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.byType(SummaryScreen), findsNothing);
+      expect(find.text('腿举'), findsOneWidget);
+      expect(find.text('第 1 组 / 共 1 组'), findsOneWidget);
+      expect(find.text('完成最后一组'), findsOneWidget);
+
+      final saved = await store.loadActiveSession();
+      expect(saved?.completedSets, 1);
+      expect(saved?.completedSetLogs.single.exerciseSlug, 'machine_leg_curl');
+      expect(saved?.completedSetLogs.single.setIndex, 1);
+      expect(saved?.skippedExerciseIndices, contains(1));
+      expect(saved?.skippedExerciseIndices, isNot(contains(2)));
+
+      // Finishing slot 0 ends the workout without forcing the explicitly skipped slot 1.
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.byType(SummaryScreen), findsOneWidget);
+      expect(
+        tester.widget<SummaryScreen>(find.byType(SummaryScreen)).completedSets,
+        2,
+      );
+    },
+  );
+
+  testWidgets(
+    'resumed completed slot requires explicit finish confirmation and never double-logs',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FitRelayStore();
+      final offlineApi = ApiClient(
+        baseUrl: 'https://offline.fitrelay.test',
+        store: store,
+        client: MockClient((_) async => http.Response('{}', 503)),
+      );
+      final plan = WorkoutPlan.fromJson({
+        'exercises': [
+          <String, dynamic>{
+            'exercise_slug': 'leg_press',
+            'sets': 1,
+            'rest_seconds': 0,
+            'suggested_load_kg': 20,
+          },
+        ],
+      });
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final resumed = ActiveWorkoutSession(
+        sessionId: 'completed_cache_sess',
+        plan: plan,
+        startedAtMs: nowMs - 300000,
+        currentExerciseIndex: 0,
+        perExerciseSetIndex: const {0: 2},
+        completedSetsBySlot: const {0: 1},
+        perExerciseLoadKg: const {0: 20},
+        perExerciseReps: const {0: 12},
+        perExerciseRestSeconds: const {0: 0},
+        completedSetLogs: [
+          CompletedSetLog(
+            exerciseSlug: 'leg_press',
+            exerciseName: '腿举',
+            setIndex: 1,
+            loadKg: 20,
+            reps: 12,
+            completedAtMs: nowMs - 60000,
+          ),
+        ],
+        skippedExerciseIndices: const [0],
+        updatedAtMs: nowMs,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(
+            plan: plan,
+            resumeSession: resumed,
+            store: store,
+            apiClient: offlineApi,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('已完成 1 / 1 组'), findsOneWidget);
+      expect(find.text('第 2 组 / 共 1 组'), findsNothing);
+      expect(find.text('已完成 · 结束训练'), findsOneWidget);
+      expect(find.byIcon(Icons.arrow_forward_rounded), findsOneWidget);
+
+      await tester.longPress(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('这组体感如何？'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('结束本次训练？'), findsOneWidget);
+
+      await tester.tap(find.text('继续查看'));
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutScreen), findsOneWidget);
+      final saved = await store.loadActiveSession();
+      expect(saved?.completedSets, 1);
+      expect(saved?.completedSetLogs.length, 1);
+      expect(saved?.skippedExerciseIndices, isEmpty);
+
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存并结束'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SummaryScreen), findsOneWidget);
+      expect(
+        tester.widget<SummaryScreen>(find.byType(SummaryScreen)).completedSets,
+        1,
+      );
+    },
+  );
+
+  testWidgets(
+    'duplicate slugs stay isolated by slot and completed cardio shows clear duration state',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FitRelayStore();
+      final plan = WorkoutPlan.fromJson({
+        'exercises': [
+          <String, dynamic>{
+            'item_id': 'slot_1',
+            'exercise_slug': 'leg_press',
+            'sets': 1,
+            'rest_seconds': 0,
+            'suggested_load_kg': 50,
+          },
+          <String, dynamic>{
+            'item_id': 'slot_2',
+            'exercise_slug': 'leg_press',
+            'sets': 1,
+            'rest_seconds': 0,
+            'suggested_load_kg': 50,
+          },
+          <String, dynamic>{
+            'item_id': 'slot_3',
+            'exercise_slug': 'incline_treadmill_walk',
+            'name': '跑步机快走',
+            'block_type': 'cardio',
+            'target_duration_seconds': 900,
+          },
+        ],
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(plan: plan, store: store),
+        ),
+      );
+      await tester.pump();
+
+      // Completing slot 0 advances to slot 1 (same slug, still pending).
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('腿举 · 2/3'), findsOneWidget);
+      expect(find.text('第 1 组 / 共 1 组'), findsOneWidget);
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+
+      // Jump to cardio slot 2 and complete it -> cycles back to pending slot 1.
+      await tester.tap(find.text('全部'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ListTile),
+          matching: find.text('跑步机快走'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('有氧 · 15 分钟'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('腿举 · 2/3'), findsOneWidget);
+
+      // Return to completed cardio slot 2 and verify clear state & adjust sheet.
+      await tester.tap(find.text('全部'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ListTile),
+          matching: find.text('跑步机快走'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已完成 · 15 分钟'), findsOneWidget);
+      expect(find.text('已完成 · 继续训练'), findsOneWidget);
+      expect(find.byIcon(Icons.arrow_forward_rounded), findsOneWidget);
+
+      await tester.tap(find.text('调整'));
+      await tester.pumpAndSettle();
+      expect(find.text('本项有氧已完成（15 分钟）'), findsOneWidget);
+      expect(find.textContaining('＋ 加一组'), findsNothing);
+      expect(find.text('− 减一组'), findsNothing);
+      expect(find.text('跳过本动作'), findsNothing);
+
+      final saved = await store.loadActiveSession();
+      expect(saved?.completedSets, 2);
+      expect(saved?.completedSetsBySlot?[0], 1);
+      expect(saved?.completedSetsBySlot?[1], isNull);
+      expect(saved?.completedSetsBySlot?[2], 1);
+    },
+  );
+
+  testWidgets(
     'blocked cardio manual replacement in workout is rejected without logging',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(430, 900));
