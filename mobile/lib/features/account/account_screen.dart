@@ -100,6 +100,20 @@ class _AccountScreenState extends State<AccountScreen>
     if (mounted) _load();
   }
 
+  bool _tabActive = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    final becameActive = active && !_tabActive;
+    _tabActive = active;
+    // Permissions or per-account consent can change in a different tab.
+    if (becameActive) {
+      unawaited(_refreshHealthData());
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {

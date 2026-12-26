@@ -1,0 +1,1010 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/features/workout/workout_screen.dart';
+import 'package:suilian_ai/models/exercise_catalog.dart';
+import 'package:suilian_ai/models/exercise_preferences.dart';
+import 'package:suilian_ai/models/workout_plan.dart';
+import 'package:suilian_ai/models/workout_record.dart';
+import 'package:suilian_ai/services/active_workout_coordinator.dart';
+import 'package:suilian_ai/services/api_client.dart';
+import 'package:suilian_ai/services/live_adjustment.dart';
+import 'package:suilian_ai/services/local_store.dart';
+import 'package:suilian_ai/theme/app_theme.dart';
+
+Set<String> _dislikedAllNonKneeExcept(Set<String> keepSlugs) {
+  final allSlugs = <String>{
+    ...exerciseNames.keys,
+    ...exerciseCatalog.map((e) => e.slug),
+  };
+  return allSlugs
+      .where(
+        (slug) =>
+            !riskTagsForSlug(slug).contains('knee_stress') &&
+            !keepSlugs.contains(slug),
+      )
+      .toSet();
+}
+
+ApiClient _offlineApiClient(FitRelayStore store) => ApiClient(
+  baseUrl: 'https://api.test',
+  store: store,
+  client: MockClient((_) async => http.Response('{}', 503)),
+);
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    ActiveWorkoutCoordinator.instance.resetForTest();
+  });
+
+  group('WorkoutScreen live adjustment slot remapping', () {
+    testWidgets(
+      'dropping leading blocked exercise preserves shifted completed state and focuses next uncompleted slot',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final disliked = _dislikedAllNonKneeExcept(const {
+          'machine_chest_press',
+          'lat_pulldown',
+        });
+        SharedPreferences.setMockInitialValues({
+          'profile_limitation': '膝盖',
+          'exercise_preferences_v1': jsonEncode(
+            ExercisePreferences(dislikedSlugs: disliked).toJson(),
+          ),
+        });
+        final store = FitRelayStore();
+        final now = DateTime.now().millisecondsSinceEpoch;
+
+        const plan = WorkoutPlan(
+          id: 'plan_shift_drop',
+          title: '全身训练',
+          goalSummary: '跨槽位回归测试',
+          coachMessage: '控制节奏',
+          estimatedMinutes: 35,
+          source: 'local_fallback',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'i1',
+              slug: 'machine_leg_curl',
+              name: '坐姿腿弯举',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 75,
+              loadKg: 25,
+              cue: '控制回程',
+            ),
+            WorkoutExercise(
+              itemId: 'i2',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 2,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '肩胛稳定',
+            ),
+            WorkoutExercise(
+              itemId: 'i3',
+              slug: 'lat_pulldown',
+              name: '高位下拉',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 35,
+              cue: '拉向锁骨',
+            ),
+          ],
+        );
+
+        final resume = ActiveWorkoutSession(
+          sessionId: 'sess_shift_drop',
+          plan: plan,
+          startedAtMs: now - 600000,
+          currentExerciseIndex: 0,
+          perExerciseSetIndex: const {0: 2, 1: 2, 2: 2},
+          perExerciseLoadKg: const {0: 25.0, 1: 45.0, 2: 37.5},
+          perExerciseReps: const {0: 15, 1: 10, 2: 11},
+          perExerciseRestSeconds: const {0: 60, 1: 120, 2: 75},
+          completedSetLogs: [
+            CompletedSetLog(
+              exerciseSlug: 'machine_leg_curl',
+              exerciseName: '坐姿腿弯举',
+              setIndex: 1,
+              loadKg: 25,
+              reps: 15,
+              completedAtMs: now - 400000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'machine_chest_press',
+              exerciseName: '器械推胸',
+              setIndex: 1,
+              loadKg: 45,
+              reps: 10,
+              completedAtMs: now - 300000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'machine_chest_press',
+              exerciseName: '器械推胸',
+              setIndex: 2,
+              loadKg: 45,
+              reps: 10,
+              completedAtMs: now - 200000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'lat_pulldown',
+              exerciseName: '高位下拉',
+              setIndex: 1,
+              loadKg: 37.5,
+              reps: 11,
+              completedAtMs: now - 100000,
+            ),
+          ],
+          skippedExerciseIndices: const [],
+          updatedAtMs: now,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: WorkoutScreen(
+              plan: plan,
+              resumeSession: resume,
+              store: store,
+              apiClient: _offlineApiClient(store),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('坐姿腿弯举 · 1/3'), findsOneWidget);
+
+        await tester.tap(find.text('调整'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('只剩 15 分钟'));
+        await tester.pumpAndSettle();
+
+        final saved = await store.loadActiveSession();
+        expect(saved, isNotNull);
+        expect(saved!.plan.exercises.map((e) => e.slug).toList(), [
+          'machine_chest_press',
+          'lat_pulldown',
+        ]);
+        expect(saved.plan.exercises.map((e) => e.itemId).toList(), [
+          'i2',
+          'i3',
+        ]);
+
+        // Focus must advance to the uncompleted lat_pulldown (new index 1),
+        // not land on the already-completed chest press shifted to index 0.
+        expect(saved.currentExerciseIndex, 1);
+        expect(find.text('高位下拉 · 2/2'), findsOneWidget);
+        expect(find.text('37.5'), findsOneWidget);
+        expect(find.text('11'), findsOneWidget);
+
+        // Completed chest press shifted 1 -> 0 without losing recorded values.
+        expect(saved.plan.exercises[0].sets, 2);
+        expect(saved.perExerciseSetIndex[0], 2);
+        expect(saved.perExerciseLoadKg[0], 45.0);
+        expect(saved.perExerciseReps[0], 10);
+        expect(saved.perExerciseRestSeconds[0], 120);
+
+        // Uncompleted lat pulldown shifted 2 -> 1 without inheriting chest press state.
+        expect(saved.perExerciseSetIndex[1], 2);
+        expect(saved.perExerciseLoadKg[1], 37.5);
+        expect(saved.perExerciseReps[1], 11);
+        expect(saved.perExerciseRestSeconds[1], 75);
+
+        // The app can restart or change rest duration via a notification.
+        expect(saved.completedSetsBySlot, {0: 2, 1: 1});
+        final restored = ActiveWorkoutSession.fromJson(
+          jsonDecode(jsonEncode(saved.copyWith(restEndsAtMs: 123).toJson()))
+              as Map<String, dynamic>,
+        );
+        expect(restored.completedSetsBySlot, {0: 2, 1: 1});
+        expect(restored.copyWith(clearRestEndsAt: true).completedSetsBySlot, {
+          0: 2,
+          1: 1,
+        });
+
+        // Stale index 2 keys must be pruned from all per-slot maps.
+        expect(saved.perExerciseSetIndex.containsKey(2), isFalse);
+        expect(saved.perExerciseLoadKg.containsKey(2), isFalse);
+        expect(saved.perExerciseReps.containsKey(2), isFalse);
+        expect(saved.perExerciseRestSeconds.containsKey(2), isFalse);
+
+        // Exercise list sheet reflects shifted completion and load per slot.
+        await tester.tap(find.text('全部'));
+        await tester.pumpAndSettle();
+        expect(find.text('已完成 2 / 2 组 · 45 kg'), findsOneWidget);
+        expect(
+          find.text('已完成 1 / ${saved.plan.exercises[1].sets} 组 · 37.5 kg'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'dropping earlier blocked item while standing on posterior uncompleted item keeps focus on it without skipping',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final disliked = _dislikedAllNonKneeExcept(const {
+          'machine_chest_press',
+          'lat_pulldown',
+          'incline_treadmill_walk',
+        });
+        SharedPreferences.setMockInitialValues({
+          'profile_limitation': '暂无',
+          'exercise_preferences_v1': jsonEncode(
+            ExercisePreferences(dislikedSlugs: disliked).toJson(),
+          ),
+        });
+        final store = FitRelayStore();
+        final now = DateTime.now().millisecondsSinceEpoch;
+
+        const plan = WorkoutPlan(
+          id: 'plan_keep_current',
+          title: '全身训练',
+          goalSummary: '保持当前未完成动作',
+          coachMessage: '稳定',
+          estimatedMinutes: 40,
+          source: 'local_fallback',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'i1',
+              slug: 'machine_leg_curl',
+              name: '坐姿腿弯举',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 75,
+              loadKg: 25,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'i2',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 2,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'i3',
+              slug: 'lat_pulldown',
+              name: '高位下拉',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 35,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'i4',
+              slug: 'incline_treadmill_walk',
+              name: '跑步机快走',
+              blockType: 'cardio',
+              sets: 1,
+              repsMin: 10,
+              repsMax: 10,
+              targetDurationSeconds: 600,
+              restSeconds: 0,
+              loadKg: 0,
+              cue: '',
+            ),
+          ],
+        );
+
+        final resume = ActiveWorkoutSession(
+          sessionId: 'sess_keep_current',
+          plan: plan,
+          startedAtMs: now - 300000,
+          currentExerciseIndex: 2,
+          perExerciseSetIndex: const {0: 1, 1: 2, 2: 2, 3: 1},
+          perExerciseLoadKg: const {0: 25.0, 1: 42.5, 2: 37.5, 3: 0.0},
+          perExerciseReps: const {0: 12, 1: 10, 2: 11, 3: 10},
+          perExerciseRestSeconds: const {0: 75, 1: 60, 2: 105, 3: 0},
+          completedSetLogs: [
+            CompletedSetLog(
+              exerciseSlug: 'machine_chest_press',
+              exerciseName: '器械推胸',
+              setIndex: 1,
+              loadKg: 42.5,
+              reps: 10,
+              completedAtMs: now - 200000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'machine_chest_press',
+              exerciseName: '器械推胸',
+              setIndex: 2,
+              loadKg: 42.5,
+              reps: 10,
+              completedAtMs: now - 150000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'lat_pulldown',
+              exerciseName: '高位下拉',
+              setIndex: 1,
+              loadKg: 37.5,
+              reps: 11,
+              completedAtMs: now - 50000,
+            ),
+          ],
+          skippedExerciseIndices: const [],
+          updatedAtMs: now,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: WorkoutScreen(
+              plan: plan,
+              resumeSession: resume,
+              store: store,
+              apiClient: _offlineApiClient(store),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('高位下拉 · 3/4'), findsOneWidget);
+
+        await tester.tap(find.text('调整'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '膝盖不舒服');
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('重排剩余训练'));
+        await tester.tap(find.text('重排剩余训练'));
+        await tester.pumpAndSettle();
+
+        final saved = await store.loadActiveSession();
+        expect(saved, isNotNull);
+        expect(saved!.plan.exercises.map((e) => e.slug).toList(), [
+          'machine_chest_press',
+          'lat_pulldown',
+          'incline_treadmill_walk',
+        ]);
+        // Must follow lat_pulldown from index 2 -> 1 instead of skipping to index 2 (cardio).
+        expect(saved.currentExerciseIndex, 1);
+        expect(find.text('高位下拉 · 2/3'), findsOneWidget);
+        expect(find.text('第 2 组 / 共 4 组'), findsOneWidget);
+        expect(saved.perExerciseLoadKg[1], 37.5);
+        expect(saved.perExerciseReps[1], 11);
+        expect(saved.perExerciseRestSeconds[1], 105);
+        expect(saved.perExerciseLoadKg[0], 42.5);
+        expect(saved.perExerciseReps[0], 10);
+        expect(saved.perExerciseRestSeconds[0], 60);
+        expect(saved.perExerciseSetIndex.containsKey(3), isFalse);
+      },
+    );
+
+    testWidgets(
+      'in-place replacement resets set index and volume instead of inheriting previous exercise',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final disliked = _dislikedAllNonKneeExcept(const {
+          'machine_chest_press',
+          'lat_pulldown',
+        });
+        SharedPreferences.setMockInitialValues({
+          'profile_limitation': '暂无',
+          'exercise_preferences_v1': jsonEncode(
+            ExercisePreferences(dislikedSlugs: disliked).toJson(),
+          ),
+        });
+        final store = FitRelayStore();
+        await store.saveExercisePreset(
+          slug: 'lat_pulldown',
+          loadKg: 32.5,
+          sets: 3,
+          restSeconds: 75,
+        );
+        final now = DateTime.now().millisecondsSinceEpoch;
+
+        const plan = WorkoutPlan(
+          id: 'plan_replace_reset',
+          title: '全身训练',
+          goalSummary: '替换动作不沿用旧训练量',
+          coachMessage: '稳定',
+          estimatedMinutes: 30,
+          source: 'local_fallback',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'i1',
+              slug: 'machine_leg_curl',
+              name: '坐姿腿弯举',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 150,
+              loadKg: 80,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'i2',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 2,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '',
+            ),
+          ],
+        );
+
+        final resume = ActiveWorkoutSession(
+          sessionId: 'sess_replace_reset',
+          plan: plan,
+          startedAtMs: now - 300000,
+          currentExerciseIndex: 0,
+          perExerciseSetIndex: const {0: 3, 1: 2},
+          perExerciseLoadKg: const {0: 80.0, 1: 45.0},
+          perExerciseReps: const {0: 15, 1: 10},
+          perExerciseRestSeconds: const {0: 150, 1: 60},
+          completedSetLogs: [
+            CompletedSetLog(
+              exerciseSlug: 'machine_leg_curl',
+              exerciseName: '坐姿腿弯举',
+              setIndex: 1,
+              loadKg: 80,
+              reps: 15,
+              completedAtMs: now - 250000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'machine_leg_curl',
+              exerciseName: '坐姿腿弯举',
+              setIndex: 2,
+              loadKg: 80,
+              reps: 15,
+              completedAtMs: now - 200000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'machine_chest_press',
+              exerciseName: '器械推胸',
+              setIndex: 1,
+              loadKg: 45,
+              reps: 10,
+              completedAtMs: now - 150000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'machine_chest_press',
+              exerciseName: '器械推胸',
+              setIndex: 2,
+              loadKg: 45,
+              reps: 10,
+              completedAtMs: now - 100000,
+            ),
+          ],
+          skippedExerciseIndices: const [],
+          updatedAtMs: now,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: WorkoutScreen(
+              plan: plan,
+              resumeSession: resume,
+              store: store,
+              apiClient: _offlineApiClient(store),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('第 3 组 / 共 4 组'), findsOneWidget);
+
+        await tester.tap(find.text('调整'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '膝盖不舒服');
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('重排剩余训练'));
+        await tester.tap(find.text('重排剩余训练'));
+        await tester.pumpAndSettle();
+
+        final saved = await store.loadActiveSession();
+        expect(saved, isNotNull);
+        expect(saved!.plan.exercises.length, 2);
+        expect(saved.plan.exercises[0].slug, 'lat_pulldown');
+        expect(saved.plan.exercises[0].itemId, 'i1');
+        expect(saved.currentExerciseIndex, 0);
+
+        // Replacement starts fresh and never inherits old leg curl's set 3 / 80kg / 15 reps / 150s.
+        expect(saved.perExerciseSetIndex[0], 1);
+        expect(saved.perExerciseLoadKg[0], 32.5);
+        expect(saved.perExerciseReps[0], 12);
+        expect(
+          saved.perExerciseRestSeconds[0],
+          saved.plan.exercises[0].restSeconds,
+        );
+        expect(saved.perExerciseRestSeconds[0], isNot(150));
+        expect(find.text('第 1 组 / 共 3 组'), findsOneWidget);
+        expect(find.text('32.5'), findsOneWidget);
+
+        // Completed slot 1 remains untouched.
+        expect(saved.perExerciseSetIndex[1], 2);
+        expect(saved.perExerciseLoadKg[1], 45.0);
+        expect(saved.perExerciseReps[1], 10);
+        expect(saved.perExerciseRestSeconds[1], 60);
+      },
+    );
+
+    testWidgets(
+      'keeps single completed exercise in bounds when all uncompleted items drop',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final keepChestOnly = _dislikedAllNonKneeExcept(const {
+          'machine_chest_press',
+        });
+        SharedPreferences.setMockInitialValues({
+          'profile_limitation': '暂无',
+          'exercise_preferences_v1': jsonEncode(
+            ExercisePreferences(dislikedSlugs: keepChestOnly).toJson(),
+          ),
+        });
+        final store = FitRelayStore();
+        final now = DateTime.now().millisecondsSinceEpoch;
+
+        const onlyDoneLeftPlan = WorkoutPlan(
+          id: 'plan_only_done',
+          title: '全身训练',
+          goalSummary: '仅剩已完成项',
+          coachMessage: '稳定',
+          estimatedMinutes: 20,
+          source: 'local_fallback',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'i1',
+              slug: 'machine_leg_curl',
+              name: '坐姿腿弯举',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 75,
+              loadKg: 25,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'i2',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 2,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '',
+            ),
+          ],
+        );
+
+        final resume = ActiveWorkoutSession(
+          sessionId: 'sess_only_done',
+          plan: onlyDoneLeftPlan,
+          startedAtMs: now - 200000,
+          currentExerciseIndex: 0,
+          perExerciseSetIndex: const {0: 1, 1: 2},
+          perExerciseLoadKg: const {0: 25.0, 1: 45.0},
+          perExerciseReps: const {0: 12, 1: 10},
+          perExerciseRestSeconds: const {0: 75, 1: 120},
+          completedSetLogs: [
+            CompletedSetLog(
+              exerciseSlug: 'machine_chest_press',
+              exerciseName: '器械推胸',
+              setIndex: 1,
+              loadKg: 45,
+              reps: 10,
+              completedAtMs: now - 150000,
+            ),
+            CompletedSetLog(
+              exerciseSlug: 'machine_chest_press',
+              exerciseName: '器械推胸',
+              setIndex: 2,
+              loadKg: 45,
+              reps: 10,
+              completedAtMs: now - 100000,
+            ),
+          ],
+          skippedExerciseIndices: const [],
+          updatedAtMs: now,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: WorkoutScreen(
+              plan: onlyDoneLeftPlan,
+              resumeSession: resume,
+              store: store,
+              apiClient: _offlineApiClient(store),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        await tester.tap(find.text('调整'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '膝盖不舒服');
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('重排剩余训练'));
+        await tester.tap(find.text('重排剩余训练'));
+        await tester.pumpAndSettle();
+
+        final saved = await store.loadActiveSession();
+        expect(saved, isNotNull);
+        expect(saved!.plan.exercises.length, 1);
+        expect(saved.plan.exercises.single.slug, 'machine_chest_press');
+        expect(saved.currentExerciseIndex, 0);
+        expect(saved.perExerciseSetIndex[0], 2);
+        expect(saved.perExerciseLoadKg[0], 45.0);
+        expect(saved.perExerciseReps[0], 10);
+        expect(saved.perExerciseRestSeconds[0], 120);
+        expect(saved.perExerciseSetIndex.containsKey(1), isFalse);
+        expect(find.text('器械推胸 · 1/1'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'preserves empty-set safety when live adjustment drops all exercises',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final dislikeAllNonKnee = _dislikedAllNonKneeExcept(const {});
+        SharedPreferences.setMockInitialValues({
+          'profile_limitation': '暂无',
+          'exercise_preferences_v1': jsonEncode(
+            ExercisePreferences(dislikedSlugs: dislikeAllNonKnee).toJson(),
+          ),
+        });
+        final emptyStore = FitRelayStore();
+        const blockedOnlyPlan = WorkoutPlan(
+          id: 'plan_empty_guard',
+          title: '腿部训练',
+          goalSummary: '空集保护',
+          coachMessage: '稳定',
+          estimatedMinutes: 15,
+          source: 'local_fallback',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'i1',
+              slug: 'machine_leg_curl',
+              name: '坐姿腿弯举',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 75,
+              loadKg: 25,
+              cue: '',
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: WorkoutScreen(
+              plan: blockedOnlyPlan,
+              store: emptyStore,
+              apiClient: _offlineApiClient(emptyStore),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('坐姿腿弯举 · 1/1'), findsOneWidget);
+
+        await tester.tap(find.text('调整'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), '膝盖不舒服');
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('重排剩余训练'));
+        await tester.tap(find.text('重排剩余训练'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('坐姿腿弯举 · 1/1'), findsOneWidget);
+        expect(find.textContaining('暂无可安全替换的动作'), findsOneWidget);
+      },
+    );
+  });
+
+  group('reconcileLiveAdjustment unit edge cases', () {
+    test(
+      'preserves duplicate-slug slot identity on drop + intensity reduction without leaking completed flag',
+      () {
+        const legCurl = WorkoutExercise(
+          itemId: 'slot_1',
+          slug: 'machine_leg_curl',
+          name: '坐姿腿弯举',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 75,
+          loadKg: 25,
+          cue: '',
+        );
+        const doneChest = WorkoutExercise(
+          itemId: 'slot_2',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+        const undoneChest = WorkoutExercise(
+          itemId: 'slot_3',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+        final reducedUndoneChest = undoneChest.copyWith(sets: 3, loadKg: 35);
+
+        final state = reconcileLiveAdjustment(
+          sentExercises: const [legCurl, doneChest, undoneChest],
+          adjustedExercises: [doneChest, reducedUndoneChest],
+          adjustmentType: 'reduce_intensity',
+          isLocalFallback: true,
+          oldExerciseIndex: 0,
+          oldCompletedIndices: const {1},
+          oldCompletedSetsBySlot: const {1: 4},
+          oldSetIndexByExercise: const {0: 2, 1: 4, 2: 1},
+          oldLoadByExercise: const {0: 25.0, 1: 47.5, 2: 40.0},
+          oldRepsByExercise: const {0: 15, 1: 10, 2: 12},
+          oldRestByExercise: const {0: 60, 1: 120, 2: 90},
+          oldSkippedIndices: const {},
+        );
+
+        expect(state.exercises.length, 2);
+        // Slot 0 is completed doneChest (shifted 1 -> 0).
+        expect(state.exercises[0].itemId, 'slot_2');
+        expect(state.exercises[0].sets, 4);
+        expect(state.completedSetsBySlot[0], 4);
+        expect(state.setIndexByExercise[0], 4);
+        expect(state.loadByExercise[0], 47.5);
+        expect(state.repsByExercise[0], 10);
+        expect(state.restByExercise[0], 120);
+
+        // Slot 1 is uncompleted reducedUndoneChest (shifted 2 -> 1).
+        expect(state.exercises[1].itemId, 'slot_3');
+        expect(state.exercises[1].sets, 3);
+        expect(state.completedSetsBySlot[1], isNull);
+        expect(state.setIndexByExercise[1], 1);
+        expect(state.loadByExercise[1], 35.0);
+        expect(state.repsByExercise[1], 12);
+        expect(state.restByExercise[1], 90);
+
+        // Focus moves from dropped slot 0 to uncompleted slot 1.
+        expect(state.exerciseIndex, 1);
+        expect(state.currentExerciseChanged, isTrue);
+      },
+    );
+
+    test(
+      'falls back to earlier uncompleted slot when trailing current slot is dropped',
+      () {
+        const lat = WorkoutExercise(
+          itemId: 'i1',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 35,
+          cue: '',
+        );
+        const chest = WorkoutExercise(
+          itemId: 'i2',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+        const legCurl = WorkoutExercise(
+          itemId: 'i3',
+          slug: 'machine_leg_curl',
+          name: '坐姿腿弯举',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 75,
+          loadKg: 25,
+          cue: '',
+        );
+
+        final state = reconcileLiveAdjustment(
+          sentExercises: const [lat, chest, legCurl],
+          adjustedExercises: const [lat, chest],
+          adjustmentType: 'avoid_area',
+          isLocalFallback: true,
+          oldExerciseIndex: 2,
+          oldCompletedIndices: const {1},
+          oldCompletedSetsBySlot: const {1: 3},
+          oldSetIndexByExercise: const {0: 1, 1: 3, 2: 2},
+          oldLoadByExercise: const {0: 35.0, 1: 45.0, 2: 25.0},
+          oldRepsByExercise: const {0: 12, 1: 10, 2: 12},
+          oldRestByExercise: const {0: 90, 1: 60, 2: 75},
+          oldSkippedIndices: const {},
+        );
+
+        // Must land on uncompleted slot 0 instead of completed slot 1.
+        expect(state.exerciseIndex, 0);
+        expect(state.loadByExercise[1], 45.0);
+        expect(state.setIndexByExercise[1], 3);
+      },
+    );
+
+    test(
+      'handles remote response that renumbers itemIds after dropping leading slot without overwriting completed item',
+      () {
+        const legCurl = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'machine_leg_curl',
+          name: '坐姿腿弯举',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 75,
+          loadKg: 25,
+          cue: '',
+        );
+        const chest = WorkoutExercise(
+          itemId: 'item_2',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+        const lat = WorkoutExercise(
+          itemId: 'item_3',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 35,
+          cue: '',
+        );
+
+        // Remote AI dropped legCurl and renumbered remaining items as item_1/item_2.
+        const remoteChest = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 2,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 30,
+          cue: '',
+        );
+        const remoteLat = WorkoutExercise(
+          itemId: 'item_2',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 0,
+          cue: '',
+        );
+
+        final state = reconcileLiveAdjustment(
+          sentExercises: const [legCurl, chest, lat],
+          adjustedExercises: const [remoteChest, remoteLat],
+          adjustmentType: 'shorten',
+          isLocalFallback: false,
+          oldExerciseIndex: 0,
+          oldCompletedIndices: const {1},
+          oldCompletedSetsBySlot: const {1: 3},
+          oldSetIndexByExercise: const {0: 1, 1: 3, 2: 2},
+          oldLoadByExercise: const {0: 25.0, 1: 45.0, 2: 37.5},
+          oldRepsByExercise: const {0: 12, 1: 10, 2: 11},
+          oldRestByExercise: const {0: 75, 1: 120, 2: 75},
+          oldSkippedIndices: const {},
+        );
+
+        // Completed chest press keeps its original 3 sets and 45kg/10reps/120s.
+        expect(state.exercises[0].slug, 'machine_chest_press');
+        expect(state.exercises[0].sets, 3);
+        expect(state.loadByExercise[0], 45.0);
+        expect(state.repsByExercise[0], 10);
+        expect(state.restByExercise[0], 120);
+        expect(state.setIndexByExercise[0], 3);
+
+        // Uncompleted lat pulldown keeps user's live load (37.5) when remote omits loadKg.
+        expect(state.exercises[1].slug, 'lat_pulldown');
+        expect(state.exercises[1].sets, 3);
+        expect(state.loadByExercise[1], 37.5);
+        expect(state.repsByExercise[1], 11);
+        expect(state.restByExercise[1], 75);
+        expect(state.setIndexByExercise[1], 2);
+        expect(state.exerciseIndex, 1);
+      },
+    );
+
+    test(
+      'advances focus when shortening trims current exercise sets down to already completed count',
+      () {
+        const lat = WorkoutExercise(
+          itemId: 'i1',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 35,
+          cue: '',
+        );
+        const chest = WorkoutExercise(
+          itemId: 'i2',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+
+        final trimmedLat = lat.copyWith(sets: 2);
+        final state = reconcileLiveAdjustment(
+          sentExercises: const [lat, chest],
+          adjustedExercises: [trimmedLat, chest],
+          adjustmentType: 'shorten',
+          isLocalFallback: true,
+          oldExerciseIndex: 0,
+          oldCompletedIndices: const {},
+          oldCompletedSetsBySlot: const {0: 2},
+          oldSetIndexByExercise: const {0: 3, 1: 1},
+          oldLoadByExercise: const {0: 35.0, 1: 40.0},
+          oldRepsByExercise: const {0: 12, 1: 12},
+          oldRestByExercise: const {0: 90, 1: 90},
+          oldSkippedIndices: const {},
+        );
+
+        expect(state.setIndexByExercise[0], lessThanOrEqualTo(2));
+        expect(state.setIndexByExercise[0], 2);
+        expect(state.exerciseIndex, 1);
+        expect(state.currentExerciseChanged, isTrue);
+      },
+    );
+  });
+}

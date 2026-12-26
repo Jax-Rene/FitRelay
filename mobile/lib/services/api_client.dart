@@ -285,22 +285,25 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     if (loginEpoch != _authEpoch) {
       throw const ApiException('登录状态已变更，请重试', 409);
     }
-    // Preserve provably owned legacy upgrade data under its rightful owner
-    // namespace before clearing legacy session markers or saving the new token.
-    await AccountPreferences.attributeProvablyOwnedLegacyData(
-      preferences,
-      expectedOrigin: baseUrl,
-    );
-    if (loginEpoch != _authEpoch) {
-      throw const ApiException('登录状态已变更，请重试', 409);
-    }
-    await preferences.setBool(_keyLocalSessionActive, false);
     final String? savedRef;
     try {
       savedRef = await credentialStore.saveToken(
         preferences,
         token: token,
         origin: baseUrl,
+        beforeCommit: () async {
+          // Read and attribute legacy ownership while the old markers still
+          // belong together. Never pair a new token with the previous profile.
+          await AccountPreferences.attributeProvablyOwnedLegacyData(
+            preferences,
+            expectedOrigin: baseUrl,
+          );
+          if (loginEpoch != _authEpoch) return;
+          if (!await preferences.setBool(_keyLocalSessionActive, false)) {
+            await preferences.reload();
+            throw const CredentialStorageException('无法更新登录状态');
+          }
+        },
         isCancelled: () => loginEpoch != _authEpoch,
       );
     } on CredentialStorageException {

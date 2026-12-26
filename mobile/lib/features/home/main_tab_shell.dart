@@ -290,10 +290,10 @@ class _PersistentWorkoutMiniBarState extends State<_PersistentWorkoutMiniBar> {
                     color: c.accent,
                     borderRadius: BorderRadius.circular(AppRadius.pill),
                   ),
-                  child: const Text(
+                  child: Text(
                     '继续',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: c.onAccent,
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
                     ),

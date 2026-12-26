@@ -297,7 +297,10 @@ class _SingleStrokeCheckPainter extends CustomPainter {
       ..lineTo(size.width * 0.86, size.height * 0.24);
 
     final metric = path.computeMetrics().first;
-    final drawn = metric.extractPath(0, metric.length * progress.clamp(0.0, 1.0));
+    final drawn = metric.extractPath(
+      0,
+      metric.length * progress.clamp(0.0, 1.0),
+    );
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
@@ -593,7 +596,9 @@ class _RollingDigitTextState extends State<RollingDigitText>
     }
 
     final fontSize =
-        widget.style?.fontSize ?? DefaultTextStyle.of(context).style.fontSize ?? 14;
+        widget.style?.fontSize ??
+        DefaultTextStyle.of(context).style.fontSize ??
+        14;
     final shift = fontSize * 1.15;
     final dir = _rollingUp ? 1.0 : -1.0;
 
@@ -813,8 +818,10 @@ class _StackedCardDeckState extends State<StackedCardDeck>
 
     final beyondVisible = index > widget.maxVisibleBehind;
     final collapsedOpacity = beyondVisible ? 0.0 : (1.0 - depth * 0.14);
-    final opacity =
-        (collapsedOpacity + (1.0 - collapsedOpacity) * cardT).clamp(0.0, 1.0);
+    final opacity = (collapsedOpacity + (1.0 - collapsedOpacity) * cardT).clamp(
+      0.0,
+      1.0,
+    );
 
     final cardInteractive = _expanded || index == 0;
     final child = SizedBox(
@@ -1043,7 +1050,10 @@ class _SnapTimelineCardsState extends State<SnapTimelineCards>
                   ),
                   itemCount: widget.itemCount,
                   itemBuilder: (context, index) {
-                    final distance = (_pageOffset - index).abs().clamp(0.0, 1.0);
+                    final distance = (_pageOffset - index).abs().clamp(
+                      0.0,
+                      1.0,
+                    );
                     final scale = 1.0 - distance * 0.07;
                     final opacity = (1.0 - distance * 0.38).clamp(0.62, 1.0);
                     final isCentered = distance < 0.35;
@@ -1473,7 +1483,10 @@ class _InertiaWheelPickerState extends State<InertiaWheelPicker>
       final bound = projected < 0 ? 0.0 : _maxIndex.toDouble();
       final overshootTarget = projected < 0
           ? math.max(-_maxOvershoot, projected * 0.28)
-          : math.min(_maxIndex + _maxOvershoot, _maxIndex + (projected - _maxIndex) * 0.28);
+          : math.min(
+              _maxIndex + _maxOvershoot,
+              _maxIndex + (projected - _maxIndex) * 0.28,
+            );
       final clampedVelocity = velocityIdx.clamp(-10.0, 10.0);
       // Let spring travel slightly past edge if flicked hard, then settle back.
       _overscrollBouncing = true;
@@ -1657,8 +1670,7 @@ class _InertiaWheelPainter extends CustomPainter {
           final subDiff = (i + s * 0.25) - position;
           final subNorm = (subDiff / (centerX / itemExtent)).clamp(-1.3, 1.3);
           final subX =
-              centerX +
-              subDiff * itemExtent * (1.0 - 0.12 * subNorm * subNorm);
+              centerX + subDiff * itemExtent * (1.0 - 0.12 * subNorm * subNorm);
           final subDist = ((subX - centerX).abs() / centerX).clamp(0.0, 1.0);
           final subAlpha = (1.0 - subDist * subDist * 0.9).clamp(0.0, 1.0);
           if (subAlpha > 0.08) {
@@ -1677,8 +1689,11 @@ class _InertiaWheelPainter extends CustomPainter {
       // Numeric label with smooth scale falloff.
       final proximity = (1.0 - diff.abs() * 0.75).clamp(0.0, 1.0);
       final fontSize = 14.0 + proximity * 8.0;
-      final labelColor = Color.lerp(palette.muted, palette.text, proximity)!
-          .withValues(alpha: alpha);
+      final labelColor = Color.lerp(
+        palette.muted,
+        palette.text,
+        proximity,
+      )!.withValues(alpha: alpha);
 
       final tp = TextPainter(
         text: TextSpan(
@@ -1694,7 +1709,10 @@ class _InertiaWheelPainter extends CustomPainter {
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      tp.paint(canvas, Offset(curvedX - tp.width / 2, size.height * 0.44 - tp.height / 2 - 4));
+      tp.paint(
+        canvas,
+        Offset(curvedX - tp.width / 2, size.height * 0.44 - tp.height / 2 - 4),
+      );
     }
 
     // Center top & bottom indicator needle ticks.
@@ -1748,17 +1766,16 @@ class CircularRevealTabController {
     _onSwitch = handler;
   }
 
-  void _detach() {
-    _onSwitch = null;
+  void _detach(void Function(int index, {Offset? globalOrigin}) handler) {
+    if (_onSwitch == handler) {
+      _onSwitch = null;
+    }
   }
 }
 
 /// Clips its child to an expanding circle originating from [origin].
 class CircularRevealClipper extends CustomClipper<Path> {
-  const CircularRevealClipper({
-    required this.origin,
-    required this.fraction,
-  });
+  const CircularRevealClipper({required this.origin, required this.fraction});
 
   final Offset origin;
   final double fraction;
@@ -1813,37 +1830,66 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
   int? _previousIndex;
   final Map<int, Widget> _builtTabs = {};
 
-  late final AnimationController _fadeController = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 150),
-    value: 1.0,
-  );
+  late final AnimationController _fadeController;
+  late final CurvedAnimation _fadeAnimation;
 
   @override
   void initState() {
     super.initState();
+    _fadeController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 150),
+      value: 1.0,
+    )..addStatusListener(_handleFadeStatus);
+    _fadeAnimation = CurvedAnimation(
+      parent: _fadeController,
+      curve: Curves.easeOutCubic,
+    );
     widget.controller?._attach(_switchTo);
-    _fadeController.addStatusListener((status) {
-      if (status == AnimationStatus.completed && mounted) {
-        setState(() {
-          _previousIndex = null;
-        });
-      }
-    });
+  }
+
+  void _handleFadeStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed &&
+        mounted &&
+        _previousIndex != null) {
+      setState(() {
+        _previousIndex = null;
+      });
+    }
   }
 
   @override
   void didUpdateWidget(covariant CircularRevealTabScaffold oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      oldWidget.controller?._detach();
+      oldWidget.controller?._detach(_switchTo);
       widget.controller?._attach(_switchTo);
+    }
+    if (widget.tabs.length != oldWidget.tabs.length) {
+      _builtTabs.removeWhere((index, _) => index >= widget.tabs.length);
+      if (widget.tabs.isEmpty) {
+        _currentIndex = 0;
+        _previousIndex = null;
+        _fadeController.value = 1.0;
+      } else {
+        if (_currentIndex >= widget.tabs.length) {
+          _currentIndex = widget.tabs.length - 1;
+        }
+        if (_previousIndex != null &&
+            (_previousIndex! >= widget.tabs.length ||
+                _previousIndex == _currentIndex)) {
+          _previousIndex = null;
+          _fadeController.value = 1.0;
+        }
+      }
     }
   }
 
   @override
   void dispose() {
-    widget.controller?._detach();
+    widget.controller?._detach(_switchTo);
+    _fadeController.removeStatusListener(_handleFadeStatus);
+    _fadeAnimation.dispose();
     _fadeController.dispose();
     super.dispose();
   }
@@ -1861,23 +1907,78 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
       _previousIndex = disableAnimations ? null : _currentIndex;
       _currentIndex = nextIndex;
     });
-    widget.onTabChanged?.call(nextIndex);
 
     if (disableAnimations) {
       _fadeController.value = 1.0;
     } else {
       _fadeController.forward(from: 0.0);
     }
+    widget.onTabChanged?.call(nextIndex);
+  }
+
+  /// Keeps every visited tab mounted under an invariant keyed wrapper chain so
+  /// switching tabs preserves Element/State, scroll offset, and avoids re-running
+  /// initState while isolating inactive tabs from paint, tickers, semantics,
+  /// focus, and pointers.
+  Widget _buildTabLayer(
+    BuildContext context, {
+    required int index,
+    required bool isActive,
+    required bool isPrevious,
+    required bool isTransitioning,
+  }) {
+    final isHidden = !isActive && !isPrevious;
+    final opacity = isActive && isTransitioning
+        ? _fadeAnimation
+        : kAlwaysCompleteAnimation;
+
+    return KeyedSubtree(
+      key: ValueKey<int>(index),
+      child: Offstage(
+        offstage: isHidden,
+        child: TickerMode(
+          enabled: isActive,
+          child: ExcludeSemantics(
+            excluding: !isActive,
+            child: ExcludeFocus(
+              excluding: !isActive,
+              child: IgnorePointer(
+                ignoring: !isActive,
+                child: FadeTransition(
+                  opacity: opacity,
+                  child: _tabWidget(context, index),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final currentChild = _tabWidget(context, _currentIndex);
+    if (widget.tabs.isNotEmpty) {
+      _tabWidget(context, _currentIndex);
+    }
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final isTransitioning =
+        !disableAnimations &&
         _previousIndex != null &&
         _previousIndex != _currentIndex &&
-        _fadeController.value < 1.0;
+        _builtTabs.containsKey(_previousIndex);
+
+    // Paint hidden tabs first, then the outgoing tab underneath, and the active
+    // tab on top so only the incoming tab fades in.
+    final orderedIndices = <int>[
+      for (final index in _builtTabs.keys)
+        if (index != _currentIndex &&
+            (!isTransitioning || index != _previousIndex))
+          index,
+      if (isTransitioning) _previousIndex!,
+      if (widget.tabs.isNotEmpty) _currentIndex,
+    ];
 
     return PopScope(
       canPop: _currentIndex == 0,
@@ -1890,21 +1991,14 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
         body: Stack(
           fit: StackFit.expand,
           children: [
-            for (final entry in _builtTabs.entries)
-              if (entry.key != _currentIndex && entry.key != _previousIndex)
-                Offstage(offstage: true, child: entry.value),
-            if (_previousIndex != null && _previousIndex != _currentIndex)
-              IgnorePointer(child: _tabWidget(context, _previousIndex!)),
-            if (isTransitioning)
-              FadeTransition(
-                opacity: CurvedAnimation(
-                  parent: _fadeController,
-                  curve: Curves.easeOutCubic,
-                ),
-                child: currentChild,
-              )
-            else
-              currentChild,
+            for (final index in orderedIndices)
+              _buildTabLayer(
+                context,
+                index: index,
+                isActive: index == _currentIndex,
+                isPrevious: isTransitioning && index == _previousIndex,
+                isTransitioning: isTransitioning,
+              ),
           ],
         ),
         bottomNavigationBar: Column(

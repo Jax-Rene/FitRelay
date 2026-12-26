@@ -20,6 +20,75 @@ void main() {
   const testOrigin = 'https://api.test';
 
   test(
+    'replacement credentials stay private until verified, including across restart',
+    () async {
+      SharedPreferences.setMockInitialValues({'local_session_active': true});
+      final prefs = await SharedPreferences.getInstance();
+      final storage = _FakeSecureStorage();
+      final store = CredentialStore(storage: storage);
+      final original = await store.saveToken(
+        prefs,
+        token: 'a',
+        origin: testOrigin,
+      );
+      var commits = 0;
+      Future<void> suspend() async {
+        commits++;
+        expect(prefs.getString(CredentialStore.prefKeyTokenRef), original);
+        expect(
+          (await CredentialStore(storage: storage).readToken(prefs)).token,
+          'a',
+        );
+        await prefs.setBool('local_session_active', false);
+      }
+
+      for (final fail in ['corrupt', 'read']) {
+        storage.corruptReadBack = fail == 'corrupt';
+        storage.failRead = fail == 'read';
+        await expectLater(
+          store.saveToken(
+            prefs,
+            token: 'b',
+            origin: testOrigin,
+            beforeCommit: suspend,
+          ),
+          throwsA(isA<CredentialStorageException>()),
+        );
+        storage.corruptReadBack = storage.failRead = false;
+        expect(commits, 0);
+        expect(prefs.getBool('local_session_active'), isTrue);
+        expect(storage.values.length, 1);
+        expect(
+          (await CredentialStore(storage: storage).readToken(prefs)).token,
+          'a',
+        );
+      }
+      final replacement = await store.saveToken(
+        prefs,
+        token: 'b',
+        origin: testOrigin,
+        beforeCommit: suspend,
+      );
+      expect(commits, 1);
+      expect(replacement, isNot(original));
+      expect(prefs.getBool('local_session_active'), isFalse);
+      expect(storage.values.length, 1);
+      expect(
+        (await CredentialStore(storage: storage).readToken(prefs)).token,
+        'b',
+      );
+      await store.saveToken(prefs, token: 'c', origin: testOrigin);
+      expect(storage.values.length, 1);
+      expect(
+        (await CredentialStore(storage: storage).readToken(prefs)).token,
+        'c',
+      );
+      await store.clearToken(prefs);
+      expect(storage.values, isEmpty);
+    },
+  );
+
+  test(
     'migrates legacy plaintext access_token on read after read-back verification and survives restart',
     () async {
       SharedPreferences.setMockInitialValues({
@@ -682,7 +751,10 @@ void main() {
 
       final store = FitRelayStore();
       expect((await store.loadProfile()).spokenIntroduction, isNull);
-      expect(prefs.getBool(AccountIdentity.legacyUnownedArchivedPrefKey), isTrue);
+      expect(
+        prefs.getBool(AccountIdentity.legacyUnownedArchivedPrefKey),
+        isTrue,
+      );
       expect(
         prefs.getString(AccountIdentity.legacyUnownedKey('profile_note')),
         'UnknownLegacyOwner',
@@ -816,6 +888,250 @@ void main() {
           isA<ApiException>().having((e) => e.statusCode, 'statusCode', 401),
         ),
       );
+    },
+  );
+
+  test(
+    'failed re-login after transient storageError preserves old ref, local_session_active, and restart recovery',
+    () async {
+      final accountId = AccountIdentity.deriveId(
+        origin: testOrigin,
+        apiKey: 'KEY-RETRY-A',
+      );
+      final fakeStorage = _FakeSecureStorage();
+      final credStore = CredentialStore(storage: fakeStorage);
+
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        AccountIdentity.activeAccountIdPrefKey: accountId,
+        AccountIdentity.sessionStatePrefKey: 'active',
+        AccountIdentity.scopedKey(accountId, 'onboarding_completed'): true,
+        AccountIdentity.scopedKey(accountId, 'profile_note'):
+            'RecoverableUserA',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final oldRef = await credStore.saveToken(
+        prefs,
+        token: 'tok_recoverable_a',
+        origin: testOrigin,
+      );
+      expect(oldRef, isNotNull);
+
+      // 1. Transient storageError on startup fails closed while keeping old
+      // ref and local_session_active intact.
+      fakeStorage.failRead = true;
+      final firstRestore = await AccountPreferences.restoreSession(
+        prefs,
+        expectedOrigin: testOrigin,
+        credentialStore: credStore,
+      );
+      expect(firstRestore.isSignedOut, isTrue);
+      expect(prefs.getString(CredentialStore.prefKeyTokenRef), oldRef);
+      expect(prefs.getBool('local_session_active'), isTrue);
+      expect(
+        prefs.getString(AccountIdentity.sessionStatePrefKey),
+        AccountPreferences.signedOutState,
+      );
+
+      // 2. Retry login fails before committing the new token: must preserve
+      // old ref and local_session_active while staying signed out in-process.
+      fakeStorage.failWrite = true;
+      final api = ApiClient(
+        baseUrl: testOrigin,
+        credentialStore: credStore,
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'installation_id': 'ins_retry_fail',
+              'access_token': 'tok_uncommitted_new',
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+      );
+      await expectLater(
+        api.loginWithApiKey('KEY-RETRY-A'),
+        throwsA(
+          isA<ApiException>()
+              .having((e) => e.statusCode, 'statusCode', 500)
+              .having((e) => e.message, 'message', contains('安全存储')),
+        ),
+      );
+      expect(prefs.getString(CredentialStore.prefKeyTokenRef), oldRef);
+      expect(prefs.getString(CredentialStore.prefKeyOrigin), testOrigin);
+      expect(prefs.getBool('local_session_active'), isTrue);
+      expect(
+        prefs.getString(AccountIdentity.sessionStatePrefKey),
+        AccountPreferences.signedOutState,
+      );
+      expect((await AccountPreferences.resolve(prefs)).isSignedOut, isTrue);
+      await expectLater(
+        api.authToken(),
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'statusCode', 401),
+        ),
+      );
+
+      // 3. Once secure storage recovers, next restart restores original session.
+      fakeStorage.failRead = false;
+      fakeStorage.failWrite = false;
+      final recovered = await AccountPreferences.restoreSession(
+        prefs,
+        expectedOrigin: testOrigin,
+        credentialStore: credStore,
+      );
+      expect(recovered.isScoped, isTrue);
+      expect(recovered.accountId, accountId);
+      expect(prefs.getString(CredentialStore.prefKeyTokenRef), oldRef);
+      expect(prefs.getBool('local_session_active'), isTrue);
+      expect(await api.authToken(), 'tok_recoverable_a');
+      expect(
+        (await FitRelayStore().loadProfile()).spokenIntroduction,
+        'RecoverableUserA',
+      );
+    },
+  );
+
+  test(
+    'failed re-login after legacy startup storageError preserves legacy markers for restart recovery',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        'access_token': 'legacy_tok_keep',
+        'access_token_origin': testOrigin,
+        'saved_api_key': 'LEGACY-RETRY-KEY',
+        'onboarding_completed': true,
+        'profile_note': 'LegacyRecoverable',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final fakeStorage = _FakeSecureStorage(failWrite: true);
+      final credStore = CredentialStore(storage: fakeStorage);
+
+      final firstRestore = await AccountPreferences.restoreSession(
+        prefs,
+        expectedOrigin: testOrigin,
+        credentialStore: credStore,
+      );
+      expect(firstRestore.isSignedOut, isTrue);
+
+      final api = ApiClient(
+        baseUrl: testOrigin,
+        credentialStore: credStore,
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'installation_id': 'ins_legacy_retry_fail',
+              'access_token': 'tok_uncommitted_legacy',
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+      );
+      await expectLater(
+        api.loginWithApiKey('LEGACY-RETRY-KEY'),
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'statusCode', 500),
+        ),
+      );
+      expect(prefs.getString('access_token'), 'legacy_tok_keep');
+      expect(prefs.getString('saved_api_key'), 'LEGACY-RETRY-KEY');
+      expect(prefs.getBool('local_session_active'), isTrue);
+      expect(prefs.getString('profile_note'), 'LegacyRecoverable');
+
+      fakeStorage.failWrite = false;
+      final recovered = await AccountPreferences.restoreSession(
+        prefs,
+        expectedOrigin: testOrigin,
+        credentialStore: credStore,
+      );
+      expect(recovered.isScoped, isTrue);
+      expect(
+        recovered.accountId,
+        AccountIdentity.deriveId(
+          origin: testOrigin,
+          apiKey: 'LEGACY-RETRY-KEY',
+        ),
+      );
+      expect(
+        (await FitRelayStore().loadProfile()).spokenIntroduction,
+        'LegacyRecoverable',
+      );
+      expect(prefs.getString('access_token'), isNull);
+      expect(prefs.getString('saved_api_key'), isNull);
+    },
+  );
+
+  test(
+    'clearLocalCredentials during re-login over active session still clears ref and local_session_active',
+    () async {
+      final accountId = AccountIdentity.deriveId(
+        origin: testOrigin,
+        apiKey: 'KEY-RACE-ACTIVE',
+      );
+      final writeStarted = Completer<void>();
+      final writeGate = Completer<void>();
+      final seedStorage = _FakeSecureStorage();
+      final seedStore = CredentialStore(storage: seedStorage);
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        AccountIdentity.activeAccountIdPrefKey: accountId,
+        AccountIdentity.sessionStatePrefKey: 'active',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await seedStore.saveToken(
+        prefs,
+        token: 'tok_old_active',
+        origin: testOrigin,
+      );
+
+      final racingStorage = _FakeSecureStorage(
+        onWriteStarted: writeStarted,
+        writeGate: writeGate,
+      )..values.addAll(seedStorage.values);
+      final racingStore = CredentialStore(storage: racingStorage);
+      final api = ApiClient(
+        baseUrl: testOrigin,
+        credentialStore: racingStore,
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'installation_id': 'ins_race_active',
+              'access_token': 'tok_aborted_new',
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+      );
+
+      final loginFuture = api.loginWithApiKey('KEY-RACE-ACTIVE');
+      await writeStarted.future;
+
+      final logoutFuture = api.clearLocalCredentials();
+      writeGate.complete();
+
+      await expectLater(
+        loginFuture,
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'statusCode', 409),
+        ),
+      );
+      await logoutFuture;
+
+      expect(prefs.getString(CredentialStore.prefKeyTokenRef), isNull);
+      expect(prefs.getBool('local_session_active'), isFalse);
+      expect(
+        racingStorage.values[CredentialStore.secureKeyAccessToken],
+        isNull,
+      );
+      final restored = await AccountPreferences.restoreSession(
+        prefs,
+        expectedOrigin: testOrigin,
+        credentialStore: racingStore,
+      );
+      expect(restored.isSignedOut, isTrue);
     },
   );
 }

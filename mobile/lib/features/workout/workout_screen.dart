@@ -13,6 +13,7 @@ import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
 import '../../services/device_service.dart';
 import '../../services/local_planner.dart';
+import '../../services/live_adjustment.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
@@ -70,6 +71,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   late Map<int, int> _repsByExercise;
   late Map<int, int> _restByExercise;
   late List<CompletedSetLog> _completedSetLogs;
+  late Map<int, int> _completedSetsBySlot;
   late Set<int> _skippedIndices;
   late final DateTime _startedAt;
   Map<String, ExerciseCapability> _capabilities = const {};
@@ -83,8 +85,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   bool _adjusting = false;
   bool _allowPop = false;
   bool _hasWorkoutSession = false;
-  String? _prBannerText;
-  Timer? _prBannerTimer;
+  String? _focusBannerText;
+  Timer? _focusBannerTimer;
   String? _setReaction;
 
   // Screen-owned rest timer state (survives collapse, background, and notification actions!)
@@ -152,7 +154,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     if (resume != null && resume.plan.exercises.isNotEmpty) {
       _sessionId = resume.sessionId;
       _planTitle = resume.plan.title;
-      _exercises = [...resume.plan.exercises];
+      _exercises = ensureUniqueWorkoutItemIds(resume.plan.exercises);
       _exerciseIndex = resume.currentExerciseIndex.clamp(
         0,
         _exercises.length - 1,
@@ -162,17 +164,26 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _repsByExercise = Map<int, int>.from(resume.perExerciseReps);
       _restByExercise = Map<int, int>.from(resume.perExerciseRestSeconds);
       _completedSetLogs = [...resume.completedSetLogs];
-      _skippedIndices = resume.skippedExerciseIndices.toSet();
+      final savedCounts = resume.completedSetsBySlot;
+      _completedSetsBySlot = savedCounts != null
+          ? Map<int, int>.from(savedCounts)
+          : reconstructLegacyCompletedSets(
+              exercises: _exercises,
+              logs: _completedSetLogs,
+              setIndexByExercise: _setIndexByExercise,
+              currentExerciseIndex: _exerciseIndex,
+            );
+      _skippedIndices = resume.skippedExerciseIndices
+          .where((idx) => idx >= 0 && idx < _exercises.length)
+          .toSet();
       _startedAt = DateTime.fromMillisecondsSinceEpoch(resume.startedAtMs);
       _restEndsAtMs = resume.restEndsAtMs;
     } else {
       _sessionId = 'sess_${DateTime.now().millisecondsSinceEpoch}';
       _planTitle = widget.plan.title;
-      _exercises = [...widget.plan.exercises];
+      _exercises = ensureUniqueWorkoutItemIds(widget.plan.exercises);
       _exerciseIndex = 0;
-      _setIndexByExercise = {
-        for (var i = 0; i < _exercises.length; i++) i: 1,
-      };
+      _setIndexByExercise = {for (var i = 0; i < _exercises.length; i++) i: 1};
       _loadByExercise = {
         for (var i = 0; i < _exercises.length; i++) i: _exercises[i].loadKg,
       };
@@ -185,6 +196,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           i: _exercises[i].restSeconds,
       };
       _completedSetLogs = [];
+      _completedSetsBySlot = {};
       _skippedIndices = {};
       _startedAt = DateTime.now();
     }
@@ -197,20 +209,22 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     _hasWorkoutSession = true;
     unawaited(DeviceService.setWakelock(true));
     ActiveWorkoutCoordinator.instance.markWorkoutOpened();
-    unawaited(ActiveWorkoutCoordinator.instance.requestNotificationPermission());
+    unawaited(
+      ActiveWorkoutCoordinator.instance.requestNotificationPermission(),
+    );
 
     _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
-    _elapsedSeconds = DateTime.now().difference(_startedAt).inSeconds.clamp(
-      0,
-      86400,
-    );
+    _elapsedSeconds = DateTime.now()
+        .difference(_startedAt)
+        .inSeconds
+        .clamp(0, 86400);
     _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() {
-        _elapsedSeconds = DateTime.now().difference(_startedAt).inSeconds.clamp(
-          0,
-          86400,
-        );
+        _elapsedSeconds = DateTime.now()
+            .difference(_startedAt)
+            .inSeconds
+            .clamp(0, 86400);
       });
     });
 
@@ -266,6 +280,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     startedAtMs: _startedAt.millisecondsSinceEpoch,
     currentExerciseIndex: _exerciseIndex,
     perExerciseSetIndex: Map<int, int>.from(_setIndexByExercise),
+    completedSetsBySlot: Map<int, int>.from(_completedSetsBySlot),
     perExerciseLoadKg: Map<int, double>.from(_loadByExercise),
     perExerciseReps: Map<int, int>.from(_repsByExercise),
     perExerciseRestSeconds: Map<int, int>.from(_restByExercise),
@@ -319,7 +334,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     _notifActionSub?.cancel();
     _elapsedTimer?.cancel();
     _restTimer?.cancel();
-    _prBannerTimer?.cancel();
+    _focusBannerTimer?.cancel();
     _arcController.dispose();
     if (_hasWorkoutSession) {
       unawaited(DeviceService.setWakelock(false));
@@ -355,7 +370,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _restCustomized = false;
     });
     _arcController.value = _restProgress;
-    _restTimer = Timer.periodic(const Duration(seconds: 1), (_) => _onRestTick());
+    _restTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _onRestTick(),
+    );
     unawaited(_persistSession());
     _syncNotification();
   }
@@ -431,10 +449,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final wasFinished = _restFinished || _restRemainingSeconds == 0;
     final nextConfigured = (_restConfiguredSeconds + delta).clamp(15, 300);
     final nextRemaining = (_restRemainingSeconds + delta).clamp(1, 600);
-    final nextTotal = math.max(_restTotalSeconds + delta, nextRemaining).clamp(
-      1,
-      600,
-    );
+    final nextTotal = math
+        .max(_restTotalSeconds + delta, nextRemaining)
+        .clamp(1, 600);
     final nextEndsAt =
         DateTime.now().millisecondsSinceEpoch + nextRemaining * 1000;
     setState(() {
@@ -537,7 +554,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     if (isPr) {
       unawaited(AppHaptics.personalRecord());
       final diff = _currentLoad - prevCap.lastLoadKg;
-      _showPrBanner('新纪录 · 比上次重 ${_fmtWeight(diff)} kg');
+      _showFocusBanner('新纪录 · 比上次重 ${_fmtWeight(diff)} kg');
     } else {
       AppHaptics.setComplete();
     }
@@ -554,6 +571,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
     setState(() {
       _completedSetLogs.add(log);
+      _completedSetsBySlot[_exerciseIndex] =
+          (_completedSetsBySlot[_exerciseIndex] ?? 0) + 1;
       _selectedEffort = null;
       _setReaction = _buildSetReaction(
         completedInExercise: setIndex,
@@ -593,11 +612,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     }
   }
 
-  void _showPrBanner(String text) {
-    _prBannerTimer?.cancel();
-    setState(() => _prBannerText = text);
-    _prBannerTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) setState(() => _prBannerText = null);
+  void _showFocusBanner(String text) {
+    _focusBannerTimer?.cancel();
+    setState(() => _focusBannerText = text);
+    _focusBannerTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _focusBannerText = null);
     });
   }
 
@@ -608,7 +627,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _loadByExercise[_exerciseIndex] = clamped;
     });
     if (!_exercise.isCardio) {
-      unawaited(_store.saveExercisePreset(slug: _exercise.slug, loadKg: clamped));
+      unawaited(
+        _store.saveExercisePreset(slug: _exercise.slug, loadKg: clamped),
+      );
     }
     unawaited(_persistSession());
     _syncNotification();
@@ -962,10 +983,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           .where((m) => m.type == MemoryType.constraint)
           .map((m) => m.content),
     };
-    final exclude = {
-      ..._exercises.map((e) => e.slug),
-      ...prefs.dislikedSlugs,
-    };
+    final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
     final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
       current: current,
       excludeSlugs: exclude,
@@ -1131,6 +1149,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     setState(() {
       _exercises[_exerciseIndex] = replacement;
       _setIndexByExercise[_exerciseIndex] = 1;
+      _completedSetsBySlot.remove(_exerciseIndex);
+      _skippedIndices.remove(_exerciseIndex);
       _loadByExercise[_exerciseIndex] = replacement.loadKg;
       _repsByExercise[_exerciseIndex] = replacement.initialReps;
       _restByExercise[_exerciseIndex] = replacement.restSeconds;
@@ -1150,7 +1170,6 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   /// Unified Adjust Sheet (P1 #16 — merges old "调整本动作" & "临时调整" cleanly).
   void _showUnifiedAdjustSheet() {
     AppHaptics.selection();
-    final textController = TextEditingController();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1302,52 +1321,19 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: textController,
-                          textInputAction: TextInputAction.done,
-                          decoration: const InputDecoration(
-                            hintText: '或输入其他现场变化…',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filled(
-                        tooltip: '语音输入',
-                        style: IconButton.styleFrom(
-                          backgroundColor: c.accentSoft,
-                          foregroundColor: c.accent,
-                        ),
-                        onPressed: () async {
-                          final transcript = await showVoiceRecordSheet(
-                            sheetContext,
-                            apiClient: _apiClient,
-                            voiceService: _voiceInputService,
-                            prompt: '说说你想怎么调整剩余训练',
-                          );
-                          if (transcript != null &&
-                              transcript.trim().isNotEmpty) {
-                            textController.text = transcript.trim();
-                          }
-                        },
-                        icon: const Icon(Icons.mic_rounded),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: () {
-                      final text = textController.text.trim();
+                  _AdjustmentPrompt(
+                    onRecord: (context) => showVoiceRecordSheet(
+                      context,
+                      apiClient: _apiClient,
+                      voiceService: _voiceInputService,
+                      prompt: '说说你想怎么调整剩余训练',
+                    ),
+                    onSubmit: (text) {
                       Navigator.pop(sheetContext);
-                      if (text.isNotEmpty) {
-                        unawaited(
-                          _applyLiveAdjustment(type: 'free_text', rawText: text),
-                        );
-                      }
+                      unawaited(
+                        _applyLiveAdjustment(type: 'free_text', rawText: text),
+                      );
                     },
-                    child: const Text('重排剩余训练'),
                   ),
                   const SizedBox(height: 8),
                   ListTile(
@@ -1368,7 +1354,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           ),
         );
       },
-    ).whenComplete(textController.dispose);
+    );
   }
 
   void _showRestConfigSheet() {
@@ -1439,9 +1425,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
               ..._exercises.indexed.map((entry) {
                 final idx = entry.$1;
                 final ex = entry.$2;
-                final doneSets = _completedSetLogs
-                    .where((log) => log.exerciseSlug == ex.slug)
-                    .length;
+                final doneSets = _completedSetsForSlot(idx);
                 final savedLoad = _loadByExercise[idx] ?? ex.loadKg;
                 final done = doneSets >= ex.sets;
                 return ListTile(
@@ -1478,9 +1462,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   void _increaseSet() {
     if (_exercise.sets >= 8) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('单动作最多设置 8 组')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('单动作最多设置 8 组')));
       return;
     }
     final updatedSets = _exercise.sets + 1;
@@ -1497,9 +1481,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   void _reduceSet() {
     if (_exercise.sets <= 1) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('至少保留 1 组；不需要请选“跳过本动作”')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('至少保留 1 组；不需要请选“跳过本动作”')));
       return;
     }
     final targetSlug = _exercise.slug;
@@ -1517,9 +1501,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       }
     });
     if (!targetIsCardio) {
-      unawaited(
-        _store.saveExercisePreset(slug: targetSlug, sets: updatedSets),
-      );
+      unawaited(_store.saveExercisePreset(slug: targetSlug, sets: updatedSets));
     }
     unawaited(_persistSession());
   }
@@ -1546,10 +1528,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           .where((m) => m.type == MemoryType.constraint)
           .map((m) => m.content),
     };
-    final exclude = {
-      ..._exercises.map((e) => e.slug),
-      ...prefs.dislikedSlugs,
-    };
+    final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
     final replacement = const LocalWorkoutPlanner().pickReplacementExercise(
       current: current,
       excludeSlugs: exclude,
@@ -1563,6 +1542,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       setState(() {
         _exercises[_exerciseIndex] = replacement;
         _setIndexByExercise[_exerciseIndex] = 1;
+        _completedSetsBySlot.remove(_exerciseIndex);
+        _skippedIndices.remove(_exerciseIndex);
         _loadByExercise[_exerciseIndex] = replacement.loadKg;
         _repsByExercise[_exerciseIndex] = replacement.initialReps;
         _restByExercise[_exerciseIndex] = replacement.restSeconds;
@@ -1582,29 +1563,69 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     }
   }
 
+  int _completedSetsForSlot(int index) => _completedSetsBySlot[index] ?? 0;
+
+  bool _isSlotCompleted(int index, {List<WorkoutExercise>? exercises}) {
+    final list = exercises ?? _exercises;
+    if (index < 0 || index >= list.length) return false;
+    final targetSets = list[index].sets;
+    return targetSets > 0 && _completedSetsForSlot(index) >= targetSets;
+  }
+
+  static WorkoutExercise _withLiveTargets(
+    WorkoutExercise exercise, {
+    double? loadKg,
+    int? restSeconds,
+  }) {
+    final nextLoad = loadKg ?? exercise.loadKg;
+    final nextRest = restSeconds ?? exercise.restSeconds;
+    if (nextLoad == exercise.loadKg && nextRest == exercise.restSeconds) {
+      return exercise;
+    }
+    return exercise.copyWith(loadKg: nextLoad, restSeconds: nextRest);
+  }
+
   Future<void> _applyLiveAdjustment({
     required String type,
     int? remainingMinutes,
     String? avoidArea,
     String? rawText,
   }) async {
+    if (_adjusting || _exercises.isEmpty) return;
     setState(() => _adjusting = true);
-    final completedIndices = <int>{};
+    final baseExercises = ensureUniqueWorkoutItemIds(_exercises);
+    final oldExerciseIndex = _exerciseIndex.clamp(0, baseExercises.length - 1);
+    final oldCompletedIndices = <int>{};
     final completedItemIds = <String>[];
-    for (var i = 0; i < _exercises.length; i++) {
-      final ex = _exercises[i];
-      final doneCount = _completedSetLogs
-          .where((log) => log.exerciseSlug == ex.slug)
-          .length;
-      if (doneCount >= ex.sets) {
-        completedIndices.add(i);
-        if (ex.itemId != null) completedItemIds.add(ex.itemId!);
+    for (var i = 0; i < baseExercises.length; i++) {
+      if (_isSlotCompleted(i, exercises: baseExercises)) {
+        oldCompletedIndices.add(i);
+        final id = baseExercises[i].itemId;
+        if (id != null && id.isNotEmpty) completedItemIds.add(id);
       }
     }
 
+    final sentExercises = <WorkoutExercise>[
+      for (var i = 0; i < baseExercises.length; i++)
+        if (oldCompletedIndices.contains(i))
+          baseExercises[i]
+        else
+          _withLiveTargets(
+            baseExercises[i],
+            loadKg: _loadByExercise[i],
+            restSeconds: _restByExercise[i],
+          ),
+    ];
+    final oldCompletedSetsBySlot = Map<int, int>.from(_completedSetsBySlot);
+    final oldSetIndexByExercise = Map<int, int>.from(_setIndexByExercise);
+    final oldLoadByExercise = Map<int, double>.from(_loadByExercise);
+    final oldRepsByExercise = Map<int, int>.from(_repsByExercise);
+    final oldRestByExercise = Map<int, int>.from(_restByExercise);
+    final oldSkippedIndices = Set<int>.from(_skippedIndices);
+
     final currentPlan = widget.plan.copyWith(
       title: _planTitle,
-      exercises: _exercises,
+      exercises: sentExercises,
     );
     WorkoutPlan adjusted;
     try {
@@ -1613,10 +1634,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         type: type,
         remainingMinutes: remainingMinutes,
         avoidArea: avoidArea,
-        targetItemId: _exercise.itemId,
+        targetItemId: sentExercises[oldExerciseIndex].itemId,
         rawText: rawText,
         completedItemIds: completedItemIds,
-        completedExerciseIndices: completedIndices,
+        completedExerciseIndices: oldCompletedIndices,
       );
     } catch (error) {
       if (!mounted) return;
@@ -1640,27 +1661,53 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       ).showSnackBar(SnackBar(content: Text(message)));
       return;
     }
+
+    final reconciled = reconcileLiveAdjustment(
+      sentExercises: sentExercises,
+      adjustedExercises: adjusted.exercises,
+      adjustmentType: type,
+      isLocalFallback: adjusted.source == 'local_fallback',
+      oldExerciseIndex: oldExerciseIndex,
+      oldCompletedIndices: oldCompletedIndices,
+      oldCompletedSetsBySlot: oldCompletedSetsBySlot,
+      oldSetIndexByExercise: oldSetIndexByExercise,
+      oldLoadByExercise: oldLoadByExercise,
+      oldRepsByExercise: oldRepsByExercise,
+      oldRestByExercise: oldRestByExercise,
+      oldSkippedIndices: oldSkippedIndices,
+    );
+
     setState(() {
       _planTitle = adjusted.title;
-      _exercises = [...adjusted.exercises];
-      if (_exerciseIndex >= _exercises.length) {
-        _exerciseIndex = (_exercises.length - 1).clamp(0, _exercises.length);
-      }
-      for (var i = 0; i < _exercises.length; i++) {
-        _setIndexByExercise.putIfAbsent(i, () => 1);
-        if (!completedIndices.contains(i)) {
-          _loadByExercise[i] = _exercises[i].loadKg;
-          _repsByExercise[i] = _exercises[i].initialReps;
-          _restByExercise[i] = _exercises[i].restSeconds;
+      _exercises = reconciled.exercises;
+      _exerciseIndex = reconciled.exerciseIndex;
+      _setIndexByExercise = reconciled.setIndexByExercise;
+      _completedSetsBySlot = reconciled.completedSetsBySlot;
+      _loadByExercise = reconciled.loadByExercise;
+      _repsByExercise = reconciled.repsByExercise;
+      _restByExercise = reconciled.restByExercise;
+      _skippedIndices = reconciled.skippedIndices;
+      _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
+      if (reconciled.currentExerciseChanged) {
+        _selectedEffort = null;
+        _setReaction = null;
+        if (_restActive) {
+          _restTimer?.cancel();
+          _restActive = false;
+          _restFullScreen = false;
+          _restFinished = false;
+          _restEndsAtMs = null;
         }
       }
       _adjusting = false;
     });
     unawaited(_persistSession());
     _syncNotification();
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(adjusted.coachMessage)));
+    _showFocusBanner(
+      adjusted.coachMessage.trim().isEmpty
+          ? '已调整剩余训练'
+          : adjusted.coachMessage.trim(),
+    );
   }
 
   void _openCurrentExerciseDetail() {
@@ -1859,8 +1906,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             ),
           ),
 
-          // Subtle live PR callout when user beats previous record
-          if (_prBannerText != null)
+          // Temporary feedback stays clear of the bottom workout controls.
+          if (_focusBannerText != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
               child: Container(
@@ -1873,7 +1920,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                 ),
                 child: Text(
-                  _prBannerText!,
+                  _focusBannerText!,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: c.sage,
@@ -2371,7 +2420,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         : isFinal
         ? c.danger
         : c.accent;
-    final nextWeight = _currentLoad > 0 ? '${_fmtWeight(_currentLoad)} kg × ' : '';
+    final nextWeight = _currentLoad > 0
+        ? '${_fmtWeight(_currentLoad)} kg × '
+        : '';
 
     return GestureDetector(
       key: const ValueKey('workout_rest_fullscreen'),
@@ -2732,6 +2783,75 @@ class _FocusToolChip extends StatelessWidget {
   }
 }
 
+// Keep the controller alive through the bottom sheet's exit transition.
+class _AdjustmentPrompt extends StatefulWidget {
+  const _AdjustmentPrompt({required this.onRecord, required this.onSubmit});
+
+  final Future<String?> Function(BuildContext context) onRecord;
+  final ValueChanged<String> onSubmit;
+
+  @override
+  State<_AdjustmentPrompt> createState() => _AdjustmentPromptState();
+}
+
+class _AdjustmentPromptState extends State<_AdjustmentPrompt> {
+  final _text = TextEditingController();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _text,
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration(hintText: '或输入其他现场变化…'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              tooltip: '语音输入',
+              style: IconButton.styleFrom(
+                backgroundColor: c.accentSoft,
+                foregroundColor: c.accent,
+              ),
+              onPressed: () async {
+                final transcript = (await widget.onRecord(context))?.trim();
+                if (mounted && transcript != null && transcript.isNotEmpty) {
+                  _text.text = transcript;
+                }
+              },
+              icon: const Icon(Icons.mic_rounded),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _text,
+          builder: (context, value, child) {
+            final text = value.text.trim();
+            return FilledButton(
+              onPressed: text.isEmpty ? null : () => widget.onSubmit(text),
+              child: child!,
+            );
+          },
+          child: const Text('重排剩余训练'),
+        ),
+      ],
+    );
+  }
+}
+
 class _RestAdjustPill extends StatelessWidget {
   const _RestAdjustPill({required this.label, required this.onTap});
 
@@ -2936,8 +3056,7 @@ class _DirectNumberSheetState<T extends num>
                     ? const TextInputType.numberWithOptions(decimal: true)
                     : TextInputType.number,
                 textInputAction: TextInputAction.done,
-                onSubmitted: (raw) =>
-                    Navigator.pop(context, widget.parse(raw)),
+                onSubmitted: (raw) => Navigator.pop(context, widget.parse(raw)),
                 style: TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.w800,

@@ -196,10 +196,8 @@ class MuscleState {
   factory MuscleState.fromJson(Map<String, dynamic> json) => MuscleState(
     muscleGroup: (json['muscle_group'] as String?) ?? '',
     lastTrainedAtMs: (json['last_trained_at_ms'] as num?)?.toInt(),
-    effectiveSets14d:
-        (json['effective_sets_14d'] as num?)?.toDouble() ?? 0,
-    effectiveSets30d:
-        (json['effective_sets_30d'] as num?)?.toDouble() ?? 0,
+    effectiveSets14d: (json['effective_sets_14d'] as num?)?.toDouble() ?? 0,
+    effectiveSets30d: (json['effective_sets_30d'] as num?)?.toDouble() ?? 0,
     priorityScore: ((json['priority_score'] as num?)?.toDouble() ?? 50).clamp(
       0,
       100,
@@ -214,6 +212,7 @@ class ActiveWorkoutSession {
     required this.startedAtMs,
     required this.currentExerciseIndex,
     required this.perExerciseSetIndex,
+    this.completedSetsBySlot,
     required this.perExerciseLoadKg,
     required this.perExerciseReps,
     required this.perExerciseRestSeconds,
@@ -228,6 +227,9 @@ class ActiveWorkoutSession {
   final int startedAtMs;
   final int currentExerciseIndex;
   final Map<int, int> perExerciseSetIndex;
+  // Absent only in legacy sessions. Slugs cannot distinguish repeated exercises
+  // or sets performed before replacing a movement.
+  final Map<int, int>? completedSetsBySlot;
   final Map<int, double> perExerciseLoadKg;
   final Map<int, int> perExerciseReps;
   final Map<int, int> perExerciseRestSeconds;
@@ -242,6 +244,7 @@ class ActiveWorkoutSession {
     WorkoutPlan? plan,
     int? currentExerciseIndex,
     Map<int, int>? perExerciseSetIndex,
+    Map<int, int>? completedSetsBySlot,
     Map<int, double>? perExerciseLoadKg,
     Map<int, int>? perExerciseReps,
     Map<int, int>? perExerciseRestSeconds,
@@ -256,6 +259,7 @@ class ActiveWorkoutSession {
     startedAtMs: startedAtMs,
     currentExerciseIndex: currentExerciseIndex ?? this.currentExerciseIndex,
     perExerciseSetIndex: perExerciseSetIndex ?? this.perExerciseSetIndex,
+    completedSetsBySlot: completedSetsBySlot ?? this.completedSetsBySlot,
     perExerciseLoadKg: perExerciseLoadKg ?? this.perExerciseLoadKg,
     perExerciseReps: perExerciseReps ?? this.perExerciseReps,
     perExerciseRestSeconds:
@@ -275,13 +279,15 @@ class ActiveWorkoutSession {
     'per_exercise_set_index': perExerciseSetIndex.map(
       (k, v) => MapEntry('$k', v),
     ),
-    'per_exercise_load_kg': perExerciseLoadKg.map(
-      (k, v) => MapEntry('$k', v),
-    ),
+    'per_exercise_load_kg': perExerciseLoadKg.map((k, v) => MapEntry('$k', v)),
     'per_exercise_reps': perExerciseReps.map((k, v) => MapEntry('$k', v)),
     'per_exercise_rest_seconds': perExerciseRestSeconds.map(
       (k, v) => MapEntry('$k', v),
     ),
+    if (completedSetsBySlot != null)
+      'completed_sets_by_slot': completedSetsBySlot!.map(
+        (k, v) => MapEntry('$k', v),
+      ),
     'completed_set_logs': completedSetLogs.map((log) => log.toJson()).toList(),
     'skipped_exercise_indices': skippedExerciseIndices,
     if (restEndsAtMs != null) 'rest_ends_at_ms': restEndsAtMs,
@@ -320,13 +326,18 @@ class ActiveWorkoutSession {
       currentExerciseIndex:
           (json['current_exercise_index'] as num?)?.toInt() ?? 0,
       perExerciseSetIndex: parseIntMap('per_exercise_set_index'),
+      completedSetsBySlot:
+          json['completed_sets_by_slot'] is Map<String, dynamic>
+          ? parseIntMap('completed_sets_by_slot')
+          : null,
       perExerciseLoadKg: parseDoubleMap('per_exercise_load_kg'),
       perExerciseReps: parseIntMap('per_exercise_reps'),
       perExerciseRestSeconds: parseIntMap('per_exercise_rest_seconds'),
       completedSetLogs:
           ((json['completed_set_logs'] as List<dynamic>?) ?? const [])
               .map(
-                (item) => CompletedSetLog.fromJson(item as Map<String, dynamic>),
+                (item) =>
+                    CompletedSetLog.fromJson(item as Map<String, dynamic>),
               )
               .toList(),
       skippedExerciseIndices:
@@ -494,9 +505,9 @@ class WorkoutHistoryStore {
   Future<void> delete(String id, {AccountPreferences? accountPrefs}) async {
     final preferences = accountPrefs ?? await AccountPreferences.resolve();
     if (!preferences.canWrite || !preferences.isStillActive()) return;
-    final remaining = (await load(accountPrefs: preferences))
-        .where((item) => item.id != id)
-        .toList();
+    final remaining = (await load(
+      accountPrefs: preferences,
+    )).where((item) => item.id != id).toList();
     if (!preferences.isStillActive()) return;
     await preferences.setStringList(
       _recordsKey,

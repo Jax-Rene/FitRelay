@@ -119,8 +119,15 @@ class CredentialStore {
   /// Server origin bound to the active credential.
   static const String prefKeyOrigin = 'access_token_origin';
 
-  /// Single secure storage slot holding the ref- and origin-bound payload.
+  /// Rotate between two slots so a failed replacement cannot overwrite the
+  /// current session. Original refs and legacy upgrades use the first slot.
   static const String secureKeyAccessToken = 'fitrelay_access_token_v1';
+
+  static const _alternateKey = 'fitrelay_access_token_v1_alt';
+  static const _alternatePrefix = 'tokref2_';
+
+  static String _slotFor(String ref) =>
+      ref.startsWith(_alternatePrefix) ? _alternateKey : secureKeyAccessToken;
 
   static const String _prefKeyLocalSessionActive = 'local_session_active';
 
@@ -128,8 +135,8 @@ class CredentialStore {
   final SecureKeyValueStorage _storage;
   Future<void>? _pending;
 
-  static String _generateRef() =>
-      'tokref_${base64UrlEncode(List.generate(16, (_) => _random.nextInt(256)))}';
+  static String _generateRef({bool alternate = false}) =>
+      '${alternate ? _alternatePrefix : "tokref_"}${base64UrlEncode(List.generate(16, (_) => _random.nextInt(256)))}';
 
   static String normalizeOrigin(String url) {
     final trimmed = url.trim();
@@ -185,6 +192,7 @@ class CredentialStore {
     required String token,
     required String origin,
     bool Function()? isCancelled,
+    Future<void> Function()? beforeCommit,
   }) => _serialized(() async {
     final trimmedToken = token.trim();
     final trimmedOrigin = origin.trim();
@@ -196,15 +204,21 @@ class CredentialStore {
       return null;
     }
 
-    final newRef = _generateRef();
+    final previousRef = prefs.getString(prefKeyTokenRef)?.trim() ?? '';
+    final newRef = _generateRef(
+      alternate:
+          previousRef.isNotEmpty &&
+          _slotFor(previousRef) == secureKeyAccessToken,
+    );
+    final slot = _slotFor(newRef);
     final payload = _StoredCredentialPayload(
       ref: newRef,
       origin: normalizedOrigin,
       token: trimmedToken,
     );
     try {
-      await _storage.write(secureKeyAccessToken, payload.encode());
-      final readBack = await _storage.read(secureKeyAccessToken);
+      await _storage.write(slot, payload.encode());
+      final readBack = await _storage.read(slot);
       final verified = _StoredCredentialPayload.tryDecode(readBack);
       if (verified == null ||
           verified.ref != newRef ||
@@ -213,23 +227,34 @@ class CredentialStore {
         throw const CredentialStorageException('安全存储写入校验失败');
       }
     } on CredentialStorageException {
+      await _deleteSlotBestEffort(slot);
       rethrow;
     } catch (_) {
+      await _deleteSlotBestEffort(slot);
       throw const CredentialStorageException('安全存储暂不可用');
     }
 
-    if (isCancelled?.call() ?? false) {
-      await _deleteIfRefMatchesBestEffort(newRef);
-      return null;
+    var committed = false;
+    try {
+      if (isCancelled?.call() ?? false) return null;
+      // Atomically ordered with reads and sign-out. Only now may the caller
+      // suspend the old account, before the new ref becomes observable.
+      await beforeCommit?.call();
+      if (isCancelled?.call() ?? false) return null;
+      if (!await prefs.setString(prefKeyOrigin, trimmedOrigin) ||
+          !await prefs.setString(prefKeyTokenRef, newRef)) {
+        await prefs.reload();
+        throw const CredentialStorageException('无法保存登录信息，请检查设备存储');
+      }
+      committed = true;
+      await prefs.remove(prefKeyLegacyAccessToken);
+      if (previousRef.isNotEmpty) {
+        await _deleteSlotBestEffort(_slotFor(previousRef));
+      }
+      return newRef;
+    } finally {
+      if (!committed) await _deleteSlotBestEffort(slot);
     }
-
-    if (!await prefs.setString(prefKeyOrigin, trimmedOrigin) ||
-        !await prefs.setString(prefKeyTokenRef, newRef)) {
-      await prefs.reload();
-      throw const CredentialStorageException('无法保存登录信息，请检查设备存储');
-    }
-    await prefs.remove(prefKeyLegacyAccessToken);
-    return newRef;
   });
 
   /// Clears preference markers first and best-effort deletes the secure token.
@@ -312,7 +337,7 @@ class CredentialStore {
     if (tokenRef != null && tokenRef.isNotEmpty) {
       final String? rawSecure;
       try {
-        rawSecure = await _storage.read(secureKeyAccessToken);
+        rawSecure = await _storage.read(_slotFor(tokenRef));
       } catch (_) {
         return const CredentialReadResult.storageError();
       }
@@ -400,19 +425,24 @@ class CredentialStore {
     await prefs.remove(prefKeyTokenRef);
     await prefs.remove(prefKeyLegacyAccessToken);
     await prefs.remove(prefKeyOrigin);
+    await _deleteSlotBestEffort(secureKeyAccessToken);
+    await _deleteSlotBestEffort(_alternateKey);
+  }
+
+  Future<void> _deleteSlotBestEffort(String slot) async {
     try {
-      await _storage.delete(secureKeyAccessToken);
+      await _storage.delete(slot);
     } catch (_) {
-      // Best-effort cleanup; the prefs gate is already cleared.
+      // An orphaned payload is never read without a matching active ref.
     }
   }
 
   Future<void> _deleteIfRefMatchesBestEffort(String expectedRef) async {
     try {
-      final raw = await _storage.read(secureKeyAccessToken);
+      final raw = await _storage.read(_slotFor(expectedRef));
       final parsed = _StoredCredentialPayload.tryDecode(raw);
       if (parsed != null && parsed.ref == expectedRef) {
-        await _storage.delete(secureKeyAccessToken);
+        await _storage.delete(_slotFor(expectedRef));
       }
     } catch (_) {
       // Best-effort cleanup only.
