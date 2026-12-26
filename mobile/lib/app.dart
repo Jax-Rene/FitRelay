@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'features/auth/login_screen.dart';
 import 'features/home/main_tab_shell.dart';
 import 'features/onboarding/onboarding_screen.dart';
+import 'services/account_preferences.dart';
 import 'services/active_workout_coordinator.dart';
 import 'services/api_client.dart';
 import 'services/local_store.dart';
@@ -37,6 +38,8 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
       widget.apiClient ?? ApiClient(store: _store);
   late final UpdateService _updateService =
       widget.updateService ?? UpdateService(baseUrl: _apiClient.baseUrl);
+  late final StreamSubscription<void> _expiry;
+  String? _activeAccountId;
   bool _loggedIn = false;
   bool _onboardingCompleted = false;
   bool _ready = false;
@@ -48,12 +51,14 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _store.attachRemoteSync(_apiClient);
+    _expiry = ApiClient.sessionExpired.listen((_) => _closeSession());
     WidgetsBinding.instance.addObserver(this);
     _restore();
   }
 
   @override
   void dispose() {
+    _expiry.cancel();
     _store.cancelPendingSyncTimers();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -78,11 +83,20 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
       AppThemeController.load(),
     ]);
     final preferences = results[0] as SharedPreferences;
+    final accountPrefs = await AccountPreferences.restoreSession(
+      preferences,
+      defaultOrigin: _apiClient.baseUrl,
+      credentialStore: _apiClient.credentialStore,
+    );
+    final loggedIn = accountPrefs.isScoped;
+    final onboardingCompleted = loggedIn
+        ? (accountPrefs.getBool('onboarding_completed') ?? false)
+        : false;
     if (!mounted) return;
     setState(() {
-      _loggedIn = preferences.getBool('local_session_active') ?? false;
-      _onboardingCompleted =
-          preferences.getBool('onboarding_completed') ?? false;
+      _activeAccountId = accountPrefs.accountId;
+      _loggedIn = loggedIn;
+      _onboardingCompleted = onboardingCompleted;
       _ready = true;
     });
     if (_loggedIn) {
@@ -110,13 +124,19 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
         DateTime.now().difference(lastCheck) < widget.autoUpdateCooldown) {
       return;
     }
+    final sessionEpoch = AccountPreferences.currentEpoch;
     _checkingAutoUpdate = true;
     try {
       final result = await _updateService.checkForUpdate();
       if (result != null) {
         _lastUpdateCheckAt = DateTime.now();
       }
-      if (!mounted || result == null || !result.hasUpdate) return;
+      if (!mounted ||
+          sessionEpoch != AccountPreferences.currentEpoch ||
+          result == null ||
+          !result.hasUpdate) {
+        return;
+      }
       final latestBuild = effectiveBuildNumber(result.latest.versionCode);
       final alreadyPrompted = await _store.loadPromptedUpdateCode();
       if (alreadyPrompted != null &&
@@ -124,7 +144,9 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
         return;
       }
       await _store.savePromptedUpdateCode(result.latest.versionCode);
-      if (!mounted || ActiveWorkoutCoordinator.instance.isWorkoutScreenOpen) {
+      if (!mounted ||
+          sessionEpoch != AccountPreferences.currentEpoch ||
+          ActiveWorkoutCoordinator.instance.isWorkoutScreenOpen) {
         return;
       }
       ActiveWorkoutCoordinator.instance.setPendingUpdate(result);
@@ -137,8 +159,18 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
 
   Future<void> _loginWithKey(String apiKey) async {
     await _apiClient.loginWithApiKey(apiKey);
+    final preferences = await SharedPreferences.getInstance();
+    final accountPrefs = await AccountPreferences.resolve(preferences);
+    if (!accountPrefs.isScoped || !accountPrefs.isStillActive()) return;
+    _store.handleAccountSwitch();
+    final onboardingCompleted =
+        accountPrefs.getBool('onboarding_completed') ?? false;
     if (!mounted) return;
-    setState(() => _loggedIn = true);
+    setState(() {
+      _activeAccountId = accountPrefs.accountId;
+      _loggedIn = true;
+      _onboardingCompleted = onboardingCompleted;
+    });
     unawaited(_store.syncWithRemote());
     if (widget.autoCheckUpdate && _onboardingCompleted) {
       unawaited(_checkForUpdateSilently());
@@ -146,21 +178,27 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
   }
 
   Future<void> _logout() async {
+    await _apiClient.clearLocalCredentials();
+    _closeSession();
+  }
+
+  void _closeSession() {
     ActiveWorkoutCoordinator.instance.clearWorkout();
-    await _store.resetLocalSyncState();
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool('local_session_active', false);
-    await preferences.remove('access_token');
-    await preferences.remove('access_token_origin');
-    await preferences.remove('saved_api_key');
+    _store.handleAccountSwitch();
     if (!mounted) return;
-    setState(() => _loggedIn = false);
+    _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+    setState(() {
+      _activeAccountId = null;
+      _loggedIn = false;
+      _onboardingCompleted = false;
+    });
   }
 
   Future<void> _completeOnboarding() async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool('onboarding_completed', true);
-    if (!mounted) return;
+    final accountPrefs = await AccountPreferences.resolve();
+    if (!accountPrefs.canWrite || !accountPrefs.isStillActive()) return;
+    await accountPrefs.setBool('onboarding_completed', true);
+    if (!mounted || !accountPrefs.isStillActive()) return;
     setState(() => _onboardingCompleted = true);
     if (widget.autoCheckUpdate) {
       unawaited(_checkForUpdateSilently());
@@ -183,17 +221,23 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
             : !_loggedIn
             ? LoginScreen(onLogin: _loginWithKey)
             : _onboardingCompleted
-            ? MainTabShell(
-                onLogout: _logout,
-                apiClient: _apiClient,
-                updateService: _updateService,
-                store: _store,
-                autoCheckUpdate: false,
+            ? KeyedSubtree(
+                key: ValueKey('main_${_activeAccountId ?? 'anon'}'),
+                child: MainTabShell(
+                  onLogout: _logout,
+                  apiClient: _apiClient,
+                  updateService: _updateService,
+                  store: _store,
+                  autoCheckUpdate: false,
+                ),
               )
-            : OnboardingScreen(
-                onCompleted: _completeOnboarding,
-                apiClient: _apiClient,
-                store: _store,
+            : KeyedSubtree(
+                key: ValueKey('onboarding_${_activeAccountId ?? 'anon'}'),
+                child: OnboardingScreen(
+                  onCompleted: _completeOnboarding,
+                  apiClient: _apiClient,
+                  store: _store,
+                ),
               ),
       ),
     );

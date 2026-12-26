@@ -7,6 +7,8 @@ import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'account_preferences.dart';
+
 class EnvironmentSnapshot {
   const EnvironmentSnapshot({
     required this.locationLabel,
@@ -42,11 +44,11 @@ class LiveEnvironmentService implements EnvironmentService {
 
   @override
   Future<EnvironmentSnapshot?> cached() async {
-    final preferences = await SharedPreferences.getInstance();
-    final location = preferences.getString(_locationKey);
-    final weather = preferences.getString(_weatherKey);
-    final humidity = preferences.getInt(_humidityKey);
-    final updatedAt = preferences.getInt(_updatedAtKey);
+    final accountPrefs = await AccountPreferences.resolve();
+    final location = accountPrefs.getString(_locationKey);
+    final weather = accountPrefs.getString(_weatherKey);
+    final humidity = accountPrefs.getInt(_humidityKey);
+    final updatedAt = accountPrefs.getInt(_updatedAtKey);
     if (location == null ||
         weather == null ||
         humidity == null ||
@@ -63,6 +65,8 @@ class LiveEnvironmentService implements EnvironmentService {
 
   @override
   Future<EnvironmentSnapshot> refresh() async {
+    final prefs = await SharedPreferences.getInstance();
+    final accountPrefs = await AccountPreferences.resolve(prefs);
     if (!await Geolocator.isLocationServiceEnabled()) {
       throw const EnvironmentException('请先开启系统定位');
     }
@@ -103,7 +107,7 @@ class LiveEnvironmentService implements EnvironmentService {
       humidity: weather.humidity.round(),
       updatedAt: DateTime.now(),
     );
-    await _cache(snapshot);
+    await _cache(snapshot, prefs: prefs, accountPrefs: accountPrefs);
     return snapshot;
   }
 
@@ -146,13 +150,17 @@ class LiveEnvironmentService implements EnvironmentService {
     );
   }
 
-  Future<void> _cache(EnvironmentSnapshot snapshot) async {
-    final preferences = await SharedPreferences.getInstance();
+  Future<void> _cache(
+    EnvironmentSnapshot snapshot, {
+    required SharedPreferences prefs,
+    required AccountPreferences accountPrefs,
+  }) async {
+    if (!accountPrefs.canWrite || !accountPrefs.isStillActive(prefs)) return;
     await Future.wait([
-      preferences.setString(_locationKey, snapshot.locationLabel),
-      preferences.setString(_weatherKey, snapshot.weatherLabel),
-      preferences.setInt(_humidityKey, snapshot.humidity),
-      preferences.setInt(
+      accountPrefs.setString(_locationKey, snapshot.locationLabel),
+      accountPrefs.setString(_weatherKey, snapshot.weatherLabel),
+      accountPrefs.setInt(_humidityKey, snapshot.humidity),
+      accountPrefs.setInt(
         _updatedAtKey,
         snapshot.updatedAt.millisecondsSinceEpoch,
       ),

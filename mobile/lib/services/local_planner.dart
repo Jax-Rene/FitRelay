@@ -85,7 +85,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           context.profile.limitation.isNotEmpty)
         context.profile.limitation,
       ...context.memories
-          .where((m) => m.status == 'confirmed' && m.type == MemoryType.constraint)
+          .where(
+            (m) => m.status == 'confirmed' && m.type == MemoryType.constraint,
+          )
           .map((m) => m.content),
       ...checkin.painAreas,
     };
@@ -96,7 +98,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           context.profile.spokenIntroduction!.isNotEmpty)
         context.profile.spokenIntroduction!,
       ...context.memories
-          .where((m) => m.status == 'confirmed' && m.type == MemoryType.preference)
+          .where(
+            (m) => m.status == 'confirmed' && m.type == MemoryType.preference,
+          )
           .map((m) => m.content),
     ];
     final preferMachine = preferences.any(
@@ -109,17 +113,23 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         !checkin.avoidedFocus.contains('cardio') &&
         (minutes >= 50 || checkin.wantedFocus.contains('cardio'));
 
-    final avoidedMuscles = _mapFocusToMuscles(checkin.avoidedFocus);
-    final wantedMuscles = _mapFocusToMuscles(checkin.wantedFocus);
+    final avoidedMuscles = normalizeMusclesForAreas(checkin.avoidedFocus);
+    final wantedMuscles = normalizeMusclesForAreas(checkin.wantedFocus);
 
     // Order target muscle groups by wanted focus first, then muscle state priority.
     final priorityMap = <String, double>{
       for (final state in context.muscleStates)
         state.muscleGroup: state.priorityScore,
     };
-    final candidateMuscles = <String>['腿部', '胸部', '背部', '肩部', '核心', '二头', '三头']
-        .where((m) => !avoidedMuscles.contains(m))
-        .toList();
+    final candidateMuscles = <String>[
+      '腿部',
+      '胸部',
+      '背部',
+      '肩部',
+      '核心',
+      '二头',
+      '三头',
+    ].where((m) => !avoidedMuscles.contains(m)).toList();
     candidateMuscles.sort((a, b) {
       final aWanted = wantedMuscles.contains(a) ? 1000.0 : 0.0;
       final bWanted = wantedMuscles.contains(b) ? 1000.0 : 0.0;
@@ -225,7 +235,10 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       String? cardioSlug;
       String cardioName = '跑步机快走';
       String cardioCue = '保持能够说完整句子的坡度快走强度。';
-      if (!context.dislikedSlugs.contains('incline_treadmill_walk')) {
+      if (!context.dislikedSlugs.contains('incline_treadmill_walk') &&
+          blockedTags
+              .intersection(riskTagsForSlug('incline_treadmill_walk'))
+              .isEmpty) {
         cardioSlug = 'incline_treadmill_walk';
       } else {
         final altCardio = exerciseCatalog.where(
@@ -269,7 +282,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     // Trim sets if estimated minutes exceeds available time.
     // Trim exercises without user-remembered sets first.
     var estimated = estimatePlanMinutes(chosen);
-    while (estimated > minutes && chosen.any((e) => !e.isCardio && e.sets > 2)) {
+    while (estimated > minutes &&
+        chosen.any((e) => !e.isCardio && e.sets > 2)) {
       final hasNonPresetTrimmable = chosen.any(
         (e) =>
             !e.isCardio &&
@@ -309,7 +323,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         sessionType: detrained ? 'recovery_full_body' : 'full_body',
         goalSummary: goalSummary,
         coachMessage: coachMessage,
-        estimatedMinutes: estimated.clamp(10, minutes),
+        estimatedMinutes: chosen.isEmpty ? 0 : estimated.clamp(10, minutes),
         intensityGuidance: coachMessage,
         source: 'local_fallback',
         fallbackNotice: context.fallbackNotice,
@@ -330,23 +344,27 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     Set<String> dislikedSlugs = const {},
   }) async {
     var effectiveType = adjustment.type;
-    var remainingMinutes = adjustment.remainingMinutes;
     var avoidArea = adjustment.avoidArea;
     final raw = adjustment.rawText?.trim() ?? '';
 
+    final parsedRaw = raw.isNotEmpty ? CheckInParser.parse(raw) : null;
     if (effectiveType == 'free_text' && raw.isNotEmpty) {
       if (raw.contains('分钟') || raw.contains('半小时') || raw.contains('赶时间')) {
         effectiveType = 'shorten';
-        remainingMinutes ??= CheckInParser.parse(raw).availableMinutes;
       } else if (raw.contains('太重') ||
           raw.contains('累') ||
           raw.contains('轻松')) {
         effectiveType = 'reduce_intensity';
-      } else if (raw.contains('被占') || raw.contains('换') || raw.contains('替换')) {
+      } else if (raw.contains('被占') ||
+          raw.contains('换') ||
+          raw.contains('替换')) {
         effectiveType = 'replace_exercise';
       } else if (raw.contains('不舒服') ||
           raw.contains('痛') ||
-          raw.contains('别练')) {
+          raw.contains('别练') ||
+          raw.contains('不练') ||
+          raw.contains('不想练') ||
+          raw.contains('避开')) {
         effectiveType = 'avoid_area';
         for (final area in const ['腰', '肩', '膝', '胸', '背', '腿', '腕']) {
           if (raw.contains(area)) {
@@ -357,44 +375,117 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       }
     }
 
+    final blockedTags = normalizeAreaToRiskTags([
+      if (avoidArea != null && avoidArea.trim().isNotEmpty) avoidArea.trim(),
+      ...constraints,
+      ...?parsedRaw?.painAreas,
+    ]);
+    final avoidedMuscles = normalizeMusclesForAreas([
+      if (avoidArea != null && avoidArea.trim().isNotEmpty)
+        ...CheckInParser.parse('不练${avoidArea.trim()}').avoidedFocus,
+      ...?parsedRaw?.avoidedFocus,
+    ]);
+
     final exercises = [...current.exercises];
     var title = current.title;
     var message = current.coachMessage;
 
     switch (effectiveType) {
       case 'shorten':
-        final target = (remainingMinutes ?? 20).clamp(10, 180);
-        final kept = <WorkoutExercise>[];
-        final remaining = <WorkoutExercise>[];
-        for (var i = 0; i < exercises.length; i++) {
-          if (completedExerciseIndices.contains(i)) {
-            kept.add(exercises[i]);
-          } else {
-            remaining.add(exercises[i]);
+        final cap =
+            adjustment.remainingMinutes ??
+            ((raw.contains('分钟') || raw.contains('半小时'))
+                ? parsedRaw?.availableMinutes
+                : null);
+        final target = (cap ?? 20).clamp(5, 180);
+        final done = completedExerciseIndices
+            .where((i) => i >= 0 && i < exercises.length)
+            .toSet();
+        final maxDone = done.isEmpty
+            ? -1
+            : done.reduce((a, b) => a > b ? a : b);
+        int leftMins() => estimatePlanMinutes([
+          for (var i = 0; i < exercises.length; i++)
+            if (!done.contains(i)) exercises[i],
+        ]);
+        final beforeMins = leftMins();
+        if (exercises.length - done.length <= 0 || beforeMins <= target) {
+          message = exercises.length - done.length <= 0
+              ? (done.isNotEmpty ? '当前动作均已完成，无需缩短计划。' : '当前计划暂无可调整的动作。')
+              : (done.isNotEmpty
+                    ? '已完成部分保持不变，剩余动作预计 $beforeMins 分钟，已在 $target 分钟内，无需精简。'
+                    : '当前计划预计 $beforeMins 分钟，已在 $target 分钟内，无需精简。');
+          break;
+        }
+        var changed = false;
+        // Drop trailing uncompleted cardio first if strength remains, then trim sets, then drop trailing items.
+        for (
+          var i = exercises.length - 1;
+          i > maxDone && leftMins() > target;
+          i--
+        ) {
+          if (exercises[i].isCardio &&
+              exercises.length - done.length > 1 &&
+              exercises.asMap().entries.any(
+                (e) => !done.contains(e.key) && !e.value.isCardio,
+              )) {
+            exercises.removeAt(i);
+            changed = true;
           }
         }
-        // Prefer strength exercises over cardio when time is tight.
-        final prioritized = [
-          ...remaining.where((e) => !e.isCardio),
-          ...remaining.where((e) => e.isCardio),
-        ];
-        final selectedRemaining = <WorkoutExercise>[];
-        var budget = target;
-        for (final ex in prioritized) {
-          final cost = estimatePlanMinutes([ex]);
-          if (selectedRemaining.isEmpty || cost <= budget) {
-            selectedRemaining.add(
-              ex.copyWith(sets: ex.isCardio ? 1 : ex.sets.clamp(1, 2)),
-            );
-            budget -= estimatePlanMinutes([selectedRemaining.last]);
+        for (final minSets in const [2, 1]) {
+          for (
+            var i = exercises.length - 1;
+            minSets == 1 &&
+                i > maxDone &&
+                exercises.length - done.length > 1 &&
+                leftMins() > target;
+            i--
+          ) {
+            exercises.removeAt(i);
+            changed = true;
+          }
+          for (var trimmed = true; trimmed && leftMins() > target;) {
+            trimmed = false;
+            for (
+              var i = exercises.length - 1;
+              i >= 0 && leftMins() > target;
+              i--
+            ) {
+              if (done.contains(i)) continue;
+              final ex = exercises[i];
+              if (!ex.isCardio && ex.sets > minSets) {
+                exercises[i] = ex.copyWith(sets: ex.sets - 1);
+                trimmed = changed = true;
+              } else if (minSets == 1 && ex.isCardio && ex.cardioMinutes > 5) {
+                final next = (ex.cardioMinutes - (leftMins() - target)).clamp(
+                  5,
+                  ex.cardioMinutes,
+                );
+                if (next < ex.cardioMinutes) {
+                  exercises[i] = ex.copyWith(
+                    repsMin: next,
+                    repsMax: next,
+                    targetDurationSeconds: next * 60,
+                  );
+                  trimmed = changed = true;
+                }
+              }
+            }
           }
         }
-        exercises
-          ..clear()
-          ..addAll(kept)
-          ..addAll(selectedRemaining);
-        title = '缩短版训练';
-        message = '已保留已完成部分，并按剩余 $target 分钟精简剩余动作。';
+        final afterMins = leftMins();
+        if (!changed) {
+          message = done.isNotEmpty
+              ? '已完成部分保持不变，剩余动作已是最简安排（约 $afterMins 分钟），无法继续缩短。'
+              : '当前计划已是最简安排（约 $afterMins 分钟），无法继续缩短。';
+        } else {
+          title = '缩短版训练';
+          final prefix = done.isNotEmpty ? '已保留已完成部分，剩余动作' : '当前计划';
+          message = afterMins <= target
+              ? '$prefix已精简至约 $afterMins 分钟。'
+              : '$prefix已尽量精简至约 $afterMins 分钟。';
+        }
       case 'reduce_intensity':
         for (var i = 0; i < exercises.length; i++) {
           if (completedExerciseIndices.contains(i)) continue;
@@ -412,66 +503,6 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         message = '已下调剩余动作的组数和参考重量，今天稳稳完成就好。';
       case 'avoid_area':
         final area = (avoidArea ?? '').trim();
-        final blockedTags = normalizeAreaToRiskTags([area, ...constraints]);
-        final avoidedMuscles = _mapFocusToMuscles(
-          CheckInParser.parse('不练$area').avoidedFocus,
-        );
-        final usedSlugs = {
-          ...exercises.map((e) => e.slug),
-          ...dislikedSlugs,
-        };
-        for (var i = 0; i < exercises.length; i++) {
-          if (completedExerciseIndices.contains(i)) continue;
-          final ex = exercises[i];
-          final muscle = muscleForExercise(ex.slug);
-          final tags = riskTagsForSlug(ex.slug);
-          if (avoidedMuscles.contains(muscle) ||
-              blockedTags.intersection(tags).isNotEmpty) {
-            final safeMuscle = muscle == '腿部' && avoidedMuscles.contains('腿部')
-                ? '背部'
-                : muscle;
-            final replacement = _pickSafeExercise(
-              muscle: safeMuscle,
-              blockedTags: blockedTags,
-              preferMachine: true,
-              avoidRunning: true,
-              excludeSlugs: usedSlugs,
-              frequentSlugs: frequentSlugs,
-            );
-            if (replacement != null) {
-              usedSlugs.add(replacement.slug);
-              final preset = exercisePresets[replacement.slug];
-              final cap = capabilities[replacement.slug];
-              final loadInfo = preset?.loadKg != null
-                  ? (
-                      preset!.loadKg! > 0 ? preset.loadKg! : 0.0,
-                      preset.loadKg! > 0 ? 'user_input' : 'explore',
-                    )
-                  : _recommendLoad(cap);
-              final nextSets = replacement.isCardio
-                  ? 1
-                  : (preset?.sets ??
-                        (ex.isCardio ? defaultStrengthSets : ex.sets));
-              exercises[i] = ex.copyWith(
-                slug: replacement.slug,
-                name: replacement.name,
-                blockType: replacement.blockType,
-                sets: nextSets.clamp(1, 8),
-                repsMin: replacement.isCardio
-                    ? replacement.repsMin
-                    : defaultStrengthReps,
-                repsMax: replacement.isCardio
-                    ? replacement.repsMax
-                    : defaultStrengthReps,
-                targetDurationSeconds: replacement.targetDurationSeconds,
-                restSeconds: replacement.restSeconds,
-                cue: replacement.cue,
-                loadKg: loadInfo.$1,
-                loadBasis: loadInfo.$2,
-              );
-            }
-          }
-        }
         message = '已把涉及“${area.isEmpty ? '不适部位' : area}”的剩余动作替换为更稳妥的选择。';
       case 'replace_exercise':
         final targetIndex = exercises.indexWhere(
@@ -486,18 +517,18 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               );
         if (idx >= 0) {
           final currentEx = exercises[idx];
-          final usedSlugs = {
-            ...exercises.map((e) => e.slug),
-            ...dislikedSlugs,
-          };
-          final replacement = _pickSafeExercise(
-            muscle: muscleForExercise(currentEx.slug),
-            blockedTags: normalizeAreaToRiskTags(constraints),
-            preferMachine: false,
-            avoidRunning: false,
-            excludeSlugs: usedSlugs,
-            frequentSlugs: frequentSlugs,
-          );
+          final usedSlugs = {...exercises.map((e) => e.slug), ...dislikedSlugs};
+          final targetMuscle = muscleForExercise(currentEx.slug);
+          final replacement = avoidedMuscles.contains(targetMuscle)
+              ? null
+              : _pickSafeExercise(
+                  muscle: targetMuscle,
+                  blockedTags: blockedTags,
+                  preferMachine: false,
+                  avoidRunning: false,
+                  excludeSlugs: usedSlugs,
+                  frequentSlugs: frequentSlugs,
+                );
           if (replacement != null) {
             final preset = exercisePresets[replacement.slug];
             final cap = capabilities[replacement.slug];
@@ -537,12 +568,107 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         message = '已根据你的反馈重新整理剩余训练。';
     }
 
+    // Filter or replace any uncompleted exercises blocked by constraints/avoided areas.
+    if (blockedTags.isNotEmpty ||
+        avoidedMuscles.isNotEmpty ||
+        dislikedSlugs.isNotEmpty) {
+      final usedSlugs = {...exercises.map((e) => e.slug), ...dislikedSlugs};
+      const fallbackMuscles = ['背部', '胸部', '肩部', '核心', '二头', '三头', '腿部'];
+      final sanitized = <WorkoutExercise>[];
+      var replacedBlocked = false;
+      for (var i = 0; i < exercises.length; i++) {
+        final ex = exercises[i];
+        if (completedExerciseIndices.contains(i) ||
+            !isExerciseBlocked(
+              ex,
+              blockedTags: blockedTags,
+              avoidedMuscles: avoidedMuscles,
+              dislikedSlugs: dislikedSlugs,
+            )) {
+          sanitized.add(ex);
+          continue;
+        }
+        replacedBlocked = true;
+        final orig = ex.isCardio ? '有氧' : muscleForExercise(ex.slug);
+        WorkoutExercise? replacement;
+        for (final m in [
+          if (!avoidedMuscles.contains(orig)) orig,
+          ...fallbackMuscles.where(
+            (m) => m != orig && !avoidedMuscles.contains(m),
+          ),
+        ]) {
+          replacement = _pickSafeExercise(
+            muscle: m,
+            blockedTags: blockedTags,
+            preferMachine: true,
+            avoidRunning: true,
+            excludeSlugs: usedSlugs,
+            frequentSlugs: frequentSlugs,
+          );
+          if (replacement != null) break;
+        }
+        if (replacement != null) {
+          usedSlugs.add(replacement.slug);
+          sanitized.add(
+            _applyReplacement(ex, replacement, exercisePresets, capabilities),
+          );
+        }
+      }
+      exercises
+        ..clear()
+        ..addAll(sanitized);
+      if (replacedBlocked && effectiveType == 'shorten') {
+        final hasDone = completedExerciseIndices.any(
+          (i) => i >= 0 && i < exercises.length,
+        );
+        final finalLeft = estimatePlanMinutes([
+          for (var i = 0; i < exercises.length; i++)
+            if (!completedExerciseIndices.contains(i)) exercises[i],
+        ]);
+        message = hasDone
+            ? '已保留已完成部分并避开受限动作，剩余动作预计约 $finalLeft 分钟。'
+            : '已避开受限动作，当前计划预计约 $finalLeft 分钟。';
+      }
+    }
+
     return current.copyWith(
       title: title,
       coachMessage: message,
       estimatedMinutes: estimatePlanMinutes(exercises),
       exercises: exercises,
       source: 'local_fallback',
+    );
+  }
+
+  WorkoutExercise _applyReplacement(
+    WorkoutExercise current,
+    WorkoutExercise replacement,
+    Map<String, ExerciseTrainingPreset> exercisePresets,
+    Map<String, ExerciseCapability> capabilities,
+  ) {
+    final preset = exercisePresets[replacement.slug];
+    final loadInfo = preset?.loadKg != null
+        ? (
+            preset!.loadKg! > 0 ? preset.loadKg! : 0.0,
+            preset.loadKg! > 0 ? 'user_input' : 'explore',
+          )
+        : _recommendLoad(capabilities[replacement.slug]);
+    final nextSets = replacement.isCardio
+        ? 1
+        : (preset?.sets ??
+              (current.isCardio ? defaultStrengthSets : current.sets));
+    return current.copyWith(
+      slug: replacement.slug,
+      name: replacement.name,
+      blockType: replacement.blockType,
+      sets: nextSets.clamp(1, 8),
+      repsMin: replacement.isCardio ? replacement.repsMin : defaultStrengthReps,
+      repsMax: replacement.isCardio ? replacement.repsMax : defaultStrengthReps,
+      targetDurationSeconds: replacement.targetDurationSeconds,
+      restSeconds: replacement.restSeconds,
+      cue: replacement.cue,
+      loadKg: loadInfo.$1,
+      loadBasis: loadInfo.$2,
     );
   }
 
@@ -554,31 +680,12 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       return (capability.lastLoadKg + 2.5, 'conservative_adjustment');
     }
     if (capability.typicalEffort == SetEffort.heavy) {
-      return ((capability.lastLoadKg - 2.5).clamp(0, 500), 'conservative_adjustment');
+      return (
+        (capability.lastLoadKg - 2.5).clamp(0, 500),
+        'conservative_adjustment',
+      );
     }
     return (capability.lastLoadKg, 'previous_session');
-  }
-
-  Set<String> _mapFocusToMuscles(List<String> focusList) {
-    final result = <String>{};
-    for (final raw in focusList) {
-      switch (raw) {
-        case 'chest':
-          result.add('胸部');
-        case 'back':
-          result.add('背部');
-        case 'legs':
-          result.add('腿部');
-        case 'shoulders':
-          result.add('肩部');
-        case 'arms':
-          result.add('二头');
-          result.add('三头');
-        case 'core':
-          result.add('核心');
-      }
-    }
-    return result;
   }
 
   WorkoutExercise? pickReplacementExercise({
@@ -642,25 +749,23 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final blockedTags = normalizeAreaToRiskTags(constraints);
     final currentEntry = catalogEntryForSlug(current.slug);
 
-    final pool = exerciseCatalog
-        .where((entry) {
-          if (excludeSlugs.contains(entry.slug) || entry.slug == current.slug) {
-            return false;
-          }
-          if (current.isCardio) {
-            if (entry.category != ExerciseCategory.cardio) return false;
-          } else {
-            if (entry.muscle != targetMuscle ||
-                entry.category != ExerciseCategory.strength) {
-              return false;
-            }
-          }
-          if (blockedTags.intersection(riskTagsForEntry(entry)).isNotEmpty) {
-            return false;
-          }
-          return true;
-        })
-        .toList();
+    final pool = exerciseCatalog.where((entry) {
+      if (excludeSlugs.contains(entry.slug) || entry.slug == current.slug) {
+        return false;
+      }
+      if (current.isCardio) {
+        if (entry.category != ExerciseCategory.cardio) return false;
+      } else {
+        if (entry.muscle != targetMuscle ||
+            entry.category != ExerciseCategory.strength) {
+          return false;
+        }
+      }
+      if (blockedTags.intersection(riskTagsForEntry(entry)).isNotEmpty) {
+        return false;
+      }
+      return true;
+    }).toList();
 
     final curatedSlugs = curatedExerciseCatalog.map((e) => e.slug).toSet();
     int rank(ExerciseCatalogEntry e) {
@@ -741,7 +846,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         if (excludeSlugs.contains(slug)) continue;
         final entry = catalogEntryForSlug(slug);
         if (entry == null) continue;
-        if (entry.muscle != muscle || entry.category != ExerciseCategory.strength) {
+        if (entry.muscle != muscle ||
+            entry.category != ExerciseCategory.strength) {
           continue;
         }
         if (avoidRunning && entry.slug.contains('run')) continue;

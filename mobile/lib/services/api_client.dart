@@ -12,7 +12,9 @@ import '../models/exercise_preset.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import '../widgets/coach_companion.dart';
+import 'account_preferences.dart';
 import 'checkin_parser.dart';
+import 'credential_store.dart';
 import 'health_connect_service.dart';
 import 'local_planner.dart';
 import 'local_store.dart';
@@ -26,8 +28,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     http.Client? client,
     String? baseUrl,
     this.onFallback,
+    this.onUnauthorized,
     FitRelayStore? store,
     WorkoutPlanner? localPlanner,
+    CredentialStore? credentialStore,
   }) : _client = client ?? http.Client(),
        baseUrl =
            baseUrl ??
@@ -36,46 +40,114 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
              defaultValue: productionBaseUrl,
            ),
        _store = store ?? FitRelayStore(),
-       _localPlanner = localPlanner ?? const LocalWorkoutPlanner();
+       _localPlanner = localPlanner ?? const LocalWorkoutPlanner(),
+       credentialStore = credentialStore ?? CredentialStore.instance;
+
+  static const _keyAccessTokenOrigin = CredentialStore.prefKeyOrigin;
+  // A sign-out from any HTTP client also invalidates the visible session.
+  static final _expired = StreamController<void>.broadcast(sync: true);
+  static Stream<void> get sessionExpired => _expired.stream;
+  static const _keyLocalSessionActive = 'local_session_active';
 
   final http.Client _client;
   final String baseUrl;
   final void Function(Object error)? onFallback;
+  final void Function()? onUnauthorized;
   final FitRelayStore _store;
   final WorkoutPlanner _localPlanner;
+  final CredentialStore credentialStore;
+  int _authEpoch = 0;
 
-  Future<String> _token() async {
+  static String _normalizeOrigin(String url) =>
+      CredentialStore.normalizeOrigin(url);
+
+  /// Clears stored credentials for this client and cancels any in-flight login
+  /// from persisting stale state after logout.
+  Future<void> clearLocalCredentials() async {
+    _authEpoch++;
     final preferences = await SharedPreferences.getInstance();
-    final cached = preferences.getString('access_token');
-    final cachedOrigin = preferences.getString('access_token_origin');
-    if (cached != null && cachedOrigin == baseUrl) return cached;
-    final apiKey = preferences.getString('saved_api_key') ?? 'EARLY-ACCESS-001';
-    final response = await _client
-        .post(
-          Uri.parse('$baseUrl/v1/installations'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'invite_code': apiKey,
-            'platform': 'android',
-            'app_version': '0.3.0',
-          }),
-        )
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode != 201) {
-      throw ApiException('无法验证 API Key', response.statusCode);
+    await AccountPreferences.signOut(
+      preferences,
+      credentialStore: credentialStore,
+    );
+  }
+
+  Future<({String token, String tokenRef})> _readAuthCredential() async {
+    final preferences = await SharedPreferences.getInstance();
+    if (preferences.getBool(_keyLocalSessionActive) == false ||
+        preferences.getString(AccountIdentity.sessionStatePrefKey) ==
+            AccountPreferences.signedOutState) {
+      throw const ApiException('当前未登录，请先输入访问密钥登录', 401);
     }
-    final payload = jsonDecode(response.body) as Map<String, dynamic>;
-    final token = payload['access_token'] as String;
-    await preferences.setString('access_token', token);
-    await preferences.setString('access_token_origin', baseUrl);
-    return token;
+    if (!CredentialStore.hasCredentialMarker(preferences)) {
+      throw const ApiException('缺少访问凭证，请先输入访问密钥登录', 401);
+    }
+    final cachedOrigin = preferences.getString(_keyAccessTokenOrigin)?.trim();
+    if (cachedOrigin == null ||
+        cachedOrigin.isEmpty ||
+        _normalizeOrigin(cachedOrigin) != _normalizeOrigin(baseUrl)) {
+      throw const ApiException('当前登录凭证与服务器不匹配，请重新登录', 401);
+    }
+    final result = await credentialStore.readToken(
+      preferences,
+      expectedOrigin: baseUrl,
+    );
+    if (result.status == CredentialReadStatus.storageError) {
+      throw const ApiException('安全存储暂不可用，请重新登录', 401);
+    }
+    if (!result.hasToken) {
+      throw const ApiException('缺少访问凭证，请先输入访问密钥登录', 401);
+    }
+    return (token: result.token!, tokenRef: result.tokenRef!);
+  }
+
+  Future<String> _token() async => (await _readAuthCredential()).token;
+
+  Future<void> _handleUnauthorized(
+    String rejectedToken,
+    String rejectedRef,
+  ) async {
+    final startEpoch = _authEpoch;
+    final preferences = await SharedPreferences.getInstance();
+    // Only invalidate if the rejected token/ref is still active for this
+    // origin, preventing stale 401 responses from wiping a newer login session.
+    final invalidated = await credentialStore.clearTokenIfMatches(
+      preferences,
+      expectedToken: rejectedToken,
+      expectedRef: rejectedRef,
+      expectedOrigin: baseUrl,
+      isCancelled: () => startEpoch != _authEpoch,
+    );
+    if (!invalidated || startEpoch != _authEpoch) {
+      return;
+    }
+    _authEpoch++;
+    await AccountPreferences.signOut(
+      preferences,
+      credentialStore: credentialStore,
+      clearCredentials: false,
+    );
+    _expired.add(null);
+    onUnauthorized?.call();
+  }
+
+  Future<http.Response> _sendAuthed(
+    Future<http.Response> Function(String token) request,
+  ) async {
+    final cred = await _readAuthCredential();
+    final response = await request(cred.token);
+    if (response.statusCode == 401) {
+      await _handleUnauthorized(cred.token, cred.tokenRef);
+    }
+    return response;
   }
 
   Future<void> loginWithApiKey(String apiKey) async {
     final trimmed = apiKey.trim();
     if (trimmed.isEmpty) {
-      throw const ApiException('请输入 API Key', 400);
+      throw const ApiException('请输入访问密钥', 400);
     }
+    final loginEpoch = ++_authEpoch;
     http.Response response;
     try {
       response = await _client
@@ -105,19 +177,64 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       throw ApiException(message, response.statusCode);
     }
     final payload = jsonDecode(response.body) as Map<String, dynamic>;
-    final token = payload['access_token'] as String;
+    final token = (payload['access_token'] as String?)?.trim() ?? '';
+    if (token.isEmpty) {
+      throw const ApiException('服务器未返回有效访问凭证，请重试', 502);
+    }
+    if (loginEpoch != _authEpoch) {
+      throw const ApiException('登录状态已变更，请重试', 409);
+    }
     final preferences = await SharedPreferences.getInstance();
-    await preferences.setString('access_token', token);
-    await preferences.setString('access_token_origin', baseUrl);
-    await preferences.setString('saved_api_key', trimmed);
-    await preferences.setBool('local_session_active', true);
+    if (loginEpoch != _authEpoch) {
+      throw const ApiException('登录状态已变更，请重试', 409);
+    }
+    await preferences.setBool(_keyLocalSessionActive, false);
+    final String? savedRef;
+    try {
+      savedRef = await credentialStore.saveToken(
+        preferences,
+        token: token,
+        origin: baseUrl,
+        isCancelled: () => loginEpoch != _authEpoch,
+      );
+    } on CredentialStorageException {
+      throw const ApiException('安全存储暂不可用，无法保存登录凭证，请重试', 500);
+    }
+    if (savedRef == null || loginEpoch != _authEpoch) {
+      if (savedRef != null) {
+        await credentialStore.clearTokenIfRefMatches(
+          preferences,
+          expectedRef: savedRef,
+        );
+      }
+      throw const ApiException('登录状态已变更，请重试', 409);
+    }
+    await AccountPreferences.activateForLogin(
+      preferences,
+      origin: baseUrl,
+      apiKey: trimmed,
+    );
+    if (loginEpoch != _authEpoch) {
+      final cleared = await credentialStore.clearTokenIfRefMatches(
+        preferences,
+        expectedRef: savedRef,
+      );
+      if (cleared) {
+        await AccountPreferences.signOut(
+          preferences,
+          credentialStore: credentialStore,
+          clearCredentials: false,
+        );
+      }
+      throw const ApiException('登录状态已变更，请重试', 409);
+    }
   }
 
   Future<String> transcribeAudio(
     String audioBase64, {
     String mimeType = 'audio/m4a',
   }) async {
-    final token = await _token();
+    final cred = await _readAuthCredential();
     http.Response response;
     try {
       response = await _client
@@ -125,7 +242,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
             Uri.parse('$baseUrl/v1/coach/transcribe'),
             headers: {
               'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
+              'Authorization': 'Bearer ${cred.token}',
             },
             body: jsonEncode({
               'request_id': 'tr_${DateTime.now().microsecondsSinceEpoch}',
@@ -137,8 +254,13 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     } catch (_) {
       throw const ApiException('语音识别请求超时或网络异常，请重试或改用文字输入', 0);
     }
+    if (response.statusCode == 401) {
+      await _handleUnauthorized(cred.token, cred.tokenRef);
+    }
     if (response.statusCode != 200) {
-      String message = '语音识别暂时不可用，请先使用文字输入';
+      String message = response.statusCode == 401
+          ? '登录凭证已失效，请重新登录'
+          : '语音识别暂时不可用，请先使用文字输入';
       try {
         final decoded = jsonDecode(response.body) as Map<String, dynamic>;
         final error = decoded['error'] as Map<String, dynamic>?;
@@ -159,15 +281,21 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   Future<String> authToken() => _token();
 
-  Uri liveTranscribeWebSocketUri(String token) {
+  Uri liveTranscribeWebSocketUri() {
     final httpUri = Uri.parse(baseUrl);
     final wsScheme = httpUri.scheme == 'https' ? 'wss' : 'ws';
-    return httpUri.replace(
+    return Uri(
       scheme: wsScheme,
+      userInfo: httpUri.userInfo,
+      host: httpUri.host,
+      port: httpUri.hasPort ? httpUri.port : null,
       path: '/v1/coach/transcribe/live',
-      queryParameters: {'token': token},
     );
   }
+
+  Map<String, String> liveTranscribeWebSocketHeaders(String token) => {
+    'Authorization': 'Bearer $token',
+  };
 
   Future<PlanGenerationResult> generatePlanResult(
     String rawText, {
@@ -200,7 +328,9 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final capabilities = await _store.loadCapabilities();
     final exercisePresets = await _store.loadExercisePresets();
     final muscleStates = await _store.loadMuscleStates();
-    final exercisePrefs = await _store.loadExercisePreferences(records: history);
+    final exercisePrefs = await _store.loadExercisePreferences(
+      records: history,
+    );
     final daysSinceLast = _daysSinceLastWorkout(history, now);
 
     final profileContext = _profileContext(profileModel, memories);
@@ -230,60 +360,67 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         ? (parsed.energyLevel > 2 ? 2 : parsed.energyLevel)
         : parsed.energyLevel;
 
-    final planningContext = WorkoutPlanningContext(
-      profile: profileModel,
-      parsedCheckIn: parsed.copyWith(energyLevel: effectiveEnergy),
-      daysSinceLastWorkout: daysSinceLast,
-      memories: memories,
-      capabilities: capabilities,
-      muscleStates: muscleStates,
-      exercisePresets: exercisePresets,
-      frequentSlugs: exercisePrefs.frequentSlugs,
-      dislikedSlugs: exercisePrefs.dislikedSlugs,
-      fallbackNotice: '当前网络不可用，已切换离线模式生成今日安排。',
-    );
+    WorkoutPlanningContext buildPlanningContext(String notice) =>
+        WorkoutPlanningContext(
+          profile: profileModel,
+          parsedCheckIn: parsed.copyWith(energyLevel: effectiveEnergy),
+          daysSinceLastWorkout: daysSinceLast,
+          memories: memories,
+          capabilities: capabilities,
+          muscleStates: muscleStates,
+          exercisePresets: exercisePresets,
+          frequentSlugs: exercisePrefs.frequentSlugs,
+          dislikedSlugs: exercisePrefs.dislikedSlugs,
+          fallbackNotice: notice,
+        );
 
+    var serverResponded = false;
     try {
-      final token = await _token();
-      final response = await _client
-          .post(
-            Uri.parse('$baseUrl/v1/coach/plans'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode({
-              'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
-              'locale': 'zh-CN',
-              'timezone': 'Asia/Shanghai',
-              'catalog_version': 2,
-              'profile': profileContext,
-              'checkin': parsed.toCheckInJson(daysSinceLast),
-              'muscle_states': muscleStates
-                  .map((state) => state.toApiJson(now))
-                  .toList(),
-              'exercise_capabilities': _buildApiCapabilities(
-                capabilities,
-                exercisePresets,
-                now,
-              ),
-              if (healthSnapshot != null && healthSnapshot.hasAnyData)
-                'health_context': healthSnapshot.toApiContext(),
-              if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
-                'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
-                    .take(30)
+      final response = await _sendAuthed(
+        (token) => _client
+            .post(
+              Uri.parse('$baseUrl/v1/coach/plans'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+              body: jsonEncode({
+                'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
+                'locale': 'zh-CN',
+                'timezone': 'Asia/Shanghai',
+                'catalog_version': 2,
+                'profile': profileContext,
+                'checkin': parsed.toCheckInJson(daysSinceLast),
+                'muscle_states': muscleStates
+                    .map((state) => state.toApiJson(now))
                     .toList(),
-              if (exercisePrefs.dislikedSlugs.isNotEmpty)
-                'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
-                    .take(100)
-                    .toList(),
-              'preferred_sets_per_exercise': defaultStrengthSets,
-              'preferred_reps_per_set': defaultStrengthReps,
-              'available_exercise_slugs': candidateSlugs,
-            }),
-          )
-          .timeout(const Duration(seconds: 35));
+                'exercise_capabilities': _buildApiCapabilities(
+                  capabilities,
+                  exercisePresets,
+                  now,
+                ),
+                if (healthSnapshot != null && healthSnapshot.hasAnyData)
+                  'health_context': healthSnapshot.toApiContext(),
+                if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
+                  'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
+                      .take(30)
+                      .toList(),
+                if (exercisePrefs.dislikedSlugs.isNotEmpty)
+                  'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
+                      .take(100)
+                      .toList(),
+                'preferred_sets_per_exercise': defaultStrengthSets,
+                'preferred_reps_per_set': defaultStrengthReps,
+                'available_exercise_slugs': candidateSlugs,
+              }),
+            )
+            .timeout(const Duration(seconds: 35)),
+      );
+      serverResponded = true;
 
+      if (response.statusCode == 401) {
+        throw const ApiException('登录凭证已失效，请重新登录', 401);
+      }
       if (response.statusCode != 200) {
         throw ApiException('计划生成失败', response.statusCode);
       }
@@ -291,22 +428,16 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       if (body['result_type'] == 'stop_and_seek_help') {
         return StopGuidanceResult(
           reasonCode: (body['reason_code'] as String?) ?? 'safety_stop',
-          message:
-              (body['message'] as String?) ?? '今天先不要训练。持续不适请咨询医生或康复师。',
+          message: (body['message'] as String?) ?? '今天先不要训练。持续不适请咨询医生或康复师。',
         );
       }
       final plan = WorkoutPlan.fromEnvelope(body);
-      final hasDisliked = plan.exercises.any(
-        (ex) => exercisePrefs.dislikedSlugs.contains(ex.slug),
-      );
-      if ((plan.source != 'ai' && plan.source != 'repaired_ai') || hasDisliked) {
-        final fallback = await _localPlanner.generate(planningContext);
-        onFallback?.call(
-          ApiException(
-            hasDisliked ? '生成结果包含已屏蔽动作，已重新安排' : '生成结果未通过安全校验，已切换离线方案',
-            503,
-          ),
+      if (plan.source != 'ai' && plan.source != 'repaired_ai') {
+        final notice = _localPlanNotice('rule');
+        final fallback = await _localPlanner.generate(
+          buildPlanningContext(notice),
         );
+        onFallback?.call(ApiException(notice, 200));
         return fallback;
       }
       final hydrated = applyExercisePresetsToPlan(
@@ -314,20 +445,52 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         presets: exercisePresets,
         capabilities: capabilities,
       );
+      final violation = _planViolationKind(
+        hydrated,
+        dislikedSlugs: exercisePrefs.dislikedSlugs,
+        blockedTags: normalizeAreaToRiskTags([
+          ...constraints,
+          ...parsed.painAreas,
+        ]),
+        avoidedMuscles: normalizeMusclesForAreas(parsed.avoidedFocus),
+      );
+      if (violation != null) {
+        final notice = _localPlanNotice(violation);
+        final fallback = await _localPlanner.generate(
+          buildPlanningContext(notice),
+        );
+        onFallback?.call(ApiException(notice, 200));
+        return fallback;
+      }
       // Defensive guard: never claim "距离上次训练已有 X 天" when user has zero history.
-      final sanitized = daysSinceLast == null &&
+      final sanitized =
+          daysSinceLast == null &&
               (hydrated.coachMessage.contains('距离上次训练') ||
                   hydrated.coachMessage.contains('久休') ||
                   hydrated.title.contains('久休'))
           ? hydrated.copyWith(
-              title: hydrated.title.replaceAll('久休重启·', '').replaceAll('久休', ''),
+              title: hydrated.title
+                  .replaceAll('久休重启·', '')
+                  .replaceAll('久休', ''),
               coachMessage: '结合你今天的时间与状态，先以稳定可控的动作找到发力节奏，每组留有余力。',
             )
           : hydrated;
       return WorkoutPlanResult(sanitized);
     } catch (error) {
+      // Do not swallow server-reported 401 login-expired errors into a fake plan.
+      if (serverResponded && error is ApiException && error.statusCode == 401) {
+        rethrow;
+      }
       onFallback?.call(error);
-      return _localPlanner.generate(planningContext);
+      final kind =
+          !serverResponded && error is ApiException && error.statusCode == 401
+          ? 'unauthenticated'
+          : serverResponded
+          ? 'service'
+          : 'connection';
+      return _localPlanner.generate(
+        buildPlanningContext(_localPlanNotice(kind)),
+      );
     }
   }
 
@@ -357,33 +520,38 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       selfNote: selfNote,
     );
     try {
-      final token = await _token();
-      final response = await _client
-          .post(
-            Uri.parse('$baseUrl/v1/coach/summaries'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode({
-              'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
-              'session': {
-                'actual_duration_seconds': seconds,
-                'completed_sets': completedSets,
-                'skipped_items': skippedItems,
-                'cardio_minutes': cardioMinutes,
-                'muscle_coverage': muscleCoverage,
-                if (notes.isNotEmpty) 'notes': notes,
-                if (moodTag != null && moodTag.isNotEmpty) 'mood_tag': moodTag,
-                if (selfNote != null && selfNote.isNotEmpty)
-                  'self_note': selfNote,
-                if (planTitle != null && planTitle.isNotEmpty)
-                  'plan_title': planTitle,
+      final response = await _sendAuthed(
+        (token) => _client
+            .post(
+              Uri.parse('$baseUrl/v1/coach/summaries'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
               },
-              'comparable_history': comparableHistory,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
+              body: jsonEncode({
+                'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
+                'session': {
+                  'actual_duration_seconds': seconds,
+                  'completed_sets': completedSets,
+                  'skipped_items': skippedItems,
+                  'cardio_minutes': cardioMinutes,
+                  'muscle_coverage': muscleCoverage,
+                  if (notes.isNotEmpty) 'notes': notes,
+                  if (moodTag != null && moodTag.isNotEmpty)
+                    'mood_tag': moodTag,
+                  if (selfNote != null && selfNote.isNotEmpty)
+                    'self_note': selfNote,
+                  if (planTitle != null && planTitle.isNotEmpty)
+                    'plan_title': planTitle,
+                },
+                'comparable_history': comparableHistory,
+              }),
+            )
+            .timeout(const Duration(seconds: 15)),
+      );
+      if (response.statusCode == 401) {
+        throw const ApiException('登录凭证已失效，请重新登录', 401);
+      }
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body) as Map<String, dynamic>;
         final comment = (decoded['coach_comment'] as String?)?.trim();
@@ -429,25 +597,29 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       topLoadKg: (lastWorkout?['top_load_kg'] as num?)?.toDouble(),
     );
     try {
-      final token = await _token();
-      final response = await _client
-          .post(
-            Uri.parse('$baseUrl/v1/coach/greeting'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode({
-              'request_id': 'greet_${DateTime.now().microsecondsSinceEpoch}',
-              'local_hour': localHour,
-              'has_today_workout': hasTodayWorkout,
-              'days_since_last_workout': ?daysSinceLastWorkout,
-              if (weather != null && weather.isNotEmpty) 'weather': weather,
-              'health_context': ?healthContext,
-              'last_workout': ?lastWorkout,
-            }),
-          )
-          .timeout(const Duration(seconds: 8));
+      final response = await _sendAuthed(
+        (token) => _client
+            .post(
+              Uri.parse('$baseUrl/v1/coach/greeting'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+              body: jsonEncode({
+                'request_id': 'greet_${DateTime.now().microsecondsSinceEpoch}',
+                'local_hour': localHour,
+                'has_today_workout': hasTodayWorkout,
+                'days_since_last_workout': ?daysSinceLastWorkout,
+                if (weather != null && weather.isNotEmpty) 'weather': weather,
+                'health_context': ?healthContext,
+                'last_workout': ?lastWorkout,
+              }),
+            )
+            .timeout(const Duration(seconds: 8)),
+      );
+      if (response.statusCode == 401) {
+        throw const ApiException('登录凭证已失效，请重新登录', 401);
+      }
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body) as Map<String, dynamic>;
         final greeting = (decoded['greeting'] as String?)?.trim() ?? '';
@@ -483,95 +655,153 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final capabilities = await _store.loadCapabilities();
     final exercisePresets = await _store.loadExercisePresets();
     final exercisePrefs = await _store.loadExercisePreferences();
+    final parsedRaw = (rawText != null && rawText.trim().isNotEmpty)
+        ? CheckInParser.parse(rawText)
+        : null;
+    final avoidedAreas = <String>{
+      if (avoidArea != null && avoidArea.trim().isNotEmpty) avoidArea.trim(),
+      ...?parsedRaw?.painAreas,
+    };
+    final avoidedFocus = <String>[
+      if (avoidArea != null && avoidArea.trim().isNotEmpty)
+        ...CheckInParser.parse('不练${avoidArea.trim()}').avoidedFocus,
+      ...?parsedRaw?.avoidedFocus,
+    ];
     final constraints = <String>{
-      if (profileModel.limitation != '暂无' &&
-          profileModel.limitation.isNotEmpty)
+      if (profileModel.limitation != '暂无' && profileModel.limitation.isNotEmpty)
         profileModel.limitation,
       ...memories
           .where((m) => m.type == MemoryType.constraint)
           .map((m) => m.content),
     };
+    final blockedTags = normalizeAreaToRiskTags([
+      ...constraints,
+      ...avoidedAreas,
+    ]);
+    final avoidedMuscles = normalizeMusclesForAreas(avoidedFocus);
     final candidateSlugs = selectCandidateExerciseSlugs(
-      avoidedAreas: avoidArea != null && avoidArea.isNotEmpty
-          ? {avoidArea}
-          : const {},
+      avoidedAreas: avoidedAreas,
       constraints: constraints,
       preferences: const [],
       wantedFocus: const [],
-      avoidedFocus: const [],
+      avoidedFocus: avoidedFocus,
       frequentSlugs: exercisePrefs.frequentSlugs,
       dislikedSlugs: exercisePrefs.dislikedSlugs,
       maxCount: 40,
     );
 
+    var serverResponded = false;
+    var fallbackKind = 'rule';
     try {
-      final token = await _token();
-      final response = await _client
-          .post(
-            Uri.parse('$baseUrl/v1/coach/adjustments'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode({
-              'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
-              'catalog_version': 2,
-              'current_plan': current.toJson(),
-              'completed_item_ids': completedItemIds,
-              'exercise_capabilities': _buildApiCapabilities(
-                capabilities,
-                exercisePresets,
-                DateTime.now(),
-              ),
-              'preferred_sets_per_exercise': defaultStrengthSets,
-              'preferred_reps_per_set': defaultStrengthReps,
-              if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
-                'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
-                    .take(30)
-                    .toList(),
-              if (exercisePrefs.dislikedSlugs.isNotEmpty)
-                'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
-                    .take(100)
-                    .toList(),
-              'available_exercise_slugs': candidateSlugs,
-              'adjustment': {
-                'type': type,
-                'remaining_minutes': ?remainingMinutes,
-                'target_item_id': ?targetItemId,
-                if (avoidArea != null && avoidArea.isNotEmpty)
-                  'avoid_area': avoidArea,
-                if (rawText != null && rawText.isNotEmpty) 'raw_text': rawText,
+      final response = await _sendAuthed(
+        (token) => _client
+            .post(
+              Uri.parse('$baseUrl/v1/coach/adjustments'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
               },
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
+              body: jsonEncode({
+                'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
+                'catalog_version': 2,
+                'current_plan': current.toJson(),
+                'completed_item_ids': completedItemIds,
+                'exercise_capabilities': _buildApiCapabilities(
+                  capabilities,
+                  exercisePresets,
+                  DateTime.now(),
+                ),
+                'preferred_sets_per_exercise': defaultStrengthSets,
+                'preferred_reps_per_set': defaultStrengthReps,
+                if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
+                  'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
+                      .take(30)
+                      .toList(),
+                if (exercisePrefs.dislikedSlugs.isNotEmpty)
+                  'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
+                      .take(100)
+                      .toList(),
+                'available_exercise_slugs': candidateSlugs,
+                'adjustment': {
+                  'type': type,
+                  'remaining_minutes': ?remainingMinutes,
+                  'target_item_id': ?targetItemId,
+                  if (avoidArea != null && avoidArea.isNotEmpty)
+                    'avoid_area': avoidArea,
+                  if (rawText != null && rawText.isNotEmpty)
+                    'raw_text': rawText,
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 25)),
+      );
+      serverResponded = true;
+      if (response.statusCode == 401) {
+        throw const ApiException('登录凭证已失效，请重新登录', 401);
+      }
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
         final plan = WorkoutPlan.fromEnvelope(body);
-        final completedSet = completedItemIds.toSet();
-        final introducedDisliked = plan.exercises.any(
-          (ex) =>
-              !completedSet.contains(ex.itemId) &&
-              exercisePrefs.dislikedSlugs.contains(ex.slug),
-        );
-        if ((plan.source == 'ai' || plan.source == 'repaired_ai') &&
-            !introducedDisliked) {
-          if (type != 'shorten' && type != 'reduce_intensity') {
-            return applyExercisePresetsToPlan(
-              plan,
-              presets: exercisePresets,
-              capabilities: capabilities,
-              skipSlugs: current.exercises.map((e) => e.slug).toSet(),
-            );
-          }
-          return plan;
+        if (plan.source == 'ai' || plan.source == 'repaired_ai') {
+          final hydrated = (type != 'shorten' && type != 'reduce_intensity')
+              ? applyExercisePresetsToPlan(
+                  plan,
+                  presets: exercisePresets,
+                  capabilities: capabilities,
+                  skipSlugs: current.exercises.map((e) => e.slug).toSet(),
+                )
+              : plan;
+          final completedSet = {
+            ...completedItemIds,
+            for (final i in completedExerciseIndices)
+              if (i >= 0 &&
+                  i < current.exercises.length &&
+                  current.exercises[i].itemId != null)
+                current.exercises[i].itemId!,
+          };
+          final violation = _planViolationKind(
+            hydrated,
+            dislikedSlugs: exercisePrefs.dislikedSlugs,
+            blockedTags: blockedTags,
+            avoidedMuscles: avoidedMuscles,
+            skip: (i, ex) =>
+                (ex.itemId != null && completedSet.contains(ex.itemId)) ||
+                (completedExerciseIndices.contains(i) &&
+                    i < current.exercises.length &&
+                    current.exercises[i].slug == ex.slug),
+          );
+          if (violation == null) return hydrated;
+          fallbackKind = violation;
+        } else {
+          fallbackKind = 'rule';
         }
+        onFallback?.call(
+          ApiException(_localPlanNotice(fallbackKind, isAdjust: true), 200),
+        );
+      } else {
+        throw ApiException('计划调整失败', response.statusCode);
       }
     } catch (error) {
+      if (serverResponded && error is ApiException && error.statusCode == 401) {
+        rethrow;
+      }
       onFallback?.call(error);
+      fallbackKind =
+          !serverResponded && error is ApiException && error.statusCode == 401
+          ? 'unauthenticated'
+          : serverResponded
+          ? 'service'
+          : 'connection';
     }
 
-    return _localPlanner.adjust(
+    final effectiveCompletedIndices = <int>{
+      ...completedExerciseIndices,
+      for (var i = 0; i < current.exercises.length; i++)
+        if (current.exercises[i].itemId != null &&
+            completedItemIds.contains(current.exercises[i].itemId))
+          i,
+    };
+    final adjusted = await _localPlanner.adjust(
       current,
       WorkoutAdjustmentRequest(
         type: type,
@@ -580,12 +810,15 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         avoidArea: avoidArea,
         rawText: rawText,
       ),
-      completedExerciseIndices: completedExerciseIndices,
-      constraints: constraints,
+      completedExerciseIndices: effectiveCompletedIndices,
+      constraints: {...constraints, ...avoidedAreas},
       capabilities: capabilities,
       exercisePresets: exercisePresets,
       frequentSlugs: exercisePrefs.frequentSlugs,
       dislikedSlugs: exercisePrefs.dislikedSlugs,
+    );
+    return adjusted.copyWith(
+      fallbackNotice: _localPlanNotice(fallbackKind, isAdjust: true),
     );
   }
 
@@ -599,13 +832,14 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<List<WorkoutCoursePack>> fetchCoursePacks() async {
-    final token = await _token();
-    final response = await _client
-        .get(
-          Uri.parse('$baseUrl/v1/course-packs'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .get(
+            Uri.parse('$baseUrl/v1/course-packs'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200) {
       throw ApiException('无法读取云端课程包', response.statusCode);
     }
@@ -620,17 +854,20 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<WorkoutCoursePack> upsertCoursePack(WorkoutCoursePack pack) async {
-    final token = await _token();
-    final response = await _client
-        .put(
-          Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(pack.id)}'),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-          body: jsonEncode(pack.toJson()),
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .put(
+            Uri.parse(
+              '$baseUrl/v1/course-packs/${Uri.encodeComponent(pack.id)}',
+            ),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode(pack.toJson()),
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200) {
       throw ApiException('无法保存课程包到云端', response.statusCode);
     }
@@ -646,20 +883,21 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     String? name,
     bool recordUse = false,
   }) async {
-    final token = await _token();
-    final response = await _client
-        .patch(
-          Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(id)}'),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-          body: jsonEncode({
-            'name': ?name,
-            if (recordUse) 'record_use': true,
-          }),
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .patch(
+            Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(id)}'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'name': ?name,
+              if (recordUse) 'record_use': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode == 404) return null;
     if (response.statusCode != 200) {
       throw ApiException('无法更新云端课程包', response.statusCode);
@@ -672,13 +910,14 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<void> deleteCoursePack(String id) async {
-    final token = await _token();
-    final response = await _client
-        .delete(
-          Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(id)}'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .delete(
+            Uri.parse('$baseUrl/v1/course-packs/${Uri.encodeComponent(id)}'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200 && response.statusCode != 404) {
       throw ApiException('无法删除云端课程包', response.statusCode);
     }
@@ -686,13 +925,14 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<Map<String, ExerciseTrainingPreset>> fetchExercisePresets() async {
-    final token = await _token();
-    final response = await _client
-        .get(
-          Uri.parse('$baseUrl/v1/exercise-presets'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .get(
+            Uri.parse('$baseUrl/v1/exercise-presets'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200) {
       throw ApiException('无法读取云端动作预设', response.statusCode);
     }
@@ -724,25 +964,28 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     bool clearRestSeconds = false,
     int? updatedAtMs,
   }) async {
-    final token = await _token();
-    final response = await _client
-        .put(
-          Uri.parse('$baseUrl/v1/exercise-presets/${Uri.encodeComponent(slug)}'),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-          body: jsonEncode({
-            'load_kg': ?loadKg,
-            'sets': ?sets,
-            'rest_seconds': ?restSeconds,
-            if (clearLoadKg) 'clear_load_kg': true,
-            if (clearSets) 'clear_sets': true,
-            if (clearRestSeconds) 'clear_rest_seconds': true,
-            'updated_at_ms': ?updatedAtMs,
-          }),
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .put(
+            Uri.parse(
+              '$baseUrl/v1/exercise-presets/${Uri.encodeComponent(slug)}',
+            ),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'load_kg': ?loadKg,
+              'sets': ?sets,
+              'rest_seconds': ?restSeconds,
+              if (clearLoadKg) 'clear_load_kg': true,
+              if (clearSets) 'clear_sets': true,
+              if (clearRestSeconds) 'clear_rest_seconds': true,
+              'updated_at_ms': ?updatedAtMs,
+            }),
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200) {
       throw ApiException('无法保存动作预设到云端', response.statusCode);
     }
@@ -756,13 +999,16 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<void> deleteExercisePreset(String slug) async {
-    final token = await _token();
-    final response = await _client
-        .delete(
-          Uri.parse('$baseUrl/v1/exercise-presets/${Uri.encodeComponent(slug)}'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .delete(
+            Uri.parse(
+              '$baseUrl/v1/exercise-presets/${Uri.encodeComponent(slug)}',
+            ),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200 && response.statusCode != 404) {
       throw ApiException('无法删除云端动作预设', response.statusCode);
     }
@@ -771,13 +1017,14 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   @override
   Future<({List<CoachChatMessage> messages, List<CoachMemory> memories})>
   fetchCoachChat({int limit = 60}) async {
-    final token = await _token();
-    final response = await _client
-        .get(
-          Uri.parse('$baseUrl/v1/coach/chat?limit=$limit'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .get(
+            Uri.parse('$baseUrl/v1/coach/chat?limit=$limit'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200) {
       throw ApiException('无法读取 Kimo 对话记录', response.statusCode);
     }
@@ -806,32 +1053,38 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     List<CoachMemory> clientMemories = const [],
   }) async {
     try {
-      final token = await _token();
-      final response = await _client
-          .post(
-            Uri.parse('$baseUrl/v1/coach/chat'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode({
-              'request_id': 'chat_${DateTime.now().microsecondsSinceEpoch}',
-              'client_message_id': clientMessageId,
-              'message': message,
-              'context': ?context,
-              if (clientMemories.isNotEmpty)
-                'client_memories':
-                    clientMemories.map((m) => m.toJson()).toList(),
-            }),
-          )
-          .timeout(const Duration(seconds: 18));
+      final response = await _sendAuthed(
+        (token) => _client
+            .post(
+              Uri.parse('$baseUrl/v1/coach/chat'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+              body: jsonEncode({
+                'request_id': 'chat_${DateTime.now().microsecondsSinceEpoch}',
+                'client_message_id': clientMessageId,
+                'message': message,
+                'context': ?context,
+                if (clientMemories.isNotEmpty)
+                  'client_memories': clientMemories
+                      .map((m) => m.toJson())
+                      .toList(),
+              }),
+            )
+            .timeout(const Duration(seconds: 18)),
+      );
+      if (response.statusCode == 401) {
+        throw const ApiException('登录凭证已失效，请重新登录', 401);
+      }
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body) as Map<String, dynamic>;
         final userMap = decoded['user_message'] as Map<String, dynamic>?;
         final assistantMap =
             decoded['assistant_message'] as Map<String, dynamic>?;
         if (userMap != null && assistantMap != null) {
-          final rawNew = (decoded['new_memories'] as List<dynamic>?) ?? const [];
+          final rawNew =
+              (decoded['new_memories'] as List<dynamic>?) ?? const [];
           final rawAll = (decoded['memories'] as List<dynamic>?) ?? const [];
           return KimoChatTurnResult(
             userMessage: CoachChatMessage.fromJson(userMap),
@@ -860,13 +1113,14 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<void> clearCoachChat() async {
-    final token = await _token();
-    final response = await _client
-        .delete(
-          Uri.parse('$baseUrl/v1/coach/chat'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .delete(
+            Uri.parse('$baseUrl/v1/coach/chat'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200 && response.statusCode != 404) {
       throw ApiException('无法清空云端对话记录', response.statusCode);
     }
@@ -874,13 +1128,14 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<List<CoachMemory>> fetchCoachMemories() async {
-    final token = await _token();
-    final response = await _client
-        .get(
-          Uri.parse('$baseUrl/v1/coach/memories'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .get(
+            Uri.parse('$baseUrl/v1/coach/memories'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200) {
       throw ApiException('无法读取云端记忆', response.statusCode);
     }
@@ -895,19 +1150,20 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<CoachMemory> upsertCoachMemory(CoachMemory memory) async {
-    final token = await _token();
-    final response = await _client
-        .put(
-          Uri.parse(
-            '$baseUrl/v1/coach/memories/${Uri.encodeComponent(memory.id)}',
-          ),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-          body: jsonEncode(memory.toJson()),
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .put(
+            Uri.parse(
+              '$baseUrl/v1/coach/memories/${Uri.encodeComponent(memory.id)}',
+            ),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode(memory.toJson()),
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200) {
       throw ApiException('无法保存记忆到云端', response.statusCode);
     }
@@ -917,13 +1173,14 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<void> deleteCoachMemory(String id) async {
-    final token = await _token();
-    final response = await _client
-        .delete(
-          Uri.parse('$baseUrl/v1/coach/memories/${Uri.encodeComponent(id)}'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 12));
+    final response = await _sendAuthed(
+      (token) => _client
+          .delete(
+            Uri.parse('$baseUrl/v1/coach/memories/${Uri.encodeComponent(id)}'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 12)),
+    );
     if (response.statusCode != 200 && response.statusCode != 404) {
       throw ApiException('无法删除云端记忆', response.statusCode);
     }
@@ -1012,12 +1269,46 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     return result;
   }
 
+  static String? _planViolationKind(
+    WorkoutPlan plan, {
+    required Set<String> dislikedSlugs,
+    required Set<String> blockedTags,
+    required Set<String> avoidedMuscles,
+    bool Function(int index, WorkoutExercise ex)? skip,
+  }) {
+    if (plan.exercises.isEmpty) return 'constraint';
+    var hasBlocked = false;
+    for (var i = 0; i < plan.exercises.length; i++) {
+      final ex = plan.exercises[i];
+      if (skip != null && skip(i, ex)) continue;
+      if (dislikedSlugs.contains(ex.slug)) return 'disliked';
+      if (isExerciseBlocked(
+        ex,
+        blockedTags: blockedTags,
+        avoidedMuscles: avoidedMuscles,
+      )) {
+        hasBlocked = true;
+      }
+    }
+    return hasBlocked ? 'constraint' : null;
+  }
+
+  // Returns concise, truthful provenance copy for local rule-based plans.
+  static String _localPlanNotice(String kind, {bool isAdjust = false}) {
+    final action = isAdjust ? '调整今日安排' : '生成今日安排';
+    return switch (kind) {
+      'unauthenticated' => '当前未连接云端账号，已按本地规则为你$action。',
+      'connection' => '暂时无法连接训练服务，已按本地规则为你$action。',
+      'service' => '云端排课服务暂不可用，已按本地规则为你$action。',
+      'disliked' => '原方案包含你已屏蔽的动作，已按你的偏好改为本地规则重新安排。',
+      'constraint' => '原方案包含与你的关注部位或偏好冲突的动作，已按本地规则重新安排。',
+      _ => isAdjust ? '当前由本地规则按你的要求完成本次调整。' : '当前由本地规则结合你的训练记录与偏好生成今日安排。',
+    };
+  }
+
   static int? _daysSinceLastWorkout(List<WorkoutRecord> history, DateTime now) {
     if (history.isEmpty) return null;
-    return now
-        .difference(history.first.completedAt)
-        .inDays
-        .clamp(0, 365);
+    return now.difference(history.first.completedAt).inDays.clamp(0, 365);
   }
 }
 
@@ -1247,9 +1538,10 @@ String buildLocalCoachComment({
     'steady' || '稳稳拿下' => '节奏稳稳当当就是最厉害的进步，下次继续保持这股劲儿。',
     'tough' || '勉强撑完' => '不太顺的一天也能扛完，这种日子其实最攒底气，记得多喝水早休息。',
     'light' || '活动了一下' => '不用每次都拼尽全力，把身体活动开、出点汗就已经很棒啦。',
-    _ => completedSets >= 12
-        ? '今天这训练量挺足的，练完放松一下，明天会感觉身体更轻。'
-        : '踏实把今天这一练落袋了，不着急，咱们一次次慢慢来。',
+    _ =>
+      completedSets >= 12
+          ? '今天这训练量挺足的，练完放松一下，明天会感觉身体更轻。'
+          : '踏实把今天这一练落袋了，不着急，咱们一次次慢慢来。',
   };
   if (selfNote != null && selfNote.trim().isNotEmpty) {
     return '$base 小纸条我帮你收好啦，下次开练前会提醒你。';
@@ -1257,10 +1549,8 @@ String buildLocalCoachComment({
   return base;
 }
 
-String _normalizeMemoryKey(String value) => value
-    .toLowerCase()
-    .replaceAll(RegExp(r'[\s，。！？、；：,.!?;:]+'), '')
-    .trim();
+String _normalizeMemoryKey(String value) =>
+    value.toLowerCase().replaceAll(RegExp(r'[\s，。！？、；：,.!?;:]+'), '').trim();
 
 KimoChatTurnResult buildLocalKimoChatReply({
   required String message,
@@ -1277,7 +1567,9 @@ KimoChatTurnResult buildLocalKimoChatReply({
   );
 
   // Recall branch
-  if (trimmed.contains('记得') || trimmed.contains('记忆') || trimmed.contains('忘了')) {
+  if (trimmed.contains('记得') ||
+      trimmed.contains('记忆') ||
+      trimmed.contains('忘了')) {
     final reply = existingMemories.isEmpty
         ? '我目前还没有存下你的专属记忆呢～你可以直接告诉我喜欢的动作、不喜欢什么，或者哪儿需要多热身，Kimo 立刻帮你记好！'
         : '当然记得！Kimo 小本本上记着 ${existingMemories.length} 件事：${existingMemories.take(5).map((m) => m.content).join('、')}。以后聊天和排课我都会放在心上。';
@@ -1311,7 +1603,9 @@ KimoChatTurnResult buildLocalKimoChatReply({
     final key = _normalizeMemoryKey(cleaned);
     if (key.isEmpty || seenKeys.contains(key)) return;
     if (key.length >= 4 &&
-        seenKeys.any((k) => k.length >= 4 && (k.contains(key) || key.contains(k)))) {
+        seenKeys.any(
+          (k) => k.length >= 4 && (k.contains(key) || key.contains(k)),
+        )) {
       return;
     }
     seenKeys.add(key);

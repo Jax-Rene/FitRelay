@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/workout_record.dart';
 import 'update_service.dart';
@@ -23,12 +24,17 @@ class ActiveWorkoutCoordinator extends ChangeNotifier {
   static const _notifEvents = EventChannel(
     'ai.suilian.suilian_ai/workout_notif_events',
   );
+  @visibleForTesting
+  static const notificationPermissionAskedKey =
+      'workout_notif_permission_asked_v1';
 
   bool _isWorkoutScreenOpen = false;
   ActiveWorkoutSession? _minimizedSession;
   int? _restTotalSeconds;
   UpdateCheckResult? _pendingUpdate;
   StreamSubscription<dynamic>? _notifEventSub;
+  bool _notifPermissionAsked = false;
+  bool _notifPermissionRequesting = false;
 
   final _actionController = StreamController<String>.broadcast();
 
@@ -158,15 +164,39 @@ class ActiveWorkoutCoordinator extends ChangeNotifier {
     _minimizedSession = null;
     _restTotalSeconds = null;
     _pendingUpdate = null;
+    _notifPermissionAsked = false;
+    _notifPermissionRequesting = false;
   }
 
   Future<void> requestNotificationPermission() async {
+    if (_notifPermissionAsked || _notifPermissionRequesting) return;
+    _notifPermissionRequesting = true;
     try {
+      SharedPreferences? prefs;
+      try {
+        prefs = await SharedPreferences.getInstance();
+      } on MissingPluginException {
+        prefs = null;
+      } on PlatformException {
+        prefs = null;
+      }
+      if (prefs?.getBool(notificationPermissionAskedKey) == true) {
+        _notifPermissionAsked = true;
+        return;
+      }
+      // Persist asked-once before prompting so force-stop or reopening a
+      // session never triggers an automatic repeat OS permission dialog.
+      _notifPermissionAsked = true;
+      if (prefs != null) {
+        await prefs.setBool(notificationPermissionAskedKey, true);
+      }
       await _notifChannel.invokeMethod<void>('requestPermission');
     } on MissingPluginException {
       // Ignore in widget tests / unsupported platforms.
     } on PlatformException {
       // Best-effort permission request.
+    } finally {
+      _notifPermissionRequesting = false;
     }
   }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -275,4 +276,112 @@ void main() {
     expect(find.byKey(const Key('voice_wave_view')), findsNothing);
     expect(find.text('重试录音'), findsOneWidget);
   });
+
+  testWidgets(
+    'showVoiceRecordSheet passes live WS Bearer token in header without query token',
+    (tester) async {
+      final voice = _FakeVoiceInputService();
+      addTearDown(voice.close);
+
+      Uri? capturedUri;
+      Map<String, String>? capturedHeaders;
+      String? result;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await showVoiceRecordSheet(
+                    context,
+                    apiClient: _stubApiClient(transcript: '头部鉴权正常'),
+                    voiceService: voice,
+                    webSocketConnector: (uri, headers) async {
+                      capturedUri = uri;
+                      capturedHeaders = Map<String, String>.from(headers);
+                      throw const SocketException('test-fallback');
+                    },
+                  );
+                },
+                child: const Text('打开语音'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开语音'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(capturedUri?.toString(), 'ws://127.0.0.1:1/v1/coach/transcribe/live');
+      expect(capturedUri?.hasQuery, isFalse);
+      expect(capturedUri?.queryParameters, isEmpty);
+      expect(capturedHeaders?['Authorization'], 'Bearer test-token');
+
+      await tester.tap(find.text('完成并填入'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(result, '头部鉴权正常');
+    },
+  );
+
+  testWidgets(
+    'showVoiceRecordSheet fails locally without network calls when signed out',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': false,
+        'saved_api_key': 'OLD-KEY',
+      });
+      final voice = _FakeVoiceInputService();
+      addTearDown(voice.close);
+
+      var wsCalls = 0;
+      var httpCalls = 0;
+      final api = ApiClient(
+        baseUrl: 'http://127.0.0.1:1',
+        client: MockClient((_) async {
+          httpCalls++;
+          return http.Response('{}', 500);
+        }),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showVoiceRecordSheet(
+                  context,
+                  apiClient: api,
+                  voiceService: voice,
+                  webSocketConnector: (uri, headers) async {
+                    wsCalls++;
+                    throw const SocketException('unexpected');
+                  },
+                ),
+                child: const Text('打开语音'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开语音'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      await tester.tap(find.text('完成并填入'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(wsCalls, 0);
+      expect(httpCalls, 0);
+      expect(find.text('暂时无法识别'), findsOneWidget);
+      expect(find.textContaining('请先输入访问密钥登录'), findsOneWidget);
+    },
+  );
 }

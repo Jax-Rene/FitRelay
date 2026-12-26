@@ -7,6 +7,7 @@ services:
       - /opt/fitrelay/shared/.env
     environment:
       APP_APK_PATH: /app/downloads/FitRelay-latest.apk
+      TRUST_PROXY_HEADERS: "true"
     ports:
       - "127.0.0.1:18080:8080"
     volumes:

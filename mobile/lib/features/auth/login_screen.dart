@@ -4,6 +4,41 @@ import '../../theme/app_theme.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/motion_widgets.dart';
 
+/// Normalizes raw server/client auth error messages so users consistently see
+/// "访问密钥" copy instead of internal "API Key" terminology.
+@visibleForTesting
+String normalizeLoginErrorMessage(Object error) {
+  var message = error.toString().trim();
+  message = message.replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+  if (message.isEmpty) {
+    return '访问密钥验证失败，请重试';
+  }
+  final hasApiKey = RegExp(r'api[\s_-]*key', caseSensitive: false)
+      .hasMatch(message);
+  if (hasApiKey) {
+    message = message.replaceAll(
+      RegExp(r'api[\s_-]*key', caseSensitive: false),
+      '访问密钥',
+    );
+    // Remove awkward spaces introduced between Chinese characters and "访问密钥".
+    message = message.replaceAllMapped(
+      RegExp(r'([\u4e00-\u9fff])\s+访问密钥'),
+      (match) => '${match.group(1)}访问密钥',
+    );
+    message = message.replaceAllMapped(
+      RegExp(r'访问密钥\s+([\u4e00-\u9fff])'),
+      (match) => '访问密钥${match.group(1)}',
+    );
+    if (RegExp(r'invalid', caseSensitive: false).hasMatch(message) &&
+        !RegExp(r'[\u4e00-\u9fff]').hasMatch(
+          message.replaceAll('访问密钥', ''),
+        )) {
+      return '访问密钥无效';
+    }
+  }
+  return message;
+}
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, required this.onLogin});
 
@@ -19,6 +54,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _loading = false;
   String? _error;
   int _errorShakeCount = 0;
+  int _submitSeq = 0;
 
   @override
   void dispose() {
@@ -37,6 +73,7 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
     FocusScope.of(context).unfocus();
+    final submitSeq = ++_submitSeq;
     setState(() {
       _loading = true;
       _error = null;
@@ -44,13 +81,15 @@ class _LoginScreenState extends State<LoginScreen> {
     try {
       await widget.onLogin(key);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || submitSeq != _submitSeq) return;
       setState(() {
-        _error = error.toString();
+        _error = normalizeLoginErrorMessage(error);
         _errorShakeCount++;
       });
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && submitSeq == _submitSeq) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -144,7 +183,13 @@ class _LoginScreenState extends State<LoginScreen> {
                             scrollPadding: const EdgeInsets.only(bottom: 130),
                             onSubmitted: (_) => _submit(),
                             onChanged: (_) {
-                              if (_error != null) setState(() => _error = null);
+                              if (_error != null) {
+                                setState(() => _error = null);
+                              } else if (_loading) {
+                                // Invalidate any in-flight error for edited input.
+                                _submitSeq++;
+                                setState(() => _loading = false);
+                              }
                             },
                             style: TextStyle(
                               fontSize: 16,
@@ -194,10 +239,10 @@ class _LoginScreenState extends State<LoginScreen> {
                             onPressed: _loading ? null : _submit,
                             style: FilledButton.styleFrom(
                               backgroundColor: context.colors.accent,
-                              foregroundColor: Colors.white,
+                              foregroundColor: AppColors.obsidian,
                               disabledBackgroundColor: context.colors.accent
-                                  .withValues(alpha: 0.78),
-                              disabledForegroundColor: Colors.white,
+                                  .withValues(alpha: 0.85),
+                              disabledForegroundColor: AppColors.obsidian,
                             ),
                             child: _loading
                                 ? const Row(
@@ -207,7 +252,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                         dimension: 18,
                                         child: CircularProgressIndicator(
                                           strokeWidth: 2.2,
-                                          color: Colors.white,
+                                          color: AppColors.obsidian,
                                         ),
                                       ),
                                       SizedBox(width: 10),

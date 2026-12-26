@@ -166,7 +166,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   children: [
                     _WelcomePage(onNext: _next),
                     _QuestionPage(
-                      title: '怎么称呼你的\n身体数据？',
+                      title: '你的性别是？',
                       description: '用于估算基础消耗和推荐强度，不影响你选择任何训练内容。',
                       onNext: _next,
                       child: _GenderSelector(
@@ -422,7 +422,11 @@ class _WelcomePage extends StatelessWidget {
             onPressed: onNext,
             style: FilledButton.styleFrom(
               backgroundColor: context.colors.accent,
-              foregroundColor: Colors.white,
+              foregroundColor: AppColors.obsidian,
+              disabledBackgroundColor: context.colors.accent.withValues(
+                alpha: 0.85,
+              ),
+              disabledForegroundColor: AppColors.obsidian,
             ),
             child: const Text('开始设置  →'),
           ),
@@ -518,7 +522,11 @@ class _QuestionPage extends StatelessWidget {
             onPressed: onNext,
             style: FilledButton.styleFrom(
               backgroundColor: context.colors.accent,
-              foregroundColor: Colors.white,
+              foregroundColor: AppColors.obsidian,
+              disabledBackgroundColor: context.colors.accent.withValues(
+                alpha: 0.85,
+              ),
+              disabledForegroundColor: AppColors.obsidian,
             ),
             child: const Text('继续  →'),
           ),
@@ -1055,7 +1063,11 @@ class _OptionalNotePage extends StatelessWidget {
             onPressed: onDone,
             style: FilledButton.styleFrom(
               backgroundColor: context.colors.accent,
-              foregroundColor: Colors.white,
+              foregroundColor: AppColors.obsidian,
+              disabledBackgroundColor: context.colors.accent.withValues(
+                alpha: 0.85,
+              ),
+              disabledForegroundColor: AppColors.obsidian,
             ),
             child: const Text('保存并进入  →'),
           ),

@@ -78,6 +78,7 @@ class MainActivity : FlutterActivity() {
     private var pcmBuffer: ByteArrayOutputStream? = null
     private var pendingRecordStartResult: MethodChannel.Result? = null
     private var pendingHealthPermissionResult: MethodChannel.Result? = null
+    private var healthPermissionInitialGranted: Set<String> = emptySet()
     private var healthPermissionRequestStartedAtMs: Long = 0L
 
     private val healthPermissions: Set<String> = setOf(
@@ -155,11 +156,21 @@ class MainActivity : FlutterActivity() {
                             Manifest.permission.POST_NOTIFICATIONS,
                         ) != PackageManager.PERMISSION_GRANTED
                     ) {
-                        ActivityCompat.requestPermissions(
+                        val alreadyAsked = hasAskedNotificationPermission()
+                        val previouslyDenied = ActivityCompat.shouldShowRequestPermissionRationale(
                             this,
-                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                            REQUEST_POST_NOTIFICATIONS,
+                            Manifest.permission.POST_NOTIFICATIONS,
                         )
+                        if (!alreadyAsked && !previouslyDenied) {
+                            markNotificationPermissionAsked()
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQUEST_POST_NOTIFICATIONS,
+                            )
+                        } else if (!alreadyAsked) {
+                            markNotificationPermissionAsked()
+                        }
                     }
                     result.success(null)
                 }
@@ -377,6 +388,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         pendingHealthPermissionResult = null
+        healthPermissionInitialGranted = emptySet()
         callback.success(
             mapOf(
                 "granted" to false,
@@ -466,16 +478,18 @@ class MainActivity : FlutterActivity() {
             val syncGranted = healthPermissions.filter {
                 ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
             }.toSet()
-            if (syncGranted.isNotEmpty()) {
+            val missingPermissions = healthPermissions.filterNot { it in syncGranted }
+            if (missingPermissions.isEmpty()) {
                 result.success(healthPermissionResultMap(syncGranted))
                 return
             }
             pendingHealthPermissionResult = result
+            healthPermissionInitialGranted = syncGranted
             healthPermissionRequestStartedAtMs = SystemClock.elapsedRealtime()
             try {
                 ActivityCompat.requestPermissions(
                     this,
-                    healthPermissions.toTypedArray(),
+                    missingPermissions.toTypedArray(),
                     REQUEST_HEALTH_CONNECT_PERMISSIONS,
                 )
             } catch (_: Throwable) {
@@ -491,7 +505,8 @@ class MainActivity : FlutterActivity() {
                     getEffectiveGrantedHealthPermissions(client)
                 }.getOrDefault(emptySet())
             }
-            if (alreadyGranted.any { it in healthPermissions }) {
+            val relevantGranted = alreadyGranted.intersect(healthPermissions)
+            if (relevantGranted.containsAll(healthPermissions)) {
                 result.success(healthPermissionResultMap(alreadyGranted))
                 return@launch
             }
@@ -503,6 +518,7 @@ class MainActivity : FlutterActivity() {
                     return@launch
                 }
                 pendingHealthPermissionResult = result
+                healthPermissionInitialGranted = relevantGranted
                 healthPermissionRequestStartedAtMs = SystemClock.elapsedRealtime()
                 @Suppress("DEPRECATION")
                 startActivityForResult(intent, REQUEST_HEALTH_CONNECT)
@@ -951,19 +967,24 @@ class MainActivity : FlutterActivity() {
                         getEffectiveGrantedHealthPermissions(client)
                     }.getOrDefault(emptySet())
                 } + parsedGranted
-                if (effectiveGranted.any { it in healthPermissions }) {
+                val relevantGranted = effectiveGranted.intersect(healthPermissions)
+                val gainedNewPermission = relevantGranted.any { it !in healthPermissionInitialGranted }
+                if (relevantGranted.containsAll(healthPermissions) || gainedNewPermission) {
                     pendingHealthPermissionResult = null
+                    healthPermissionInitialGranted = emptySet()
                     callback.success(healthPermissionResultMap(effectiveGranted))
                 } else if (elapsedMs < HEALTH_DIALOG_FAST_DISMISS_MS) {
                     launchHealthPermissionSettingsForResult(callback)
                 } else {
                     pendingHealthPermissionResult = null
+                    healthPermissionInitialGranted = emptySet()
                     callback.success(healthPermissionResultMap(effectiveGranted))
                 }
             }
         } else if (requestCode == REQUEST_HEALTH_CONNECT_SETTINGS) {
             val callback = pendingHealthPermissionResult ?: return
             pendingHealthPermissionResult = null
+            healthPermissionInitialGranted = emptySet()
             uiScope.launch {
                 val effectiveGranted = withContext(Dispatchers.IO) {
                     runCatching {
@@ -983,6 +1004,7 @@ class MainActivity : FlutterActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            markNotificationPermissionAsked()
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 WorkoutNotificationManager.repostLastIfAny(this)
             }
@@ -1005,13 +1027,17 @@ class MainActivity : FlutterActivity() {
                         getEffectiveGrantedHealthPermissions(client)
                     }.getOrDefault(emptySet())
                 } + grantedFromResults
-                if (effectiveGranted.any { it in healthPermissions }) {
+                val relevantGranted = effectiveGranted.intersect(healthPermissions)
+                val gainedNewPermission = relevantGranted.any { it !in healthPermissionInitialGranted }
+                if (relevantGranted.containsAll(healthPermissions) || gainedNewPermission) {
                     pendingHealthPermissionResult = null
+                    healthPermissionInitialGranted = emptySet()
                     callback.success(healthPermissionResultMap(effectiveGranted))
                 } else if (elapsedMs < HEALTH_DIALOG_FAST_DISMISS_MS) {
                     launchHealthPermissionSettingsForResult(callback)
                 } else {
                     pendingHealthPermissionResult = null
+                    healthPermissionInitialGranted = emptySet()
                     callback.success(healthPermissionResultMap(effectiveGranted))
                 }
             }
@@ -1167,6 +1193,17 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    private fun hasAskedNotificationPermission(): Boolean =
+        getSharedPreferences(PREFS_WORKOUT_NOTIFICATION, MODE_PRIVATE)
+            .getBoolean(KEY_POST_NOTIFICATIONS_ASKED, false)
+
+    private fun markNotificationPermissionAsked() {
+        getSharedPreferences(PREFS_WORKOUT_NOTIFICATION, MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_POST_NOTIFICATIONS_ASKED, true)
+            .apply()
+    }
+
     companion object {
         private const val REQUEST_RECORD_AUDIO = 4202
         private const val REQUEST_HEALTH_CONNECT = 4203
@@ -1174,5 +1211,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_HEALTH_CONNECT_SETTINGS = 4205
         private const val REQUEST_POST_NOTIFICATIONS = 4206
         private const val HEALTH_DIALOG_FAST_DISMISS_MS = 1200L
+        private const val PREFS_WORKOUT_NOTIFICATION = "fitrelay_workout_notification_prefs"
+        private const val KEY_POST_NOTIFICATIONS_ASKED = "post_notifications_asked_once"
     }
 }
