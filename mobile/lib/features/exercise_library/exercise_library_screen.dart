@@ -60,7 +60,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
     };
     _category =
         widget.initialCategory ??
-        (widget.selectionMode
+        (widget.selectionMode && (widget.currentSlug != null || _muscle != '全部')
             ? catalogEntryForSlug(widget.currentSlug ?? '')?.category ??
                   ExerciseCategory.strength
             : null);
@@ -102,6 +102,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
       final query = _query.trim().toLowerCase();
       final matchesQuery =
           query.isEmpty ||
+          exerciseDisplayNameForEntry(entry).toLowerCase().contains(query) ||
           entry.name.toLowerCase().contains(query) ||
           entry.sourceId.toLowerCase().contains(query) ||
           entry.targetMuscle.toLowerCase().contains(query) ||
@@ -530,6 +531,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
 
   Future<void> _editPreset() async {
     final entry = widget.entry;
+    final displayName = exerciseDisplayNameForEntry(entry);
     final existingPreset = _preset;
     final existingCap = _capability;
     var sets = (existingPreset?.sets ?? defaultStrengthSets).clamp(1, 8);
@@ -568,7 +570,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${entry.name} · 默认 $defaultStrengthSets 组 × $defaultStrengthReps 次',
+                  '$displayName · 默认 $defaultStrengthSets 组 × $defaultStrengthReps 次',
                   style: TextStyle(color: context.colors.muted, fontSize: 12),
                 ),
                 const SizedBox(height: 18),
@@ -690,12 +692,11 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
     if (!mounted) return;
     setState(() => _prefs = next);
     final disliked = next.isDisliked(widget.entry.slug);
+    final displayName = exerciseDisplayNameForEntry(widget.entry);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          disliked
-              ? '已标记不喜欢「${widget.entry.name}」，后续不再为你规划'
-              : '已取消屏蔽「${widget.entry.name}」',
+          disliked ? '已标记不喜欢「$displayName」，后续不再为你规划' : '已取消屏蔽「$displayName」',
         ),
         behavior: SnackBarBehavior.floating,
       ),
@@ -705,6 +706,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final entry = widget.entry;
+    final displayName = exerciseDisplayNameForEntry(entry);
     final isCurrent = widget.isCurrent;
     final selectionMode = widget.selectionMode;
     final isFrequent = _prefs.isFrequent(entry.slug);
@@ -712,7 +714,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
     final usageCount = _prefs.usageCount(entry.slug);
 
     return Scaffold(
-      appBar: AppBar(title: Text(entry.name)),
+      appBar: AppBar(title: Text(displayName)),
       body: SafeArea(
         top: false,
         child: ListView(
@@ -1177,13 +1179,14 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
 
   @override
   Widget build(BuildContext context) {
+    final displayName = exerciseDisplayNameForEntry(widget.entry);
     if (_isLoopAnim) {
       final playing = _isLoopPlaying;
       final activePath = playing
           ? widget.entry.animationAsset!
           : widget.entry.thumbnailAsset;
       return Semantics(
-        label: '${widget.entry.name}动作动画演示',
+        label: '$displayName动作动画演示',
         image: true,
         child: Container(
           height: 256,
@@ -1203,7 +1206,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                     '${widget.entry.slug}-${playing ? 'anim' : 'thumb'}',
                   ),
                   path: activePath,
-                  semanticLabel: '${widget.entry.name}动作演示',
+                  semanticLabel: '$displayName动作演示',
                   cacheWidth: null,
                   fit: BoxFit.contain,
                   compact: false,
@@ -1287,7 +1290,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
     }
 
     return Semantics(
-      label: '${widget.entry.name}动作演示，第 ${_frame + 1} 帧',
+      label: '$displayName动作演示，第 ${_frame + 1} 帧',
       image: true,
       child: Container(
         height: 256,
@@ -1321,7 +1324,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
               child: _ExerciseAssetImage(
                 key: ValueKey('${widget.entry.slug}-$_frame'),
                 path: widget.entry.images[_frame],
-                semanticLabel: '${widget.entry.name}$_poseLabel',
+                semanticLabel: '$displayName$_poseLabel',
                 cacheWidth: _cacheWidth,
                 fit: BoxFit.contain,
                 compact: false,
@@ -1607,6 +1610,7 @@ class _ExerciseCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final displayName = exerciseDisplayNameForEntry(entry);
     final thumbnailCacheWidth = (96 * MediaQuery.devicePixelRatioOf(context))
         .round();
     return InkWell(
@@ -1633,7 +1637,7 @@ class _ExerciseCard extends StatelessWidget {
                 ),
                 child: _ExerciseAssetImage(
                   path: entry.thumbnailAsset,
-                  semanticLabel: '${entry.name}动作封面',
+                  semanticLabel: '$displayName动作封面',
                   cacheWidth: thumbnailCacheWidth,
                   fit: BoxFit.contain,
                   compact: true,
@@ -1649,7 +1653,7 @@ class _ExerciseCard extends StatelessWidget {
                     children: [
                       Flexible(
                         child: Text(
-                          entry.name,
+                          displayName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1730,7 +1734,7 @@ class _ExerciseCard extends StatelessWidget {
             ),
             if (onSelect != null)
               IconButton(
-                tooltip: selected ? '当前动作' : '选择 ${entry.name}',
+                tooltip: selected ? '当前动作' : '选择 $displayName',
                 onPressed: selected ? null : onSelect,
                 icon: Icon(
                   selected

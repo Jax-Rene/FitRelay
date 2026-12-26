@@ -76,6 +76,21 @@ bool hasAvoidCardioInPreferences(Iterable<String> preferences) =>
 bool hasAvoidCardioInConstraints(Iterable<String> constraints) =>
     constraints.any(isAvoidCardioPreference);
 
+const cardioExcludedByConstraintMessage = '已按训练限制排除有氧。可在「我的」中查看档案和教练记忆。';
+
+bool isCardioCatalogEntry(ExerciseCatalogEntry entry) =>
+    entry.category == ExerciseCategory.cardio ||
+    entry.muscle == '有氧' ||
+    isCardioExercise(entry.slug);
+
+bool isCardioEntryBlockedByConstraints(
+  ExerciseCatalogEntry entry,
+  UserProfile profile,
+  Iterable<CoachMemory> memories,
+) =>
+    isCardioCatalogEntry(entry) &&
+    hasAvoidCardioInConstraints(collectProfileConstraints(profile, memories));
+
 /// Collects active training constraints from profile.limitation and confirmed
 /// constraint memories.
 Set<String> collectProfileConstraints(
@@ -1137,10 +1152,16 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     Map<String, ExerciseCapability> capabilities = const {},
     Map<String, ExerciseTrainingPreset> exercisePresets = const {},
   }) {
+    final targetMuscle = current.isCardio
+        ? '有氧'
+        : muscleForExercise(current.slug);
+    if (targetMuscle == '有氧' && hasAvoidCardioInConstraints(constraints)) {
+      return null;
+    }
     final blockedTags = normalizeAreaToRiskTags(constraints);
     final mergedExclude = {...excludeSlugs, current.slug};
     final replacement = _pickSafeExercise(
-      muscle: current.isCardio ? '有氧' : muscleForExercise(current.slug),
+      muscle: targetMuscle,
       homeOnly: homeOnly,
       blockedTags: blockedTags,
       preferMachine: true,
@@ -1190,6 +1211,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final targetMuscle = current.isCardio
         ? '有氧'
         : muscleForExercise(current.slug);
+    if (targetMuscle == '有氧' && hasAvoidCardioInConstraints(constraints)) {
+      return const [];
+    }
     final blockedTags = normalizeAreaToRiskTags(constraints);
     final currentEntry = catalogEntryForSlug(current.slug);
 

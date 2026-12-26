@@ -1044,6 +1044,10 @@ void main() {
           expect(rendered.any(intact.hasMatch), isTrue);
           expect(rendered.where(RegExp(r'^\d+\)?$').hasMatch), isEmpty);
         }
+        // Close this route so the next text scale opens a fresh dialog.
+        Navigator.of(tester.element(find.byType(Dialog))).pop();
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsNothing);
       }
     },
   );

@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../models/coach_memory.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
@@ -1000,21 +999,36 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   // --- Quick Swap (Top 3 Candidates) & Unified Adjust Sheet (P1 #15 & #16) ---
 
+  // Completing sets, changing exercises and adjusting the session all
+  // advance _stateVersion. A picker result only belongs to the original slot.
+  bool _canReplace(int version) =>
+      mounted &&
+      !_adjusting &&
+      !_finishing &&
+      !_minimizing &&
+      _exercises.isNotEmpty &&
+      _stateVersion == version &&
+      !_isSlotCompleted(_exerciseIndex);
+
+  Future<bool> _isCardioReplacementBlocked(
+    ExerciseCatalogEntry selected,
+  ) async {
+    if (!isCardioCatalogEntry(selected)) return false;
+    final profile = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    return isCardioEntryBlockedByConstraints(selected, profile, memories);
+  }
+
   Future<void> _openQuickSwapSheet() async {
-    if (_adjusting) return;
+    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
     AppHaptics.selection();
     final current = _exercise;
+    final version = _stateVersion;
     final prefs = await _store.loadExercisePreferences();
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
-    if (!mounted || _adjusting) return;
-    final constraints = <String>{
-      if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
-        profile.limitation,
-      ...memories
-          .where((m) => m.type == MemoryType.constraint)
-          .map((m) => m.content),
-    };
+    if (!mounted || !_canReplace(version)) return;
+    final constraints = collectProfileConstraints(profile, memories);
     final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
     final isHome = isHomeTrainingEnvironment(profile.defaultEnvironment);
     final avoidRunning = hasAvoidRunningPreference(profile, memories);
@@ -1141,7 +1155,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 OutlinedButton(
                   onPressed: () async {
                     Navigator.pop(sheetContext);
-                    await _replaceCurrentExerciseFromFullLibrary();
+                    await _replaceCurrentExerciseFromFullLibrary(version);
                   },
                   child: const Text('浏览全部动作库  ›'),
                 ),
@@ -1152,13 +1166,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       },
     );
 
-    if (selected != null && mounted && !_adjusting) {
-      await _applyReplacement(selected);
+    if (selected != null) {
+      await _applyReplacement(selected, version);
     }
   }
 
-  Future<void> _replaceCurrentExerciseFromFullLibrary() async {
-    if (_adjusting) return;
+  Future<void> _replaceCurrentExerciseFromFullLibrary(int version) async {
+    if (!_canReplace(version)) return;
     final current = _exercise;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
@@ -1170,16 +1184,28 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         ),
       ),
     );
-    if (selected != null && mounted && !_adjusting) {
-      await _applyReplacement(selected);
+    if (selected != null) {
+      await _applyReplacement(selected, version);
     }
   }
 
-  Future<void> _applyReplacement(ExerciseCatalogEntry selected) async {
-    if (_adjusting) return;
-    final current = _exercise;
+  Future<void> _applyReplacement(
+    ExerciseCatalogEntry selected,
+    int version,
+  ) async {
+    if (!_canReplace(version)) return;
+    if (await _isCardioReplacementBlocked(selected)) {
+      if (!mounted || !_canReplace(version)) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text(cardioExcludedByConstraintMessage)),
+        );
+      return;
+    }
     final presets = await _store.loadExercisePresets();
-    if (!mounted || _adjusting) return;
+    if (!mounted || !_canReplace(version)) return;
+    final current = _exercise;
     unawaited(_store.recordExerciseChoice(selected.slug));
     final replacement = buildExerciseFromCatalog(
       selected,
@@ -1569,19 +1595,15 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Future<void> _dislikeCurrentExercise() async {
-    if (_adjusting) return;
+    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
     final current = _exercise;
+    final version = _stateVersion;
     final prefs = await _store.setDislikedExercise(current.slug, true);
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
     final presets = await _store.loadExercisePresets();
-    final constraints = <String>{
-      if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
-        profile.limitation,
-      ...memories
-          .where((m) => m.type == MemoryType.constraint)
-          .map((m) => m.content),
-    };
+    if (!mounted || !_canReplace(version)) return;
+    final constraints = collectProfileConstraints(profile, memories);
     final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
     final replacement = const LocalWorkoutPlanner().pickReplacementExercise(
       current: current,
@@ -1593,7 +1615,6 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       homeOnly: isHomeTrainingEnvironment(profile.defaultEnvironment),
       avoidRunning: hasAvoidRunningPreference(profile, memories),
     );
-    if (!mounted || _adjusting) return;
     if (replacement != null) {
       setState(() {
         _markStateMutated();
@@ -1611,7 +1632,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '已屏蔽 $_exerciseDisplayName，换为 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
+            '已屏蔽 ${exerciseDisplayName(current.slug, fallbackName: current.name)}，换为 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
           ),
         ),
       );

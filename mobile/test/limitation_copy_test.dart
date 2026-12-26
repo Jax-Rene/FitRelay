@@ -4,6 +4,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/account/account_screen.dart';
 import 'package:suilian_ai/features/onboarding/onboarding_screen.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
+import 'package:suilian_ai/models/coach_memory.dart';
+import 'package:suilian_ai/models/exercise_catalog.dart';
+import 'package:suilian_ai/models/exercise_preset.dart';
 import 'package:suilian_ai/models/user_profile.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/services/checkin_parser.dart';
@@ -283,5 +286,194 @@ void main() {
       limitation: '暂无',
       expectLabel: false,
     );
+  });
+
+  group('manual cardio choices', () {
+    final step = catalogEntryForSlug(homeBodyweightCardioSlug)!;
+    final cardio = buildExerciseFromCatalog(step, itemId: 'c');
+    const strength = WorkoutExercise(
+      itemId: 's',
+      slug: 'machine_chest_press',
+      name: '器械推胸',
+      sets: 4,
+      repsMin: 12,
+      repsMax: 12,
+      restSeconds: 90,
+      loadKg: 30,
+      cue: '',
+    );
+    const constraint = CoachMemory(
+      id: 'cardio',
+      type: MemoryType.constraint,
+      content: '个人说明：不能做有氧',
+      source: 'user',
+      confidence: 1,
+      status: 'confirmed',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    );
+    final preference = constraint.copyWith(type: MemoryType.preference);
+
+    Future<FitRelayStore> showPlan(
+      WidgetTester tester,
+      List<WorkoutExercise> items, {
+      CoachMemory memory = constraint,
+      double scale = 1,
+    }) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = FitRelayStore();
+      await store.saveProfile(UserProfile(limitation: '暂无'));
+      await store.saveMemory(memory);
+      final plan = WorkoutPlan(
+        id: 'manual',
+        title: '全身训练',
+        goalSummary: '测试',
+        coachMessage: '稳定完成',
+        estimatedMinutes: 25,
+        source: 'local_fallback',
+        exercises: items,
+        sessionAvoidedFocus: const ['cardio'],
+      );
+      await tester.pumpWidget(
+        host(
+          AppTheme.light,
+          PlanScreen(plan: plan, store: store),
+          scale: scale,
+        ),
+      );
+      await tester.pumpAndSettle();
+      return store;
+    }
+
+    Future<void> tap(WidgetTester tester, Finder control) async {
+      await tester.ensureVisible(control);
+      await tester.pumpAndSettle();
+      await tester.tap(control);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> chooseStep(WidgetTester tester) async {
+      tester.state<NavigatorState>(find.byType(Navigator)).pop(step);
+      await tester.pumpAndSettle();
+    }
+
+    test('only confirmed constraints block cardio and its replacements', () {
+      const planner = LocalWorkoutPlanner();
+      final profile = UserProfile(limitation: '暂无');
+      expect(
+        isCardioEntryBlockedByConstraints(step, profile, [constraint]),
+        isTrue,
+      );
+      expect(
+        isCardioEntryBlockedByConstraints(step, profile, [
+          preference,
+          constraint.copyWith(status: 'suggested'),
+        ]),
+        isFalse,
+      );
+      for (final blocked in [true, false]) {
+        final limits = <String>{if (blocked) '不能做有氧'};
+        final swaps = planner.pickQuickSwapCandidates(
+          current: cardio,
+          excludeSlugs: const {},
+          constraints: limits,
+        );
+        final replacement = planner.pickReplacementExercise(
+          current: cardio,
+          excludeSlugs: const {},
+          constraints: limits,
+        );
+        expect(swaps.isEmpty, blocked);
+        expect(replacement == null, blocked);
+      }
+    });
+
+    testWidgets('explains the excluded choice at large text sizes', (
+      tester,
+    ) async {
+      setPhoneSize(tester, const Size(320, 625));
+      await showPlan(tester, [strength], scale: 1.8);
+      final label = find.text('有氧已排除');
+      await tester.scrollUntilVisible(
+        label,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      final chip = find
+          .ancestor(of: label, matching: find.byType(InkWell))
+          .first;
+      expect(tester.getSize(chip).height, greaterThanOrEqualTo(44));
+      expect(find.text('＋ 有氧'), findsNothing);
+      await tap(tester, label);
+      expect(find.text(cardioExcludedByConstraintMessage), findsOneWidget);
+      expect(find.textContaining('个人说明'), findsNothing);
+    });
+
+    for (final onlyCardio in [true, false]) {
+      testWidgets(
+        'allows removal unless the plan would be empty ($onlyCardio)',
+        (tester) async {
+          setPhoneSize(tester, const Size(390, 844));
+          final other = onlyCardio ? cardio.copyWith(itemId: 'c2') : strength;
+          final store = await showPlan(tester, [other, cardio]);
+          await tap(tester, find.text('取消有氧'));
+          final saved = (await store.loadTodayCachedPlan())!;
+          if (onlyCardio) {
+            expect(find.text('当前只有有氧动作，请先添加其他动作。'), findsOneWidget);
+            expect(saved.exercises, hasLength(2));
+          } else {
+            expect(find.text('有氧已排除'), findsOneWidget);
+            expect(saved.exercises.single.slug, strength.slug);
+          }
+        },
+      );
+    }
+
+    for (final replace in [false, true]) {
+      testWidgets(
+        'rejects a blocked pick before logging it (replace=$replace)',
+        (tester) async {
+          setPhoneSize(tester, const Size(390, 844));
+          final store = await showPlan(tester, [strength]);
+          if (replace) {
+            await tap(tester, find.byTooltip('调整器械推胸'));
+            await tap(tester, find.text('替换动作'));
+            await tap(tester, find.text('浏览全部动作库  ›'));
+          } else {
+            await tap(tester, find.text('＋ 加动作'));
+          }
+          await chooseStep(tester);
+          expect(find.text(cardioExcludedByConstraintMessage), findsOneWidget);
+          expect(find.textContaining('个人说明'), findsNothing);
+          expect(
+            (await store.loadExercisePreferences()).usageCount(step.slug),
+            0,
+          );
+          expect(
+            (await store.loadTodayCachedPlan())!.exercises.single.slug,
+            strength.slug,
+          );
+        },
+      );
+    }
+
+    testWidgets('preferences and same-day exclusions allow a manual choice', (
+      tester,
+    ) async {
+      setPhoneSize(tester, const Size(390, 844));
+      final store = await showPlan(tester, [strength], memory: preference);
+      expect(find.text('有氧已排除'), findsNothing);
+      await tap(tester, find.text('＋ 有氧'));
+      expect(find.text('取消有氧'), findsOneWidget);
+      await tap(tester, find.text('取消有氧'));
+      await tap(tester, find.text('＋ 加动作'));
+      await chooseStep(tester);
+      expect(
+        (await store.loadTodayCachedPlan())!.exercises.last.slug,
+        step.slug,
+      );
+      expect((await store.loadExercisePreferences()).usageCount(step.slug), 1);
+    });
   });
 }

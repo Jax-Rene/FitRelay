@@ -245,4 +245,75 @@ void main() {
     expect(find.text('哑铃卧推'), findsWidgets);
     expect(find.text('已换成 哑铃卧推'), findsOneWidget);
   });
+
+  testWidgets(
+    'matches localized Chinese and original English names with consistent detail title',
+    (tester) async {
+      final entry = catalogEntryForSlug(homeBodyweightCardioSlug)!;
+      final displayName = exerciseDisplayNameForEntry(entry);
+      expect(displayName, '前后踏步');
+      expect(entry.name, isNot(displayName));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: const ExerciseLibraryScreen(selectionMode: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final listTitle = find.descendant(
+        of: find.byType(SliverList),
+        matching: find.text(displayName),
+      );
+      final rawEnglishListTitle = find.descendant(
+        of: find.byType(SliverList),
+        matching: find.text(entry.name),
+      );
+
+      // Search by localized Chinese name.
+      await tester.enterText(find.byType(TextField), displayName);
+      await tester.pumpAndSettle();
+      expect(listTitle, findsOneWidget);
+      expect(rawEnglishListTitle, findsNothing);
+      expect(find.byTooltip('选择 $displayName'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Image && widget.semanticLabel == '$displayName动作封面',
+        ),
+        findsOneWidget,
+      );
+
+      // Search by original English name and expect the same Chinese title.
+      await tester.enterText(find.byType(TextField), entry.name);
+      await tester.pumpAndSettle();
+      expect(listTitle, findsOneWidget);
+      expect(rawEnglishListTitle, findsNothing);
+      expect(find.byTooltip('选择 $displayName'), findsOneWidget);
+
+      // Search by sourceId still matches the same localized entry.
+      await tester.enterText(find.byType(TextField), entry.sourceId);
+      await tester.pumpAndSettle();
+      expect(listTitle, findsOneWidget);
+
+      // Open detail screen and verify title and preview semantics stay consistent.
+      await tester.ensureVisible(listTitle);
+      await tester.pumpAndSettle();
+      await tester.tap(listTitle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.widgetWithText(AppBar, displayName), findsOneWidget);
+      expect(find.widgetWithText(AppBar, entry.name), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.label == '$displayName动作动画演示',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
 }

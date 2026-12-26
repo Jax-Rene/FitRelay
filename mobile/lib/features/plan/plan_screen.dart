@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../models/coach_memory.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
@@ -38,6 +37,7 @@ class _PlanScreenState extends State<PlanScreen> {
   late WorkoutPlan _plan;
   bool _adjusting = false;
   String? _activeConstraint;
+  bool _cardioExcludedByConstraint = false;
 
   bool get _hasExercises => _plan.exercises.isNotEmpty;
 
@@ -53,11 +53,58 @@ class _PlanScreenState extends State<PlanScreen> {
 
   Future<void> _loadConstraintLabel() async {
     final profile = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
     if (!mounted) return;
-    if (profile.limitation != '暂无' && profile.limitation.isNotEmpty) {
-      setState(() => _activeConstraint = profile.limitation);
+    final limitation = profile.limitation.trim();
+    final nextConstraint = limitation.isNotEmpty && limitation != '暂无'
+        ? limitation
+        : null;
+    final nextCardioExcluded = hasAvoidCardioInConstraints(
+      collectProfileConstraints(profile, memories),
+    );
+    if (nextConstraint != _activeConstraint ||
+        nextCardioExcluded != _cardioExcludedByConstraint) {
+      setState(() {
+        _activeConstraint = nextConstraint;
+        _cardioExcludedByConstraint = nextCardioExcluded;
+      });
     }
   }
+
+  void _showCardioExcludedNotice() {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text(cardioExcludedByConstraintMessage)),
+      );
+  }
+
+  Future<bool> _isCardioSelectionBlocked(ExerciseCatalogEntry selected) async {
+    if (!isCardioCatalogEntry(selected)) return false;
+    final profile = await _store.loadProfile();
+    final memories = await _store.confirmedMemories();
+    final blocked = isCardioEntryBlockedByConstraints(
+      selected,
+      profile,
+      memories,
+    );
+    if (mounted && blocked != _cardioExcludedByConstraint) {
+      setState(() => _cardioExcludedByConstraint = blocked);
+    }
+    return blocked;
+  }
+
+  bool _matchesPlanTarget(
+    int index,
+    WorkoutPlan expectedPlan,
+    WorkoutExercise expectedTarget,
+  ) =>
+      mounted &&
+      !_adjusting &&
+      identical(_plan, expectedPlan) &&
+      index >= 0 &&
+      index < _plan.exercises.length &&
+      identical(_plan.exercises[index], expectedTarget);
 
   void _updatePlan(WorkoutPlan next) {
     final hadExercises = _plan.exercises.isNotEmpty;
@@ -101,16 +148,23 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _addExerciseFromLibrary() async {
+    final initial = _plan;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
         builder: (_) =>
             ExerciseLibraryScreen(selectionMode: true, store: _store),
       ),
     );
-    if (selected == null || !mounted) return;
+    if (selected == null || !mounted || !identical(_plan, initial)) return;
+    if (await _isCardioSelectionBlocked(selected)) {
+      if (!mounted || !identical(_plan, initial)) return;
+      _showCardioExcludedNotice();
+      return;
+    }
+    if (!mounted || !identical(_plan, initial)) return;
     final presets = await _store.loadExercisePresets();
     final capabilities = await _store.loadCapabilities();
-    if (!mounted) return;
+    if (!mounted || !identical(_plan, initial)) return;
     final added = buildExerciseFromCatalog(
       selected,
       preset: presets[selected.slug],
@@ -139,28 +193,33 @@ class _PlanScreenState extends State<PlanScreen> {
     final hasCardio = _plan.exercises.any((item) => item.isCardio);
     final exercises = [..._plan.exercises];
     if (hasCardio) {
-      if (exercises.length <= 1) return;
       exercises.removeWhere((item) => item.isCardio);
+      if (exercises.isEmpty) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(const SnackBar(content: Text('当前只有有氧动作，请先添加其他动作。')));
+        return;
+      }
     } else {
       final initial = _plan;
       final profile = await _store.loadProfile();
+      final memories = await _store.confirmedMemories();
       if (!mounted || !identical(_plan, initial)) return;
+      final constraints = collectProfileConstraints(profile, memories);
+      final cardioExcluded = hasAvoidCardioInConstraints(constraints);
+      if (cardioExcluded != _cardioExcludedByConstraint) {
+        setState(() => _cardioExcludedByConstraint = cardioExcluded);
+      }
+      if (cardioExcluded) {
+        _showCardioExcludedNotice();
+        return;
+      }
       final homeOnly = isHomeTrainingEnvironment(profile.defaultEnvironment);
       final slug = homeOnly
           ? homeBodyweightCardioSlug
           : 'incline_treadmill_walk';
       final prefs = await _store.loadExercisePreferences();
-      final memories = await _store.confirmedMemories();
       if (!mounted || !identical(_plan, initial)) return;
-      final constraints = collectProfileConstraints(profile, memories);
-      if (hasAvoidCardioInConstraints(constraints)) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(content: Text('已按训练限制排除有氧。可在「我的」中查看档案和教练记忆。')),
-          );
-        return;
-      }
       final blocked = normalizeAreaToRiskTags(constraints);
       if (prefs.dislikedSlugs.contains(slug) ||
           blocked.intersection(riskTagsForSlug(slug)).isNotEmpty) {
@@ -227,19 +286,15 @@ class _PlanScreenState extends State<PlanScreen> {
 
   /// Instant 3-candidate Quick Swap Bottom Sheet (P1 #15).
   Future<void> _openQuickSwapSheet(int index) async {
+    if (index < 0 || index >= _plan.exercises.length) return;
     AppHaptics.selection();
+    final initial = _plan;
     final target = _plan.exercises[index];
     final prefs = await _store.loadExercisePreferences();
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
-    if (!mounted) return;
-    final constraints = <String>{
-      if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
-        profile.limitation,
-      ...memories
-          .where((m) => m.type == MemoryType.constraint)
-          .map((m) => m.content),
-    };
+    if (!mounted || !_matchesPlanTarget(index, initial, target)) return;
+    final constraints = collectProfileConstraints(profile, memories);
     final exclude = {
       ..._plan.exercises.map((e) => e.slug),
       ...prefs.dislikedSlugs,
@@ -381,7 +436,12 @@ class _PlanScreenState extends State<PlanScreen> {
                           ),
                         );
                     if (picked != null && mounted) {
-                      await _replaceExerciseFromCatalog(index, picked);
+                      await _replaceExerciseFromCatalog(
+                        index,
+                        picked,
+                        expectedPlan: initial,
+                        expectedTarget: target,
+                      );
                     }
                   },
                   child: const Text('浏览全部动作库  ›'),
@@ -394,7 +454,12 @@ class _PlanScreenState extends State<PlanScreen> {
     );
 
     if (selected != null && mounted) {
-      await _replaceExerciseFromCatalog(index, selected);
+      await _replaceExerciseFromCatalog(
+        index,
+        selected,
+        expectedPlan: initial,
+        expectedTarget: target,
+      );
     }
   }
 
@@ -554,8 +619,6 @@ class _PlanScreenState extends State<PlanScreen> {
                                 ),
                                 store: _store,
                                 onQuickSwap: () => _openQuickSwapSheet(i),
-                                onReplaceWithCatalog: (selected) =>
-                                    _replaceExerciseFromCatalog(i, selected),
                                 onChange: (updated) => _replaceExercise(
                                   i,
                                   updated,
@@ -648,8 +711,13 @@ class _PlanScreenState extends State<PlanScreen> {
                             ),
                           ),
                         _QuickPlanChip(
-                          label: hasCardio ? '取消有氧' : '＋ 有氧',
+                          label: hasCardio
+                              ? '取消有氧'
+                              : _cardioExcludedByConstraint
+                              ? '有氧已排除'
+                              : '＋ 有氧',
                           enabled: !_adjusting,
+                          muted: !hasCardio && _cardioExcludedByConstraint,
                           onTap: _toggleCardio,
                         ),
                         _QuickPlanChip(
@@ -768,12 +836,22 @@ class _PlanScreenState extends State<PlanScreen> {
 
   Future<void> _replaceExerciseFromCatalog(
     int index,
-    ExerciseCatalogEntry selected,
-  ) async {
-    final current = _plan.exercises[index];
+    ExerciseCatalogEntry selected, {
+    required WorkoutPlan expectedPlan,
+    required WorkoutExercise expectedTarget,
+  }) async {
+    final initial = expectedPlan;
+    final current = expectedTarget;
+    if (!_matchesPlanTarget(index, initial, current)) return;
+    if (await _isCardioSelectionBlocked(selected)) {
+      if (!mounted || !_matchesPlanTarget(index, initial, current)) return;
+      _showCardioExcludedNotice();
+      return;
+    }
+    if (!mounted || !_matchesPlanTarget(index, initial, current)) return;
     final presets = await _store.loadExercisePresets();
     final capabilities = await _store.loadCapabilities();
-    if (!mounted) return;
+    if (!mounted || !_matchesPlanTarget(index, initial, current)) return;
     final replacement = buildExerciseFromCatalog(
       selected,
       preset: presets[selected.slug],
@@ -820,19 +898,16 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _dislikeExercise(int index) async {
+    if (index < 0 || index >= _plan.exercises.length) return;
+    final initial = _plan;
     final target = _plan.exercises[index];
     final prefs = await _store.setDislikedExercise(target.slug, true);
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
     final capabilities = await _store.loadCapabilities();
     final presets = await _store.loadExercisePresets();
-    final constraints = <String>{
-      if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
-        profile.limitation,
-      ...memories
-          .where((m) => m.type == MemoryType.constraint)
-          .map((m) => m.content),
-    };
+    if (!mounted || !_matchesPlanTarget(index, initial, target)) return;
+    final constraints = collectProfileConstraints(profile, memories);
     final exclude = {
       ..._plan.exercises.map((e) => e.slug),
       ...prefs.dislikedSlugs,
@@ -847,7 +922,6 @@ class _PlanScreenState extends State<PlanScreen> {
       homeOnly: isHomeTrainingEnvironment(profile.defaultEnvironment),
       avoidRunning: hasAvoidRunningPreference(profile, memories),
     );
-    if (!mounted) return;
     final exercises = [..._plan.exercises];
     String message;
     if (replacement != null) {
@@ -909,11 +983,13 @@ class _QuickPlanChip extends StatelessWidget {
     required this.label,
     required this.enabled,
     required this.onTap,
+    this.muted = false,
   });
 
   final String label;
   final bool enabled;
   final VoidCallback onTap;
+  final bool muted;
 
   @override
   Widget build(BuildContext context) {
@@ -925,14 +1001,18 @@ class _QuickPlanChip extends StatelessWidget {
         onTap: enabled ? onTap : null,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
-          constraints: const BoxConstraints(minHeight: 40),
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: enabled ? c.textSecondary : c.muted,
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: enabled && !muted ? c.textSecondary : c.muted,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -949,7 +1029,6 @@ class _TimelineExerciseRow extends StatelessWidget {
     required this.estimatedMinutes,
     required this.store,
     required this.onQuickSwap,
-    required this.onReplaceWithCatalog,
     required this.onChange,
     required this.onDislike,
     required this.onRemove,
@@ -960,7 +1039,6 @@ class _TimelineExerciseRow extends StatelessWidget {
   final int estimatedMinutes;
   final FitRelayStore store;
   final VoidCallback onQuickSwap;
-  final ValueChanged<ExerciseCatalogEntry> onReplaceWithCatalog;
   final ValueChanged<WorkoutExercise> onChange;
   final VoidCallback onDislike;
   final VoidCallback onRemove;
@@ -1104,7 +1182,7 @@ class _TimelineExerciseRow extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: '调整${exercise.name}',
+            tooltip: '调整$displayName',
             onPressed: () => _showExerciseMenu(context),
             icon: Icon(Icons.more_horiz_rounded, color: c.muted, size: 20),
           ),
