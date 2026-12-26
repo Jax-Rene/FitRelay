@@ -85,7 +85,16 @@ class ExerciseCatalogEntry {
       ? images.last
       : null;
 
+  static const _defaultHoldDurationSecondsBySlug = <String, int>{
+    'ex_bodyweight_incline_side_plank': 30,
+    'ex_weighted_front_plank': 30,
+  };
+
   bool get hasLoopAnimation => animationAsset != null;
+
+  // Editable starting hold duration (seconds) when newly chosen from catalog.
+  int? get defaultHoldDurationSeconds =>
+      _defaultHoldDurationSecondsBySlug[slug];
 
   WorkoutExercise replace(WorkoutExercise current) {
     final cardio = category == ExerciseCategory.cardio || muscle == '有氧';
@@ -99,7 +108,7 @@ class ExerciseCatalogEntry {
           : (current.isCardio ? defaultStrengthSets : current.sets),
       repsMin: cardio ? 15 : defaultStrengthReps,
       repsMax: cardio ? 15 : defaultStrengthReps,
-      targetDurationSeconds: cardio ? 900 : null,
+      targetDurationSeconds: cardio ? 900 : defaultHoldDurationSeconds,
       restSeconds: cardio ? 0 : restSeconds,
       loadKg: cardio ? 0 : defaultLoadKg,
       cue: cue,
@@ -534,20 +543,78 @@ String? _localizedChineseName(String rawName) {
   return null;
 }
 
+// Curated exact-slug Chinese display names for common movements without
+// altering generated catalog data or home-bodyweight eligibility.
+const _curatedExerciseDisplayNames = <String, String>{
+  'ex_run': '原地跑步',
+  'ex_stationary_bike_walk': '固定单车慢骑',
+  'ex_run_equipment': '跑步机跑步',
+  'ex_short_stride_run': '小步跑',
+  'ex_cycle_cross_trainer': '交叉训练单车',
+  'ex_hands_bike': '手摇单车',
+  'ex_weighted_front_plank': '负重平板支撑',
+  'ex_bodyweight_incline_side_plank': '上斜侧平板支撑',
+};
+
+// Narrow exact-slug search aliases for running, cycling, and plank queries.
+// ex_air_bike is intentionally omitted because it is an ab crunch, not cardio.
+const _curatedExerciseSearchAliases = <String, List<String>>{
+  'ex_run': ['跑步', '慢跑', 'running', 'jogging'],
+  'ex_run_equipment': ['跑步', '慢跑', '跑步机', 'running', 'jogging', 'treadmill'],
+  'ex_short_stride_run': ['跑步', '慢跑', 'running', 'jogging'],
+  'ex_stationary_bike_run_v_3': ['骑行', '自行车', '动感单车', '单车', 'cycling'],
+  'ex_stationary_bike_walk': ['骑行', '自行车', '动感单车', '单车', 'cycling'],
+  'ex_cycle_cross_trainer': ['骑行', '自行车', '单车', 'cycling', 'bike'],
+  'ex_hands_bike': ['骑行', '单车', 'cycling'],
+  'ex_weighted_front_plank': ['平板', '平板支撑', 'plank'],
+  'ex_bodyweight_incline_side_plank': [
+    '平板',
+    '平板支撑',
+    '侧平板',
+    'plank',
+    'side plank',
+  ],
+};
+
 bool hasChineseDisplayName(ExerciseCatalogEntry entry) =>
     isHomeBodyweightExerciseSlug(entry.slug) ||
+    _curatedExerciseDisplayNames.containsKey(entry.slug) ||
     _localizedChineseName(entry.name) != null;
 
 String exerciseDisplayNameForEntry(ExerciseCatalogEntry entry) =>
     _homeBodyweightExerciseNames[entry.slug] ??
+    _curatedExerciseDisplayNames[entry.slug] ??
     _localizedChineseName(entry.name) ??
     entry.name;
+
+List<String> exerciseSearchAliasesForSlug(String slug) =>
+    _curatedExerciseSearchAliases[slug] ?? const [];
+
+bool matchesExerciseSearchQuery(ExerciseCatalogEntry entry, String rawQuery) {
+  final query = rawQuery.trim().toLowerCase();
+  if (query.isEmpty) return true;
+  if (exerciseDisplayNameForEntry(entry).toLowerCase().contains(query) ||
+      entry.name.toLowerCase().contains(query) ||
+      entry.sourceId.toLowerCase().contains(query) ||
+      entry.targetMuscle.toLowerCase().contains(query) ||
+      entry.muscle.toLowerCase().contains(query) ||
+      entry.equipment.label.toLowerCase().contains(query) ||
+      entry.category.label.toLowerCase().contains(query)) {
+    return true;
+  }
+  return exerciseSearchAliasesForSlug(
+    entry.slug,
+  ).any((alias) => alias.toLowerCase().contains(query));
+}
 
 String exerciseDisplayName(String slug, {String? fallbackName}) {
   final canonical = exerciseNames[slug];
   if (canonical != null) return canonical;
   final entry = catalogEntryForSlug(slug);
   if (entry != null) return exerciseDisplayNameForEntry(entry);
+  final curated =
+      _homeBodyweightExerciseNames[slug] ?? _curatedExerciseDisplayNames[slug];
+  if (curated != null) return curated;
   if (fallbackName != null && fallbackName.trim().isNotEmpty) {
     return _localizedChineseName(fallbackName) ?? fallbackName.trim();
   }

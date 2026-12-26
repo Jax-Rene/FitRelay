@@ -810,4 +810,198 @@ void main() {
       expect(tester.widget<FilledButton>(blockedButton).onPressed, isNull);
     },
   );
+
+  test(
+    'maps curated running, cycling, and plank display names without classifying ex_air_bike as cardio',
+    () {
+      const expectedNames = <String, String>{
+        'ex_run': '原地跑步',
+        'ex_run_equipment': '跑步机跑步',
+        'ex_short_stride_run': '小步跑',
+        'ex_cycle_cross_trainer': '交叉训练单车',
+        'ex_hands_bike': '手摇单车',
+        'ex_weighted_front_plank': '负重平板支撑',
+        'ex_bodyweight_incline_side_plank': '上斜侧平板支撑',
+        'ex_stationary_bike_run_v_3': '固定单车有氧',
+        'ex_stationary_bike_walk': '固定单车慢骑',
+      };
+
+      for (final pair in expectedNames.entries) {
+        final entry = catalogEntryForSlug(pair.key)!;
+        expect(exerciseDisplayNameForEntry(entry), pair.value);
+        expect(exerciseDisplayName(pair.key), pair.value);
+        expect(hasChineseDisplayName(entry), isTrue);
+      }
+
+      // Curated slugs must not be added to no-equipment home-only allowlist.
+      for (final slug in const [
+        'ex_run',
+        'ex_run_equipment',
+        'ex_short_stride_run',
+        'ex_cycle_cross_trainer',
+        'ex_hands_bike',
+        'ex_weighted_front_plank',
+        'ex_bodyweight_incline_side_plank',
+      ]) {
+        expect(isHomeBodyweightExerciseSlug(slug), isFalse);
+      }
+
+      // Running risk tags remain unchanged.
+      expect(riskTagsForSlug('ex_run'), contains('knee_stress'));
+      expect(riskTagsForSlug('ex_run_equipment'), contains('knee_stress'));
+      expect(riskTagsForSlug('ex_short_stride_run'), contains('knee_stress'));
+
+      // ex_air_bike is an ab crunch, not cardio or cycling.
+      final airBike = catalogEntryForSlug('ex_air_bike')!;
+      expect(isCardioExercise('ex_air_bike'), isFalse);
+      for (final query in const ['骑行', '自行车', '动感单车', '单车', 'cycling']) {
+        expect(matchesExerciseSearchQuery(airBike, query), isFalse);
+      }
+    },
+  );
+
+  testWidgets(
+    'finds running, cycling, and plank movements by Chinese and English aliases while excluding ex_air_bike',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final airBike = catalogEntryForSlug('ex_air_bike')!;
+      final airBikeLabel = exerciseDisplayNameForEntry(airBike);
+
+      await tester.pumpWidget(
+        MaterialApp(theme: AppTheme.light, home: const ExerciseLibraryScreen()),
+      );
+      await tester.pumpAndSettle();
+
+      Finder listItem(String text) => find.descendant(
+        of: find.byType(SliverList),
+        matching: find.text(text),
+      );
+
+      Future<void> search(String query) async {
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pumpAndSettle();
+      }
+
+      // Running queries return actual running movements, not only incline walk.
+      await search('跑步');
+      expect(find.text('找到 1 个动作'), findsNothing);
+      expect(listItem('原地跑步'), findsOneWidget);
+      expect(listItem('跑步机跑步'), findsOneWidget);
+      expect(listItem('小步跑'), findsOneWidget);
+      expect(listItem('跑步机坡度快走'), findsOneWidget);
+
+      await search('慢跑');
+      expect(listItem('原地跑步'), findsOneWidget);
+      expect(listItem('跑步机跑步'), findsOneWidget);
+      expect(listItem('小步跑'), findsOneWidget);
+      expect(listItem('跑步机坡度快走'), findsNothing);
+
+      await search('跑步机');
+      expect(listItem('跑步机跑步'), findsOneWidget);
+      expect(listItem('跑步机坡度快走'), findsOneWidget);
+      expect(listItem('原地跑步'), findsNothing);
+
+      await search('RUNNING');
+      expect(listItem('原地跑步'), findsOneWidget);
+      expect(listItem('跑步机跑步'), findsOneWidget);
+      expect(listItem('小步跑'), findsOneWidget);
+
+      // Cycling queries return stationary/cross/hand bikes and exclude ex_air_bike.
+      await search('骑行');
+      expect(listItem('固定单车有氧'), findsOneWidget);
+      expect(listItem('固定单车慢骑'), findsOneWidget);
+      expect(listItem('交叉训练单车'), findsOneWidget);
+      expect(listItem('手摇单车'), findsOneWidget);
+      expect(listItem(airBikeLabel), findsNothing);
+      expect(listItem(airBike.name), findsNothing);
+
+      await search('自行车');
+      expect(listItem('固定单车有氧'), findsOneWidget);
+      expect(listItem('固定单车慢骑'), findsOneWidget);
+      expect(listItem('交叉训练单车'), findsOneWidget);
+      expect(listItem(airBikeLabel), findsNothing);
+
+      await search('动感单车');
+      expect(listItem('固定单车有氧'), findsOneWidget);
+      expect(listItem('固定单车慢骑'), findsOneWidget);
+      expect(listItem(airBikeLabel), findsNothing);
+
+      await search('单车');
+      expect(listItem('固定单车有氧'), findsOneWidget);
+      expect(listItem('固定单车慢骑'), findsOneWidget);
+      expect(listItem('交叉训练单车'), findsOneWidget);
+      expect(listItem('手摇单车'), findsOneWidget);
+      expect(listItem(airBikeLabel), findsNothing);
+
+      await search('cycling');
+      expect(listItem('固定单车有氧'), findsOneWidget);
+      expect(listItem('固定单车慢骑'), findsOneWidget);
+      expect(listItem('交叉训练单车'), findsOneWidget);
+      expect(listItem('手摇单车'), findsOneWidget);
+      expect(listItem(airBikeLabel), findsNothing);
+
+      // Plank query returns curated plank movements.
+      await search('平板');
+      expect(listItem('负重平板支撑'), findsOneWidget);
+      expect(listItem('上斜侧平板支撑'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'picker mode shares curated alias search for running, cycling, and plank selection',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      ExerciseCatalogEntry? selection;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: FilledButton(
+                  onPressed: () async {
+                    selection = await Navigator.of(context)
+                        .push<ExerciseCatalogEntry>(
+                          MaterialPageRoute(
+                            builder: (_) => const ExerciseLibraryScreen(
+                              selectionMode: true,
+                            ),
+                          ),
+                        );
+                  },
+                  child: const Text('打开选择器'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      Future<void> pickByQuery(String query, String displayName) async {
+        selection = null;
+        await tester.tap(find.text('打开选择器'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pumpAndSettle();
+        final pickButton = find.byTooltip('选择 $displayName');
+        await tester.ensureVisible(pickButton);
+        await tester.pumpAndSettle();
+        await tester.tap(pickButton);
+        await tester.pumpAndSettle();
+      }
+
+      await pickByQuery('跑步', '跑步机跑步');
+      expect(selection?.slug, 'ex_run_equipment');
+
+      await pickByQuery('骑行', '交叉训练单车');
+      expect(selection?.slug, 'ex_cycle_cross_trainer');
+
+      await pickByQuery('平板', '负重平板支撑');
+      expect(selection?.slug, 'ex_weighted_front_plank');
+    },
+  );
 }

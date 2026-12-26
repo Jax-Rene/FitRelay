@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preferences.dart';
 import '../../models/exercise_preset.dart';
+import '../../models/set_timer.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
 import '../../services/account_preferences.dart';
@@ -143,21 +144,11 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
         'disliked' => _prefs.isDisliked(entry.slug),
         _ => true,
       };
-      final query = _query.trim().toLowerCase();
-      final matchesQuery =
-          query.isEmpty ||
-          exerciseDisplayNameForEntry(entry).toLowerCase().contains(query) ||
-          entry.name.toLowerCase().contains(query) ||
-          entry.sourceId.toLowerCase().contains(query) ||
-          entry.targetMuscle.toLowerCase().contains(query) ||
-          entry.muscle.contains(query) ||
-          entry.equipment.label.contains(query) ||
-          entry.category.label.contains(query);
       return matchesMuscle &&
           matchesCategory &&
           matchesEquipment &&
           matchesPref &&
-          matchesQuery;
+          matchesExerciseSearchQuery(entry, _query);
     }).toList();
 
     if (widget.selectionMode || _prefFilter == 'frequent') {
@@ -659,7 +650,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '$displayName · 默认 $defaultStrengthSets 组 × $defaultStrengthReps 次',
+                  '$displayName · 默认 $defaultStrengthSets 组 × ${_defaultSetTargetLabel(entry)}',
                   style: TextStyle(color: context.colors.muted, fontSize: 12),
                 ),
                 const SizedBox(height: 18),
@@ -1018,8 +1009,15 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
     final restText = _preset?.restSeconds != null
         ? ' · 休 ${_preset!.restSeconds} 秒'
         : '';
-    return '$weightText · $sets 组 × $defaultStrengthReps 次$restText';
+    return '$weightText · $sets 组 × ${_defaultSetTargetLabel(widget.entry)}$restText';
   }
+}
+
+String _defaultSetTargetLabel(ExerciseCatalogEntry entry) {
+  final holdSeconds = entry.defaultHoldDurationSeconds;
+  return holdSeconds != null
+      ? formatSetDuration(holdSeconds)
+      : '$defaultStrengthReps 次';
 }
 
 String _fmtPresetWeight(double value) =>
@@ -1881,15 +1879,16 @@ class _ExerciseCard extends StatelessWidget {
       return '有氧训练 · 按时长记录';
     }
     final sets = preset?.sets ?? defaultStrengthSets;
+    final targetText = _defaultSetTargetLabel(entry);
     final weight = (preset?.loadKg != null && preset!.loadKg! > 0)
         ? preset!.loadKg!
         : (capability != null && capability!.lastLoadKg > 0
               ? capability!.lastLoadKg
               : 0.0);
     if (weight > 0) {
-      return '${_fmtPresetWeight(weight)} kg · $sets 组 × $defaultStrengthReps 次';
+      return '${_fmtPresetWeight(weight)} kg · $sets 组 × $targetText';
     }
-    return '$sets 组 × $defaultStrengthReps 次 · 休 ${entry.restSeconds} 秒';
+    return '$sets 组 × $targetText · 休 ${entry.restSeconds} 秒';
   }
 }
 

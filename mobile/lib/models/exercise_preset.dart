@@ -67,8 +67,9 @@ WorkoutExercise applyExercisePresetToExercise(
   ExerciseCapability? capability,
 }) {
   if (exercise.isCardio) return exercise;
-  final nextSets =
-      preset?.sets != null ? preset!.sets!.clamp(1, 8) : exercise.sets;
+  final nextSets = preset?.sets != null
+      ? preset!.sets!.clamp(1, 8)
+      : exercise.sets;
   double nextLoadKg = exercise.loadKg;
   String nextLoadBasis = exercise.loadBasis;
 
@@ -151,7 +152,10 @@ WorkoutExercise buildExerciseFromCatalog(
     );
   }
 
-  final sets = (preset?.sets ?? fallbackSets ?? defaultStrengthSets).clamp(1, 8);
+  final sets = (preset?.sets ?? fallbackSets ?? defaultStrengthSets).clamp(
+    1,
+    8,
+  );
   double loadKg;
   String loadBasis;
   if (preset?.loadKg != null) {
@@ -178,6 +182,7 @@ WorkoutExercise buildExerciseFromCatalog(
     sets: sets,
     repsMin: defaultStrengthReps,
     repsMax: defaultStrengthReps,
+    targetDurationSeconds: entry.defaultHoldDurationSeconds,
     restSeconds: (preset?.restSeconds ?? entry.restSeconds).clamp(15, 300),
     loadKg: loadKg,
     loadBasis: loadBasis,
