@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -35,6 +36,28 @@ ApiClient _offlineApiClient(FitRelayStore store) => ApiClient(
   store: store,
   client: MockClient((_) async => http.Response('{}', 503)),
 );
+
+class _ControlledAdjustApiClient extends ApiClient {
+  _ControlledAdjustApiClient({required super.store, required this.completer})
+    : super(
+        baseUrl: 'https://api.test',
+        client: MockClient((_) async => http.Response('{}', 503)),
+      );
+
+  final Completer<WorkoutPlan> completer;
+
+  @override
+  Future<WorkoutPlan> adjustPlan(
+    WorkoutPlan current, {
+    required String type,
+    int? remainingMinutes,
+    String? avoidArea,
+    String? targetItemId,
+    String? rawText,
+    List<String> completedItemIds = const [],
+    Set<int> completedExerciseIndices = const {},
+  }) => completer.future;
+}
 
 void main() {
   setUp(() {
@@ -723,6 +746,254 @@ void main() {
         expect(find.textContaining('暂无可安全替换的动作'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'locks editing and switching while adjusting, supports cancel, and ignores late response after edits',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final store = FitRelayStore();
+        final completer = Completer<WorkoutPlan>();
+        final api = _ControlledAdjustApiClient(
+          store: store,
+          completer: completer,
+        );
+        const plan = WorkoutPlan(
+          id: 'plan_adjust_lock',
+          title: '上肢训练',
+          goalSummary: '等待保护',
+          coachMessage: '稳定',
+          estimatedMinutes: 30,
+          source: 'ai',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'item_1',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 3,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'item_2',
+              slug: 'lat_pulldown',
+              name: '高位下拉',
+              sets: 3,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 35,
+              cue: '',
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: WorkoutScreen(plan: plan, store: store, apiClient: api),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('器械推胸 · 1/2'), findsOneWidget);
+        expect(find.text('40'), findsOneWidget);
+        expect(find.text('12'), findsOneWidget);
+
+        await tester.tap(find.text('调整'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('只剩 15 分钟'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('取消重排'), findsOneWidget);
+        expect(find.text('正在重排剩余训练…'), findsOneWidget);
+
+        // Editing weight/reps and switching exercises are locked while waiting.
+        await tester.tap(find.byKey(const ValueKey('weight_plus_button')));
+        await tester.tap(find.byKey(const ValueKey('reps_plus_button')));
+        await tester.tap(find.byKey(const ValueKey('workout_weight_display')));
+        await tester.tap(find.text('全部'));
+        await tester.fling(
+          find.byKey(const ValueKey('workout_focus_view')),
+          const Offset(-300, 0),
+          1000,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('direct_weight_input')), findsNothing);
+        expect(find.text('器械推胸 · 1/2'), findsOneWidget);
+        expect(find.text('40'), findsOneWidget);
+        expect(find.text('12'), findsOneWidget);
+
+        // Minimize and finish controls remain unlocked while adjusting.
+        final minimizeButton = tester.widget<IconButton>(
+          find.byKey(const ValueKey('workout_minimize_button')),
+        );
+        expect(minimizeButton.onPressed, isNotNull);
+        final finishButton = tester.widget<TextButton>(
+          find.widgetWithText(TextButton, '结束'),
+        );
+        expect(finishButton.onPressed, isNotNull);
+
+        // Cancel the in-flight adjustment, then edit weight and switch exercise.
+        await tester.tap(find.text('取消重排'));
+        await tester.pumpAndSettle();
+        expect(find.text('调整'), findsOneWidget);
+        expect(find.text('正在重排剩余训练…'), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('weight_plus_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('45'), findsOneWidget);
+
+        await tester.tap(find.text('全部'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('高位下拉'));
+        await tester.pumpAndSettle();
+        expect(find.text('高位下拉 · 2/2'), findsOneWidget);
+
+        // A late response from the cancelled request must never overwrite edits.
+        completer.complete(
+          const WorkoutPlan(
+            id: 'plan_adjust_stale',
+            title: '过期重排计划',
+            goalSummary: '过期',
+            coachMessage: '已过期',
+            estimatedMinutes: 15,
+            source: 'ai',
+            exercises: [
+              WorkoutExercise(
+                itemId: 'item_1',
+                slug: 'machine_chest_press',
+                name: '器械推胸',
+                sets: 2,
+                repsMin: 10,
+                repsMax: 10,
+                restSeconds: 60,
+                loadKg: 30,
+                cue: '',
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('高位下拉 · 2/2'), findsOneWidget);
+        final saved = await store.loadActiveSession();
+        expect(saved, isNotNull);
+        expect(saved!.plan.title, '上肢训练');
+        expect(saved.plan.exercises.length, 2);
+        expect(saved.currentExerciseIndex, 1);
+        expect(saved.perExerciseLoadKg[0], 45.0);
+      },
+    );
+
+    testWidgets(
+      'keeps minimize/back unlocked during adjustment and ignores late response after exit',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(430, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final store = FitRelayStore();
+        final completer = Completer<WorkoutPlan>();
+        final api = _ControlledAdjustApiClient(
+          store: store,
+          completer: completer,
+        );
+        const plan = WorkoutPlan(
+          id: 'plan_adjust_exit',
+          title: '上肢训练',
+          goalSummary: '退出不阻塞',
+          coachMessage: '稳定',
+          estimatedMinutes: 30,
+          source: 'ai',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'item_1',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 3,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '',
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => WorkoutScreen(
+                          plan: plan,
+                          store: store,
+                          apiClient: api,
+                        ),
+                      ),
+                    ),
+                    child: const Text('打开训练'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('打开训练'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('调整'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('只剩 15 分钟'));
+        await tester.pumpAndSettle();
+        expect(find.text('取消重排'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('workout_minimize_button')));
+        await tester.pumpAndSettle();
+        expect(find.byType(WorkoutScreen), findsNothing);
+        expect(find.text('打开训练'), findsOneWidget);
+        expect(ActiveWorkoutCoordinator.instance.minimizedSession, isNotNull);
+
+        completer.complete(
+          const WorkoutPlan(
+            id: 'plan_adjust_late_after_exit',
+            title: '退出后迟到计划',
+            goalSummary: '',
+            coachMessage: '',
+            estimatedMinutes: 15,
+            source: 'ai',
+            exercises: [
+              WorkoutExercise(
+                itemId: 'item_1',
+                slug: 'lat_pulldown',
+                name: '高位下拉',
+                sets: 2,
+                repsMin: 10,
+                repsMax: 10,
+                restSeconds: 60,
+                loadKg: 25,
+                cue: '',
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final saved = await store.loadActiveSession();
+        expect(saved, isNotNull);
+        expect(saved!.plan.title, '上肢训练');
+        expect(saved.plan.exercises.single.slug, 'machine_chest_press');
+      },
+    );
   });
 
   group('reconcileLiveAdjustment unit edge cases', () {
@@ -1004,6 +1275,301 @@ void main() {
         expect(state.setIndexByExercise[0], 2);
         expect(state.exerciseIndex, 1);
         expect(state.currentExerciseChanged, isTrue);
+      },
+    );
+
+    test(
+      'preserves trailing in-progress state when remote keeps completed prefix ID and renumbers after drop',
+      () {
+        const chest = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+        const legCurl = WorkoutExercise(
+          itemId: 'item_2',
+          slug: 'machine_leg_curl',
+          name: '坐姿腿弯举',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 75,
+          loadKg: 25,
+          cue: '',
+        );
+        const lat = WorkoutExercise(
+          itemId: 'item_3',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 35,
+          cue: '',
+        );
+
+        // Remote kept completed prefix item_1, dropped legCurl (item_2),
+        // and sequentially renumbered lat_pulldown from item_3 -> item_2.
+        const remoteChest = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 2,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 30,
+          cue: '',
+        );
+        const remoteLat = WorkoutExercise(
+          itemId: 'item_2',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 0,
+          cue: '',
+        );
+
+        final state = reconcileLiveAdjustment(
+          sentExercises: const [chest, legCurl, lat],
+          adjustedExercises: const [remoteChest, remoteLat],
+          adjustmentType: 'avoid_area',
+          isLocalFallback: false,
+          oldExerciseIndex: 1,
+          oldCompletedIndices: const {0},
+          oldCompletedSetsBySlot: const {0: 3, 2: 1},
+          oldSetIndexByExercise: const {0: 3, 1: 1, 2: 2},
+          oldLoadByExercise: const {0: 45.0, 1: 25.0, 2: 37.5},
+          oldRepsByExercise: const {0: 10, 1: 12, 2: 11},
+          oldRestByExercise: const {0: 120, 1: 75, 2: 75},
+          oldSkippedIndices: const {},
+        );
+
+        // Completed prefix keeps original sets and recorded load/reps/rest.
+        expect(state.exercises[0].slug, 'machine_chest_press');
+        expect(state.exercises[0].sets, 3);
+        expect(state.completedSetsBySlot[0], 3);
+        expect(state.setIndexByExercise[0], 3);
+        expect(state.loadByExercise[0], 45.0);
+        expect(state.repsByExercise[0], 10);
+        expect(state.restByExercise[0], 120);
+
+        // Renumbered lat_pulldown preserves its in-progress sets and live edits.
+        expect(state.exercises[1].slug, 'lat_pulldown');
+        expect(state.exercises[1].sets, 3);
+        expect(state.completedSetsBySlot[1], 1);
+        expect(state.setIndexByExercise[1], 2);
+        expect(state.loadByExercise[1], 37.5);
+        expect(state.repsByExercise[1], 11);
+        expect(state.restByExercise[1], 75);
+        expect(state.exerciseIndex, 1);
+      },
+    );
+
+    test(
+      'does not let replacement inherit another slot progress on local fallback, non-renumbered remote, or ambiguous duplicate slugs',
+      () {
+        const chest = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+        const legCurl = WorkoutExercise(
+          itemId: 'item_2',
+          slug: 'machine_leg_curl',
+          name: '坐姿腿弯举',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 75,
+          loadKg: 25,
+          cue: '',
+        );
+        const latInProgress = WorkoutExercise(
+          itemId: 'item_3',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 35,
+          cue: '',
+        );
+        const latExtra = WorkoutExercise(
+          itemId: 'item_4',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 30,
+          cue: '',
+        );
+        const row = WorkoutExercise(
+          itemId: 'item_4',
+          slug: 'seated_cable_row',
+          name: '坐姿划船',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 30,
+          cue: '',
+        );
+        const replacementLat = WorkoutExercise(
+          itemId: 'item_2',
+          slug: 'lat_pulldown',
+          name: '高位下拉',
+          sets: 3,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 30,
+          cue: '',
+        );
+
+        // 1. Local fallback never renumbers; item_2 is an in-place replacement.
+        final localState = reconcileLiveAdjustment(
+          sentExercises: const [chest, legCurl, latInProgress],
+          adjustedExercises: const [chest, replacementLat],
+          adjustmentType: 'avoid_area',
+          isLocalFallback: true,
+          oldExerciseIndex: 1,
+          oldCompletedIndices: const {0},
+          oldCompletedSetsBySlot: const {0: 3, 2: 1},
+          oldSetIndexByExercise: const {0: 3, 1: 1, 2: 2},
+          oldLoadByExercise: const {0: 45.0, 1: 25.0, 2: 37.5},
+          oldRepsByExercise: const {0: 10, 1: 12, 2: 11},
+          oldRestByExercise: const {0: 120, 1: 75, 2: 75},
+          oldSkippedIndices: const {},
+        );
+        expect(localState.completedSetsBySlot[1], isNull);
+        expect(localState.setIndexByExercise[1], 1);
+        expect(localState.loadByExercise[1], 30.0);
+        expect(localState.repsByExercise[1], 12);
+        expect(localState.restByExercise[1], 90);
+
+        // 2. Remote kept trailing item_4 unrenumbered -> item_2 is a replacement.
+        final nonRenumberedRemote = reconcileLiveAdjustment(
+          sentExercises: const [chest, legCurl, latInProgress, row],
+          adjustedExercises: const [chest, replacementLat, row],
+          adjustmentType: 'avoid_area',
+          isLocalFallback: false,
+          oldExerciseIndex: 1,
+          oldCompletedIndices: const {0},
+          oldCompletedSetsBySlot: const {0: 3, 2: 1},
+          oldSetIndexByExercise: const {0: 3, 1: 1, 2: 2, 3: 1},
+          oldLoadByExercise: const {0: 45.0, 1: 25.0, 2: 37.5, 3: 30.0},
+          oldRepsByExercise: const {0: 10, 1: 12, 2: 11, 3: 12},
+          oldRestByExercise: const {0: 120, 1: 75, 2: 75, 3: 90},
+          oldSkippedIndices: const {},
+        );
+        expect(nonRenumberedRemote.completedSetsBySlot[1], isNull);
+        expect(nonRenumberedRemote.setIndexByExercise[1], 1);
+        expect(nonRenumberedRemote.loadByExercise[1], 30.0);
+
+        // 3. Replacement before an unshifted preserved slot must not inherit later progress.
+        final beforePreserved = reconcileLiveAdjustment(
+          sentExercises: const [
+            WorkoutExercise(
+              itemId: 'item_1',
+              slug: 'machine_leg_curl',
+              name: '坐姿腿弯举',
+              sets: 4,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 75,
+              loadKg: 25,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'item_2',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 3,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '',
+            ),
+            latInProgress,
+          ],
+          adjustedExercises: const [
+            WorkoutExercise(
+              itemId: 'item_1',
+              slug: 'lat_pulldown',
+              name: '高位下拉',
+              sets: 3,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 30,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'item_2',
+              slug: 'machine_chest_press',
+              name: '器械推胸',
+              sets: 3,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 40,
+              cue: '',
+            ),
+          ],
+          adjustmentType: 'avoid_area',
+          isLocalFallback: false,
+          oldExerciseIndex: 0,
+          oldCompletedIndices: const {1},
+          oldCompletedSetsBySlot: const {1: 3, 2: 1},
+          oldSetIndexByExercise: const {0: 1, 1: 3, 2: 2},
+          oldLoadByExercise: const {0: 25.0, 1: 45.0, 2: 37.5},
+          oldRepsByExercise: const {0: 12, 1: 10, 2: 11},
+          oldRestByExercise: const {0: 75, 1: 120, 2: 75},
+          oldSkippedIndices: const {},
+        );
+        expect(beforePreserved.completedSetsBySlot[0], isNull);
+        expect(beforePreserved.setIndexByExercise[0], 1);
+        expect(beforePreserved.loadByExercise[0], 30.0);
+
+        // 4. Ambiguous duplicate slug in sentExercises must not guess progress.
+        final ambiguousDuplicate = reconcileLiveAdjustment(
+          sentExercises: const [chest, legCurl, latInProgress, latExtra],
+          adjustedExercises: const [chest, replacementLat],
+          adjustmentType: 'shorten',
+          isLocalFallback: false,
+          oldExerciseIndex: 1,
+          oldCompletedIndices: const {0},
+          oldCompletedSetsBySlot: const {0: 3, 2: 1},
+          oldSetIndexByExercise: const {0: 3, 1: 1, 2: 2, 3: 1},
+          oldLoadByExercise: const {0: 45.0, 1: 25.0, 2: 37.5, 3: 30.0},
+          oldRepsByExercise: const {0: 10, 1: 12, 2: 11, 3: 12},
+          oldRestByExercise: const {0: 120, 1: 75, 2: 75, 3: 90},
+          oldSkippedIndices: const {},
+        );
+        expect(ambiguousDuplicate.completedSetsBySlot[1], isNull);
+        expect(ambiguousDuplicate.setIndexByExercise[1], 1);
+        expect(ambiguousDuplicate.loadByExercise[1], 30.0);
       },
     );
   });

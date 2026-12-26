@@ -83,6 +83,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   bool _finishing = false;
   bool _minimizing = false;
   bool _adjusting = false;
+  int _stateVersion = 0;
+  int _adjustmentRequestId = 0;
   bool _allowPop = false;
   bool _hasWorkoutSession = false;
   String? _focusBannerText;
@@ -540,7 +542,20 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   // --- Set Completion & Progression ---
 
+  void _markStateMutated() {
+    _stateVersion++;
+  }
+
+  void _cancelLiveAdjustment() {
+    if (!_adjusting) return;
+    AppHaptics.selection();
+    _adjustmentRequestId++;
+    setState(() => _adjusting = false);
+    _showFocusBanner('已取消本次重排');
+  }
+
   void _completeSet() {
+    if (_adjusting) return;
     final setIndex = _currentSetIndex;
     final restSec = _currentRest;
     final effort = _selectedEffort;
@@ -570,6 +585,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     );
 
     setState(() {
+      _markStateMutated();
       _completedSetLogs.add(log);
       _completedSetsBySlot[_exerciseIndex] =
           (_completedSetsBySlot[_exerciseIndex] ?? 0) + 1;
@@ -621,9 +637,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _setLoad(double nextLoad) {
+    if (_adjusting) return;
     final clamped = nextLoad.clamp(0.0, 500.0).toDouble();
     if (clamped == _currentLoad) return;
     setState(() {
+      _markStateMutated();
       _loadByExercise[_exerciseIndex] = clamped;
     });
     if (!_exercise.isCardio) {
@@ -636,9 +654,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _setReps(int nextReps) {
+    if (_adjusting) return;
     final clamped = nextReps.clamp(1, 180);
     if (clamped == _currentReps) return;
     setState(() {
+      _markStateMutated();
       _repsByExercise[_exerciseIndex] = clamped;
     });
     unawaited(_persistSession());
@@ -648,6 +668,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   void _updateExerciseRestSeconds(int nextRest) {
     final clamped = nextRest.clamp(15, 300);
     setState(() {
+      _markStateMutated();
       _restByExercise[_exerciseIndex] = clamped;
       _exercises[_exerciseIndex] = _exercise.copyWith(restSeconds: clamped);
     });
@@ -660,10 +681,12 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _switchExercise(int nextIndex) {
+    if (_adjusting) return;
     if (nextIndex < 0 || nextIndex >= _exercises.length) return;
     if (nextIndex == _exerciseIndex) return;
     AppHaptics.selection();
     setState(() {
+      _markStateMutated();
       _exerciseIndex = nextIndex;
       _selectedEffort = null;
       _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
@@ -678,6 +701,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     if (_finishing || _minimizing) return;
     AppHaptics.selection();
     _minimizing = true;
+    _adjustmentRequestId++;
     final snapshot = _snapshotSession();
     unawaited(_store.saveActiveSession(snapshot));
     ActiveWorkoutCoordinator.instance.minimizeWorkout(
@@ -716,6 +740,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       );
       if (abandon == true && mounted) {
         _finishing = true;
+        _adjustmentRequestId++;
         ActiveWorkoutCoordinator.instance.clearWorkout();
         await _store.clearActiveSession();
         if (!mounted) return;
@@ -775,6 +800,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   void _finish({bool endedEarly = false}) {
     if (_completedSets == 0 || _finishing) return;
     _finishing = true;
+    _adjustmentRequestId++;
     _elapsedTimer?.cancel();
     _restTimer?.cancel();
     ActiveWorkoutCoordinator.instance.clearWorkout();
@@ -841,6 +867,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   // --- Direct Numeric Input Sheets (P0 #6: 2 taps instead of 12!) ---
 
   Future<void> _openWeightInputSheet() async {
+    if (_adjusting) return;
     AppHaptics.selection();
     final cap = _capabilities[_exercise.slug];
     final quickWeights = <double>{
@@ -879,12 +906,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             .toList(),
       ),
     );
-    if (picked != null && mounted) {
+    if (picked != null && mounted && !_adjusting) {
       _setLoad(picked);
     }
   }
 
   Future<void> _openRepsInputSheet() async {
+    if (_adjusting) return;
     AppHaptics.selection();
     final isCardio = _exercise.isCardio;
     final quick = isCardio ? [5, 8, 10, 15, 20, 30] : [6, 8, 10, 12, 15, 20];
@@ -904,12 +932,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             .toList(),
       ),
     );
-    if (picked != null && mounted) {
+    if (picked != null && mounted && !_adjusting) {
       _setReps(picked);
     }
   }
 
   void _openEffortPicker() {
+    if (_adjusting) return;
     AppHaptics.selection();
     showModalBottomSheet<void>(
       context: context,
@@ -944,8 +973,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: FilledButton(
                           onPressed: () {
-                            setState(() => _selectedEffort = effort);
                             Navigator.pop(sheetContext);
+                            if (_adjusting) return;
+                            setState(() => _selectedEffort = effort);
                             _completeSet();
                           },
                           style: FilledButton.styleFrom(
@@ -970,12 +1000,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   // --- Quick Swap (Top 3 Candidates) & Unified Adjust Sheet (P1 #15 & #16) ---
 
   Future<void> _openQuickSwapSheet() async {
+    if (_adjusting) return;
     AppHaptics.selection();
     final current = _exercise;
     final prefs = await _store.loadExercisePreferences();
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
-    if (!mounted) return;
+    if (!mounted || _adjusting) return;
     final constraints = <String>{
       if (profile.limitation != '暂无' && profile.limitation.isNotEmpty)
         profile.limitation,
@@ -1112,12 +1143,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       },
     );
 
-    if (selected != null && mounted) {
+    if (selected != null && mounted && !_adjusting) {
       await _applyReplacement(selected);
     }
   }
 
   Future<void> _replaceCurrentExerciseFromFullLibrary() async {
+    if (_adjusting) return;
     final current = _exercise;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
@@ -1129,15 +1161,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         ),
       ),
     );
-    if (selected != null && mounted) {
+    if (selected != null && mounted && !_adjusting) {
       await _applyReplacement(selected);
     }
   }
 
   Future<void> _applyReplacement(ExerciseCatalogEntry selected) async {
+    if (_adjusting) return;
     final current = _exercise;
     final presets = await _store.loadExercisePresets();
-    if (!mounted) return;
+    if (!mounted || _adjusting) return;
     unawaited(_store.recordExerciseChoice(selected.slug));
     final replacement = buildExerciseFromCatalog(
       selected,
@@ -1147,6 +1180,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       itemId: current.itemId,
     );
     setState(() {
+      _markStateMutated();
       _exercises[_exerciseIndex] = replacement;
       _setIndexByExercise[_exerciseIndex] = 1;
       _completedSetsBySlot.remove(_exerciseIndex);
@@ -1169,6 +1203,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   /// Unified Adjust Sheet (P1 #16 — merges old "调整本动作" & "临时调整" cleanly).
   void _showUnifiedAdjustSheet() {
+    if (_adjusting) return;
     AppHaptics.selection();
     showModalBottomSheet<void>(
       context: context,
@@ -1402,6 +1437,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _showExerciseList() {
+    if (_adjusting) return;
     AppHaptics.selection();
     showModalBottomSheet<void>(
       context: context,
@@ -1461,6 +1497,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _increaseSet() {
+    if (_adjusting) return;
     if (_exercise.sets >= 8) {
       ScaffoldMessenger.of(
         context,
@@ -1469,6 +1506,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     }
     final updatedSets = _exercise.sets + 1;
     setState(() {
+      _markStateMutated();
       _exercises[_exerciseIndex] = _exercise.copyWith(sets: updatedSets);
     });
     if (!_exercise.isCardio) {
@@ -1480,6 +1518,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _reduceSet() {
+    if (_adjusting) return;
     if (_exercise.sets <= 1) {
       ScaffoldMessenger.of(
         context,
@@ -1490,6 +1529,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final targetIsCardio = _exercise.isCardio;
     final updatedSets = _exercise.sets - 1;
     setState(() {
+      _markStateMutated();
       _exercises[_exerciseIndex] = _exercise.copyWith(sets: updatedSets);
       if (_currentSetIndex > updatedSets) {
         if (_exerciseIndex < _exercises.length - 1) {
@@ -1507,7 +1547,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _endExercise() {
-    setState(() => _skippedIndices.add(_exerciseIndex));
+    if (_adjusting) return;
+    setState(() {
+      _markStateMutated();
+      _skippedIndices.add(_exerciseIndex);
+    });
     if (_exerciseIndex < _exercises.length - 1) {
       _switchExercise(_exerciseIndex + 1);
     } else {
@@ -1516,6 +1560,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Future<void> _dislikeCurrentExercise() async {
+    if (_adjusting) return;
     final current = _exercise;
     final prefs = await _store.setDislikedExercise(current.slug, true);
     final profile = await _store.loadProfile();
@@ -1537,9 +1582,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       capabilities: _capabilities,
       exercisePresets: presets,
     );
-    if (!mounted) return;
+    if (!mounted || _adjusting) return;
     if (replacement != null) {
       setState(() {
+        _markStateMutated();
         _exercises[_exerciseIndex] = replacement;
         _setIndexByExercise[_exerciseIndex] = 1;
         _completedSetsBySlot.remove(_exerciseIndex);
@@ -1591,7 +1637,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     String? avoidArea,
     String? rawText,
   }) async {
-    if (_adjusting || _exercises.isEmpty) return;
+    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
+    final requestId = ++_adjustmentRequestId;
+    final startVersion = _stateVersion;
     setState(() => _adjusting = true);
     final baseExercises = ensureUniqueWorkoutItemIds(_exercises);
     final oldExerciseIndex = _exerciseIndex.clamp(0, baseExercises.length - 1);
@@ -1640,7 +1688,12 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         completedExerciseIndices: oldCompletedIndices,
       );
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted ||
+          _finishing ||
+          _minimizing ||
+          requestId != _adjustmentRequestId) {
+        return;
+      }
       setState(() => _adjusting = false);
       final message = error is ApiException && error.statusCode == 401
           ? error.message
@@ -1650,7 +1703,18 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       ).showSnackBar(SnackBar(content: Text(message)));
       return;
     }
-    if (!mounted) return;
+    if (!mounted ||
+        _finishing ||
+        _minimizing ||
+        requestId != _adjustmentRequestId) {
+      return;
+    }
+    if (_stateVersion != startVersion) {
+      // Never let a late adjustment overwrite newer user edits made while waiting.
+      setState(() => _adjusting = false);
+      _showFocusBanner('等待期间有新操作，已保留当前修改');
+      return;
+    }
     if (adjusted.exercises.isEmpty) {
       setState(() => _adjusting = false);
       final message = adjusted.coachMessage.trim().isNotEmpty
@@ -1678,6 +1742,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     );
 
     setState(() {
+      _markStateMutated();
       _planTitle = adjusted.title;
       _exercises = reconciled.exercises;
       _exerciseIndex = reconciled.exerciseIndex;
@@ -1811,14 +1876,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     return GestureDetector(
       key: const ValueKey('workout_focus_view'),
       behavior: HitTestBehavior.translucent,
-      onHorizontalDragEnd: (details) {
-        final v = details.primaryVelocity ?? 0;
-        if (v < -350 && _exerciseIndex < _exercises.length - 1) {
-          _switchExercise(_exerciseIndex + 1);
-        } else if (v > 350 && _exerciseIndex > 0) {
-          _switchExercise(_exerciseIndex - 1);
-        }
-      },
+      onHorizontalDragEnd: _adjusting
+          ? null
+          : (details) {
+              final v = details.primaryVelocity ?? 0;
+              if (v < -350 && _exerciseIndex < _exercises.length - 1) {
+                _switchExercise(_exerciseIndex + 1);
+              } else if (v > 350 && _exerciseIndex > 0) {
+                _switchExercise(_exerciseIndex - 1);
+              }
+            },
       child: Column(
         children: [
           // Top Minimal Focus Header
@@ -1848,7 +1915,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: GestureDetector(
-                    onTap: _showExerciseList,
+                    onTap: _adjusting ? null : _showExerciseList,
                     child: Text(
                       '$_exerciseDisplayName · ${_exerciseIndex + 1}/${_exercises.length}',
                       textAlign: TextAlign.right,
@@ -2022,7 +2089,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                       if (!_exercise.isCardio) ...[
                         GestureDetector(
                           key: const ValueKey('workout_weight_display'),
-                          onTap: _openWeightInputSheet,
+                          onTap: _adjusting ? null : _openWeightInputSheet,
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
                             child: Row(
@@ -2065,7 +2132,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               icon: Icons.remove_rounded,
                               tooltip: '减少重量',
                               size: 56,
-                              onStep: () => _setLoad(currentLoad - _weightStep),
+                              onStep: _adjusting
+                                  ? null
+                                  : () => _setLoad(currentLoad - _weightStep),
                             ),
                             const SizedBox(width: 18),
                             Column(
@@ -2123,7 +2192,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               icon: Icons.add_rounded,
                               tooltip: '增加重量',
                               size: 56,
-                              onStep: () => _setLoad(currentLoad + _weightStep),
+                              onStep: _adjusting
+                                  ? null
+                                  : () => _setLoad(currentLoad + _weightStep),
                             ),
                           ],
                         ),
@@ -2134,10 +2205,12 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                             alignment: WrapAlignment.center,
                             children: [10.0, 20.0, 30.0, 40.0].map((w) {
                               return GestureDetector(
-                                onTap: () {
-                                  AppHaptics.selection();
-                                  _setLoad(w);
-                                },
+                                onTap: _adjusting
+                                    ? null
+                                    : () {
+                                        AppHaptics.selection();
+                                        _setLoad(w);
+                                      },
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 11,
@@ -2181,11 +2254,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                             icon: Icons.remove_rounded,
                             tooltip: _exercise.isCardio ? '减少时长' : '减少次数',
                             size: 46,
-                            onStep: () => _setReps(currentReps - 1),
+                            onStep: _adjusting
+                                ? null
+                                : () => _setReps(currentReps - 1),
                           ),
                           const SizedBox(width: 24),
                           GestureDetector(
-                            onTap: _openRepsInputSheet,
+                            onTap: _adjusting ? null : _openRepsInputSheet,
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.baseline,
                               textBaseline: TextBaseline.alphabetic,
@@ -2215,10 +2290,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           ),
                           const SizedBox(width: 24),
                           _RepeatableCircleButton(
+                            key: const ValueKey('reps_plus_button'),
                             icon: Icons.add_rounded,
                             tooltip: _exercise.isCardio ? '增加时长' : '增加次数',
                             size: 46,
-                            onStep: () => _setReps(currentReps + 1),
+                            onStep: _adjusting
+                                ? null
+                                : () => _setReps(currentReps + 1),
                           ),
                         ],
                       ),
@@ -2230,6 +2308,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                         children: [
                           Semantics(
                             button: true,
+                            enabled: !_adjusting,
                             label: _isFinalSetOfWorkout ? '完成最后一组' : '完成本组',
                             child: TactilePress(
                               haptic: false,
@@ -2258,25 +2337,32 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                     ],
                                   ),
                                   alignment: Alignment.center,
-                                  child: const Icon(
-                                    Icons.check_rounded,
+                                  child: Icon(
+                                    _adjusting
+                                        ? Icons.hourglass_top_rounded
+                                        : Icons.check_rounded,
                                     size: 42,
-                                    color: Color(0xFF0E0D0C),
+                                    color: const Color(0xFF0E0D0C),
                                   ),
                                 ),
                               ),
                             ),
                           ),
                           const SizedBox(height: 10),
-                          Text(
-                            _isFinalSetOfWorkout
-                                ? '完成最后一组'
-                                : _setReaction ?? '完成本组 · 长按标记体感',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: c.muted,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
+                          Semantics(
+                            liveRegion: _adjusting,
+                            child: Text(
+                              _adjusting
+                                  ? '正在重排剩余训练…'
+                                  : _isFinalSetOfWorkout
+                                  ? '完成最后一组'
+                                  : _setReaction ?? '完成本组 · 长按标记体感',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: _adjusting ? c.text : c.muted,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
                             ),
                           ),
                         ],
@@ -2311,12 +2397,15 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                   _FocusToolChip(
                     icon: Icons.format_list_numbered_rounded,
                     label: '全部',
-                    onTap: _showExerciseList,
+                    onTap: _adjusting ? null : _showExerciseList,
                   ),
                   _FocusToolChip(
-                    icon: Icons.tune_rounded,
-                    label: _adjusting ? '重排中' : '调整',
-                    onTap: _adjusting ? null : _showUnifiedAdjustSheet,
+                    key: const ValueKey('workout_adjust_button'),
+                    icon: _adjusting ? Icons.close_rounded : Icons.tune_rounded,
+                    label: _adjusting ? '取消重排' : '调整',
+                    onTap: _adjusting
+                        ? _cancelLiveAdjustment
+                        : _showUnifiedAdjustSheet,
                   ),
                 ],
               ),
@@ -2676,7 +2765,7 @@ class _RepeatableCircleButton extends StatefulWidget {
   final IconData icon;
   final String tooltip;
   final double size;
-  final VoidCallback onStep;
+  final VoidCallback? onStep;
 
   @override
   State<_RepeatableCircleButton> createState() =>
@@ -2688,13 +2777,20 @@ class _RepeatableCircleButtonState extends State<_RepeatableCircleButton> {
   bool _pressed = false;
 
   void _startRepeat() {
+    final onStep = widget.onStep;
+    if (onStep == null) return;
     _repeatTimer?.cancel();
     setState(() => _pressed = true);
     AppHaptics.selection();
-    widget.onStep();
+    onStep();
     _repeatTimer = Timer.periodic(const Duration(milliseconds: 110), (_) {
+      final step = widget.onStep;
+      if (step == null) {
+        _stopRepeat();
+        return;
+      }
       AppHaptics.selection();
-      widget.onStep();
+      step();
     });
   }
 
@@ -2702,6 +2798,14 @@ class _RepeatableCircleButtonState extends State<_RepeatableCircleButton> {
     _repeatTimer?.cancel();
     _repeatTimer = null;
     if (_pressed && mounted) setState(() => _pressed = false);
+  }
+
+  @override
+  void didUpdateWidget(covariant _RepeatableCircleButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onStep == null && (_repeatTimer != null || _pressed)) {
+      _stopRepeat();
+    }
   }
 
   @override
@@ -2713,16 +2817,20 @@ class _RepeatableCircleButtonState extends State<_RepeatableCircleButton> {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final enabled = widget.onStep != null;
     return Semantics(
       button: true,
+      enabled: enabled,
       label: widget.tooltip,
       child: GestureDetector(
-        onTap: () {
-          AppHaptics.selection();
-          widget.onStep();
-        },
-        onLongPressStart: (_) => _startRepeat(),
-        onLongPressEnd: (_) => _stopRepeat(),
+        onTap: enabled
+            ? () {
+                AppHaptics.selection();
+                widget.onStep?.call();
+              }
+            : null,
+        onLongPressStart: enabled ? (_) => _startRepeat() : null,
+        onLongPressEnd: enabled ? (_) => _stopRepeat() : null,
         onLongPressCancel: _stopRepeat,
         child: AnimatedScale(
           scale: _pressed ? 0.90 : 1.0,
@@ -2736,7 +2844,11 @@ class _RepeatableCircleButtonState extends State<_RepeatableCircleButton> {
               border: Border.all(color: c.line),
             ),
             alignment: Alignment.center,
-            child: Icon(widget.icon, size: widget.size * 0.46, color: c.text),
+            child: Icon(
+              widget.icon,
+              size: widget.size * 0.46,
+              color: enabled ? c.text : c.text.withValues(alpha: 0.32),
+            ),
           ),
         ),
       ),
@@ -2746,6 +2858,7 @@ class _RepeatableCircleButtonState extends State<_RepeatableCircleButton> {
 
 class _FocusToolChip extends StatelessWidget {
   const _FocusToolChip({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -2758,6 +2871,7 @@ class _FocusToolChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final enabled = onTap != null;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(AppRadius.md),
@@ -2766,12 +2880,18 @@ class _FocusToolChip extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 20, color: c.textSecondary),
+            Icon(
+              icon,
+              size: 20,
+              color: enabled
+                  ? c.textSecondary
+                  : c.textSecondary.withValues(alpha: 0.35),
+            ),
             const SizedBox(height: 3),
             Text(
               label,
               style: TextStyle(
-                color: c.muted,
+                color: enabled ? c.muted : c.muted.withValues(alpha: 0.35),
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
               ),

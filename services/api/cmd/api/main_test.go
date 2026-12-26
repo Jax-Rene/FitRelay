@@ -938,13 +938,20 @@ func TestLiveTranscribeWebSocketBridge(t *testing.T) {
 }
 
 type captureAIClient struct {
-	lastInput any
+	lastInput     any
+	replyGreeting *aiGreeting
 }
 
 func (c *captureAIClient) providerName() string { return "capture" }
 func (c *captureAIClient) modelName() string    { return "capture-1" }
-func (c *captureAIClient) completeJSON(_ context.Context, _ string, input any, _ any) error {
+func (c *captureAIClient) completeJSON(_ context.Context, _ string, input any, output any) error {
 	c.lastInput = input
+	if c.replyGreeting != nil {
+		if out, ok := output.(*aiGreeting); ok {
+			*out = *c.replyGreeting
+			return nil
+		}
+	}
 	return errors.New("force fallback after capture")
 }
 
@@ -984,15 +991,76 @@ func TestHealthContextRequiresExplicitAIConsent(t *testing.T) {
 					if health != nil {
 						t.Fatal("health data reached the AI provider without consent")
 					}
-					return
+				} else {
+					encoded, _ := json.Marshal(health)
+					if health["sleep_minutes"] != float64(330) || health["steps_today"] != float64(6400) ||
+						!bytes.Contains(encoded, []byte("duration_minutes")) || bytes.Contains(encoded, []byte("private")) {
+						t.Fatalf("unexpected health fields: %s", encoded)
+					}
 				}
-				encoded, _ := json.Marshal(health)
-				if health["sleep_minutes"] != float64(330) || health["steps_today"] != float64(6400) ||
-					!bytes.Contains(encoded, []byte("duration_minutes")) || bytes.Contains(encoded, []byte("private")) {
-					t.Fatalf("unexpected health fields: %s", encoded)
+				if endpoint == "greeting" {
+					var got struct {
+						Greeting string `json:"greeting"`
+						Mood     string `json:"mood"`
+						Tag      string `json:"tag"`
+						Source   string `json:"source"`
+					}
+					if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil {
+						t.Fatalf("decode greeting response: %v body=%s", err, resp.Body.String())
+					}
+					if got.Source != "deterministic_fallback" {
+						t.Fatalf("expected deterministic_fallback, got %+v", got)
+					}
+					if consent != "1" {
+						if got.Mood != "cheer" || got.Tag != "元气开练" || strings.Contains(got.Greeting, "睡") {
+							t.Fatalf("unconsented health_context leaked into deterministic greeting: %+v", got)
+						}
+					} else if got.Mood != "rest" || got.Tag != "轻一点练" || !strings.Contains(got.Greeting, "5.5 小时") {
+						t.Fatalf("consented low-sleep health_context missing from deterministic greeting: %+v", got)
+					}
 				}
 			})
 		}
+	}
+
+	// Empty AI tag fallback must also obey health consent filtering.
+	capture.replyGreeting = &aiGreeting{Greeting: "今天稳稳开练。", Mood: "ready", Tag: ""}
+	defer func() { capture.replyGreeting = nil }()
+	for _, consent := range []string{"", "0", "1"} {
+		t.Run("greeting_empty_tag/consent="+consent, func(t *testing.T) {
+			body := `{"request_id":"req_hc_tag","local_hour":9,
+				"health_context":{"sleep_minutes":330,"steps_today":6400,"note":"private"}}`
+			req := httptest.NewRequest(http.MethodPost, "/v1/coach/greeting", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			if consent != "" {
+				req.Header.Set("X-FitRelay-Health-AI", consent)
+			}
+			capture.lastInput = nil
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+			}
+			var got struct {
+				Greeting string `json:"greeting"`
+				Mood     string `json:"mood"`
+				Tag      string `json:"tag"`
+				Source   string `json:"source"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode greeting response: %v body=%s", err, resp.Body.String())
+			}
+			if got.Source != "ai" || got.Greeting != "今天稳稳开练。" || got.Mood != "ready" {
+				t.Fatalf("unexpected ai greeting response: %+v", got)
+			}
+			wantTag := "元气开练"
+			if consent == "1" {
+				wantTag = "轻一点练"
+			}
+			if got.Tag != wantTag {
+				t.Fatalf("tag=%q want=%q body=%s", got.Tag, wantTag, resp.Body.String())
+			}
+		})
 	}
 }
 
@@ -1499,13 +1567,30 @@ func TestCoachGreetingAndSummaryCommentary(t *testing.T) {
 		t.Fatalf("expected self_note recall greeting, got status=%d body=%s", noteResp.Code, noteResp.Body.String())
 	}
 
-	// Low-sleep greeting
+	// Low-sleep greeting without consent header ignores health_context even in rules-only mode.
+	unconsentedSleepReq := httptest.NewRequest(http.MethodPost, "/v1/coach/greeting", bytes.NewBufferString(`{
+		"request_id":"greet_sleep_unconsented",
+		"local_hour":18,
+		"health_context":{"sleep_minutes":310}
+	}`))
+	unconsentedSleepReq.Header.Set("Authorization", "Bearer "+token)
+	unconsentedSleepResp := httptest.NewRecorder()
+	handler.ServeHTTP(unconsentedSleepResp, unconsentedSleepReq)
+	if unconsentedSleepResp.Code != http.StatusOK ||
+		!bytes.Contains(unconsentedSleepResp.Body.Bytes(), []byte(`"mood":"wave"`)) ||
+		!bytes.Contains(unconsentedSleepResp.Body.Bytes(), []byte(`"tag":"今晚陪练"`)) ||
+		bytes.Contains(unconsentedSleepResp.Body.Bytes(), []byte("睡")) {
+		t.Fatalf("expected unconsented low-sleep greeting to ignore health_context, got status=%d body=%s", unconsentedSleepResp.Code, unconsentedSleepResp.Body.String())
+	}
+
+	// Low-sleep greeting with explicit consent header uses filtered sleep_minutes.
 	sleepReq := httptest.NewRequest(http.MethodPost, "/v1/coach/greeting", bytes.NewBufferString(`{
 		"request_id":"greet_sleep",
 		"local_hour":18,
 		"health_context":{"sleep_minutes":310}
 	}`))
 	sleepReq.Header.Set("Authorization", "Bearer "+token)
+	sleepReq.Header.Set(healthAIConsentHeader, "1")
 	sleepResp := httptest.NewRecorder()
 	handler.ServeHTTP(sleepResp, sleepReq)
 	if sleepResp.Code != http.StatusOK || !bytes.Contains(sleepResp.Body.Bytes(), []byte(`"mood":"rest"`)) {

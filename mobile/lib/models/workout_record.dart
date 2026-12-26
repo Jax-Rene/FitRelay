@@ -385,6 +385,17 @@ class WorkoutRecord {
   final String? coachComment;
   final List<CompletedSetLog> setLogs;
 
+  /// Count local calendar days, including a midnight crossed in under 24h.
+  /// Comparing UTC dates made from local components avoids DST hour shifts.
+  int daysSinceCompletion(DateTime now) {
+    DateTime date(DateTime value) {
+      final local = value.toLocal();
+      return DateTime.utc(local.year, local.month, local.day);
+    }
+
+    return date(now).difference(date(completedAt)).inDays.clamp(0, 365);
+  }
+
   WorkoutRecord copyWith({
     String? planTitle,
     int? cardioMinutes,

@@ -723,13 +723,13 @@ func (s *server) coachGreeting(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &request) {
 		return
 	}
+	// Apply consent filtering before both AI and deterministic greeting/tag branches.
+	request.HealthContext = healthForAI(r, request.HealthContext)
 	fallback := deterministicCoachGreeting(request)
 	if s.ai != nil && request.RequestID != "" {
 		started := time.Now()
 		var generated aiGreeting
-		aiInput := request
-		aiInput.HealthContext = healthForAI(r, request.HealthContext)
-		err := s.ai.completeJSON(r.Context(), "coach_greeting", aiInput, &generated)
+		err := s.ai.completeJSON(r.Context(), "coach_greeting", request, &generated)
 		if err == nil && strings.TrimSpace(generated.Greeting) != "" {
 			mood := normalizeGreetingMood(generated.Mood)
 			tag := strings.TrimSpace(generated.Tag)
