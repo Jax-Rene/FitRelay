@@ -86,6 +86,10 @@ Future<void> renderScreen(
     ),
   );
   await tester.pump(const Duration(milliseconds: 300));
+  if (screen is LoginScreen) {
+    // Let the form finish its delayed entrance after the first frame.
+    await tester.pump(const Duration(milliseconds: 400));
+  }
   if (waitForAssets) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
@@ -115,13 +119,8 @@ void main() {
     final loader = FontLoader('GoldenChinese')
       ..addFont(Future.value(ByteData.sublistView(Uint8List.fromList(bytes))));
     await loader.load();
-    final iconBytes = await File(
-      '/Users/zhuangjingyang/development/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-    ).readAsBytes();
     final iconLoader = FontLoader('MaterialIcons')
-      ..addFont(
-        Future.value(ByteData.sublistView(Uint8List.fromList(iconBytes))),
-      );
+      ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
     await iconLoader.load();
   });
 
@@ -185,6 +184,11 @@ void main() {
   });
 
   testWidgets('workout screenshot', (tester) async {
+    // The widget test has no Android notification event source.
+    tester.binding.defaultBinaryMessenger.setMockStreamHandler(
+      const EventChannel('ai.suilian.suilian_ai/workout_notif_events'),
+      MockStreamHandler.inline(onListen: (_, _) {}),
+    );
     await renderScreen(
       tester,
       WorkoutScreen(plan: fallbackPlan(60)),
