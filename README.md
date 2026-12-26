@@ -54,13 +54,21 @@ flowchart LR
 - `scripts/`：测试、审计和数据导入脚本
 - `PRODUCT_SPEC.md`：唯一人工维护的产品与实施文档
 
+## 自托管登录
+
+新建数据库时不会写入通用邀请码。请在服务器环境变量中配置每人独立的随机邀请码。推荐通过 `INVITE_CODE_HASHES` 提供邀请码的 SHA-256 十六进制摘要，多个值用英文逗号分隔。也支持 `DEFAULT_INVITE_CODE` 和 `INVITE_CODES`。请将原始邀请码妥善保管，切勿提交到仓库。
+
+已部署实例保留现有个人邀请码和训练数据。旧的公开演示码及其会话在生产环境停用。仅在隔离的开发环境可显式设置 `ALLOW_DEMO_INVITE=true` 开启演示码和状态页。移除环境变量不会删除数据库中已有的个人邀请码。
+
+默认每个来源地址每小时可请求安装登录 30 次，由 `INSTALLATION_REQUESTS_PER_HOUR` 控制。仅在 API 只允许受信任的反向代理访问、且代理正确设置客户端地址时开启 `TRUST_PROXY_HEADERS=true`。移动端通过请求头发送访问令牌。
+
 ## CI/CD
 
 推送到 `main` 后，GitHub Actions 会：
 
 1. 运行 Go API 测试；
 2. 运行 Flutter 静态检查和测试；
-3. 构建可直接安装的 Android debug APK，并保留为 14 天的 Actions Artifact；
+3. 构建正式签名的 Android APK，并将三个架构的安装包发布至 [latest-dev](https://github.com/Jax-Rene/FitRelay/releases/tag/latest-dev)；
 4. 在全部检查通过后，通过 SSH 将 API 发布到腾讯云轻量应用服务器。
 
 首次启用前需配置 GitHub `production` Environment 和以下 Secrets：

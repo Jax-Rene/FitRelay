@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/coach_memory.dart';
 import '../../models/exercise_preferences.dart';
 import '../../models/user_profile.dart';
+import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
 import '../../services/health_connect_service.dart';
 import '../../services/local_store.dart';
@@ -54,6 +57,19 @@ class _AccountScreenState extends State<AccountScreen>
   HealthSnapshot? _healthSnapshot;
   bool _syncingHealth = false;
   bool _weatherSyncEnabled = false;
+  int _loadSeq = 0;
+  bool _loggingOut = false;
+  int _healthLoadSeq = 0;
+
+  bool get _isHealthFullyGranted =>
+      _healthStatus.isAvailable &&
+      _healthStatus.granted &&
+      _healthStatus.grantedAll;
+
+  bool get _isHealthPartial =>
+      _healthStatus.isAvailable &&
+      _healthStatus.granted &&
+      !_healthStatus.grantedAll;
 
   @override
   void initState() {
@@ -77,56 +93,119 @@ class _AccountScreenState extends State<AccountScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _refreshHealthOnResume();
+      unawaited(_refreshHealthData());
     }
   }
 
-  Future<void> _refreshHealthOnResume() async {
-    final wasGranted = _healthStatus.granted;
-    final status = await _healthService.getStatus();
-    if (!mounted) return;
-    setState(() => _healthStatus = status);
-    if (status.isAvailable && status.granted && (!wasGranted || _healthSnapshot == null)) {
-      final snapshot = await _healthService.readRecentSummary();
-      if (!mounted) return;
-      if (snapshot != null) {
-        setState(() => _healthSnapshot = snapshot);
+  Future<void> _refreshHealthData({bool showFeedback = false}) async {
+    if (_loggingOut) return;
+    final epoch = AccountPreferences.currentEpoch;
+    final requestSeq = ++_healthLoadSeq;
+    if (showFeedback && mounted) {
+      setState(() => _syncingHealth = true);
+    }
+    try {
+      HealthConnectStatus status;
+      try {
+        status = await _healthService.getStatus();
+      } catch (_) {
+        status = HealthConnectStatus.unavailable;
+      }
+      if (!mounted || _loggingOut || epoch != AccountPreferences.currentEpoch || requestSeq != _healthLoadSeq) return;
+
+      if (!status.isAvailable || !status.granted) {
+        setState(() {
+          _healthStatus = status;
+          _healthSnapshot = null;
+        });
+        if (showFeedback) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                status.isAvailable
+                    ? '尚未开启健康数据读取权限'
+                    : '当前设备暂不支持 Health Connect',
+              ),
+              action: status.isAvailable
+                  ? SnackBarAction(
+                      label: '去授权',
+                      onPressed: _healthService.openSettings,
+                    )
+                  : null,
+            ),
+          );
+        }
+        return;
+      }
+
+      // Clear previous snapshot if permissions narrowed so revoked metrics
+      // never linger while fresh authorized metrics are being read.
+      final narrowed = _healthStatus.grantedAll && !status.grantedAll;
+      setState(() {
+        _healthStatus = status;
+        if (narrowed) _healthSnapshot = null;
+      });
+
+      HealthSnapshot? snapshot;
+      try {
+        snapshot = await _healthService.readRecentSummary();
+      } catch (_) {
+        snapshot = null;
+      }
+      if (!mounted || _loggingOut || epoch != AccountPreferences.currentEpoch || requestSeq != _healthLoadSeq) return;
+
+      final freshSnapshot =
+          (snapshot != null && snapshot.hasAnyData) ? snapshot : null;
+      setState(() {
+        _healthStatus = status;
+        _healthSnapshot = freshSnapshot;
+      });
+      if (showFeedback) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              freshSnapshot != null
+                  ? '已同步最新健康数据'
+                  : '暂时没有可读取的已授权健康记录',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (showFeedback && mounted) {
+        setState(() => _syncingHealth = false);
       }
     }
   }
 
   Future<void> _load() async {
+    if (_loggingOut) return;
+    final epoch = AccountPreferences.currentEpoch;
+    final requestSeq = ++_loadSeq;
+    final healthFuture = _refreshHealthData();
     final results = await Future.wait([
       _store.loadProfile(),
       _store.loadMemories(),
       SharedPreferences.getInstance(),
       _updateService.currentVersion(),
-      _healthService.getStatus(),
-      _healthService.cachedSummary(),
       _store.loadExercisePreferences(),
       _store.loadCoursePacks(),
       _store.loadWeatherSyncEnabled(),
     ]);
-    if (!mounted) return;
+    if (!mounted || _loggingOut || epoch != AccountPreferences.currentEpoch || requestSeq != _loadSeq) return;
     final prefs = results[2] as SharedPreferences;
     final version = results[3] as AppVersionInfo?;
-    final rawKey = prefs.getString('saved_api_key')?.trim() ?? '';
-    final masked = rawKey.isEmpty
-        ? '未设置'
-        : rawKey.length <= 4
-        ? '••••'
-        : '••••${rawKey.substring(rawKey.length - 4)}';
+    final masked = prefs.getString(AccountIdentity.keyHint) ?? '已登录';
     setState(() {
       _profile = results[0] as UserProfile;
       _memories = results[1] as List<CoachMemory>;
       _maskedApiKey = masked;
       _versionLabel = version?.displayLabel ?? '开发版';
-      _healthStatus = results[4] as HealthConnectStatus;
-      _healthSnapshot = results[5] as HealthSnapshot?;
-      _exercisePrefs = results[6] as ExercisePreferences;
-      _coursePackCount = (results[7] as List).length;
-      _weatherSyncEnabled = results[8] as bool;
+      _exercisePrefs = results[4] as ExercisePreferences;
+      _coursePackCount = (results[5] as List).length;
+      _weatherSyncEnabled = results[6] as bool;
     });
+    await healthFuture;
   }
 
   Future<void> _toggleWeatherSync(bool next) async {
@@ -149,11 +228,9 @@ class _AccountScreenState extends State<AccountScreen>
   Future<void> _authorizeHealth() async {
     final granted = await _healthService.requestPermissions();
     if (!mounted) return;
-    await _load();
+    await _refreshHealthData();
     if (!mounted) return;
-    if (granted || _healthStatus.granted) {
-      await _syncHealthNow();
-    } else {
+    if (!granted && !_healthStatus.granted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text('尚未开启健康数据读取权限'),
@@ -168,27 +245,7 @@ class _AccountScreenState extends State<AccountScreen>
 
   Future<void> _syncHealthNow() async {
     if (_syncingHealth) return;
-    setState(() => _syncingHealth = true);
-    try {
-      final snapshot = await _healthService.readRecentSummary();
-      final status = await _healthService.getStatus();
-      if (!mounted) return;
-      setState(() {
-        _healthStatus = status;
-        if (snapshot != null) _healthSnapshot = snapshot;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            snapshot != null && snapshot.hasAnyData
-                ? '已同步最新健康数据'
-                : '暂时没有可读取的睡眠或运动记录',
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _syncingHealth = false);
-    }
+    await _refreshHealthData(showFeedback: true);
   }
 
   Future<void> _checkForUpdate() async {
@@ -537,6 +594,24 @@ class _AccountScreenState extends State<AccountScreen>
     );
   }
 
+  ({String label, Color fg, Color bg}) _healthBadge(BuildContext context) {
+    final c = context.colors;
+    if (_healthStatus.availability == HealthConnectAvailability.unavailable) {
+      return (label: '不可用', fg: c.muted, bg: c.panelSoft);
+    }
+    if (_healthStatus.availability ==
+        HealthConnectAvailability.updateRequired) {
+      return (label: '需更新', fg: c.amber, bg: c.amberSoft);
+    }
+    if (!_healthStatus.granted) {
+      return (label: '未授权', fg: c.muted, bg: c.panelSoft);
+    }
+    if (_isHealthPartial) {
+      return (label: '部分授权', fg: c.amber, bg: c.amberSoft);
+    }
+    return (label: '已授权', fg: c.sage, bg: c.sageSoft);
+  }
+
   String _healthSubtitle() {
     if (_healthStatus.availability == HealthConnectAvailability.unavailable) {
       return '当前设备未安装或不支持 Health Connect';
@@ -546,17 +621,26 @@ class _AccountScreenState extends State<AccountScreen>
       return '需要更新 Health Connect 应用以启用同步';
     }
     if (!_healthStatus.granted) {
-      return '授权后自动读取睡眠、运动、步数与静息心率';
+      return '未开启读取权限。授权后可同步睡眠、运动、步数与静息心率';
     }
+    final snapshot = _healthSnapshot;
     final parts = <String>[
-      if (_healthSnapshot?.sleep != null)
-        '睡眠 ${_healthSnapshot!.sleep!.formattedDuration}',
-      if (_healthSnapshot != null)
-        '近 7 天运动 ${_healthSnapshot!.workoutsLast7DaysCount} 次',
-      if (_healthSnapshot?.stepsToday != null)
-        '今日 ${_healthSnapshot!.stepsToday} 步',
+      if (snapshot?.sleep != null)
+        '睡眠 ${snapshot!.sleep!.formattedDuration}',
+      if (snapshot != null && snapshot.workoutsLast7DaysCount > 0)
+        '近 7 天运动 ${snapshot.workoutsLast7DaysCount} 次',
+      if (snapshot?.stepsToday != null) '今日 ${snapshot!.stepsToday} 步',
+      if (snapshot?.restingHeartRateBpm != null)
+        '静息心率 ${snapshot!.restingHeartRateBpm} bpm',
+      if (snapshot?.activeCaloriesToday != null)
+        '活动消耗 ${snapshot!.activeCaloriesToday} kcal',
     ];
-    return parts.isEmpty ? '已授权，点击立即同步最新记录' : parts.join(' · ');
+    if (_isHealthPartial) {
+      return parts.isEmpty
+          ? '已开启部分读取权限，当前无已授权的新记录，可点击补充授权'
+          : '已开启部分权限 · ${parts.join(' · ')}';
+    }
+    return parts.isEmpty ? '已授权，暂无近期可读取记录' : parts.join(' · ');
   }
 
   @override
@@ -648,13 +732,45 @@ class _AccountScreenState extends State<AccountScreen>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    'Android Health Connect',
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w800,
-                                      color: context.colors.text,
-                                    ),
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          'Android Health Connect',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w800,
+                                            color: context.colors.text,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Builder(
+                                        builder: (context) {
+                                          final badge = _healthBadge(context);
+                                          return Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: badge.bg,
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              badge.label,
+                                              style: TextStyle(
+                                                color: badge.fg,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ],
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
@@ -673,8 +789,7 @@ class _AccountScreenState extends State<AccountScreen>
                         const SizedBox(height: 12),
                         Row(
                           children: [
-                            if (_healthStatus.isAvailable &&
-                                _healthStatus.granted)
+                            if (_isHealthFullyGranted)
                               Expanded(
                                 child: TactilePress(
                                   haptic: true,
@@ -685,7 +800,7 @@ class _AccountScreenState extends State<AccountScreen>
                                         : _syncHealthNow,
                                     style: FilledButton.styleFrom(
                                       backgroundColor: context.colors.accent,
-                                      foregroundColor: Colors.white,
+                                      foregroundColor: AppColors.obsidian,
                                       minimumSize: const Size.fromHeight(44),
                                     ),
                                     child: Text(
@@ -694,7 +809,7 @@ class _AccountScreenState extends State<AccountScreen>
                                   ),
                                 ),
                               )
-                            else if (_healthStatus.isAvailable)
+                            else if (_isHealthPartial) ...[
                               Expanded(
                                 child: TactilePress(
                                   haptic: true,
@@ -702,29 +817,76 @@ class _AccountScreenState extends State<AccountScreen>
                                     onPressed: _authorizeHealth,
                                     style: FilledButton.styleFrom(
                                       backgroundColor: context.colors.accent,
-                                      foregroundColor: Colors.white,
+                                      foregroundColor: AppColors.obsidian,
+                                      minimumSize: const Size.fromHeight(44),
+                                    ),
+                                    child: const Text('补充授权'),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: TactilePress(
+                                  haptic: true,
+                                  enabled: !_syncingHealth,
+                                  child: OutlinedButton(
+                                    onPressed: _syncingHealth
+                                        ? null
+                                        : _syncHealthNow,
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size.fromHeight(44),
+                                    ),
+                                    child: Text(
+                                      _syncingHealth ? '同步中…' : '立即同步',
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ] else if (_healthStatus.isAvailable)
+                              Expanded(
+                                child: TactilePress(
+                                  haptic: true,
+                                  child: FilledButton(
+                                    onPressed: _authorizeHealth,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: context.colors.accent,
+                                      foregroundColor: AppColors.obsidian,
                                       minimumSize: const Size.fromHeight(44),
                                     ),
                                     child: const Text('授权读取健康数据'),
                                   ),
                                 ),
                               ),
-                            if (_healthStatus.isAvailable)
+                            if (_healthStatus.isAvailable && !_isHealthPartial)
                               const SizedBox(width: 10),
-                            Expanded(
-                              child: TactilePress(
-                                haptic: true,
-                                child: OutlinedButton(
-                                  onPressed: _healthService.openSettings,
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size.fromHeight(44),
+                            if (!_isHealthPartial)
+                              Expanded(
+                                child: TactilePress(
+                                  haptic: true,
+                                  child: OutlinedButton(
+                                    onPressed: _healthService.openSettings,
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size.fromHeight(44),
+                                    ),
+                                    child: const Text('健康管理设置'),
                                   ),
-                                  child: const Text('健康管理设置'),
                                 ),
                               ),
-                            ),
                           ],
                         ),
+                        if (_isHealthPartial) ...[
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton(
+                              onPressed: _healthService.openSettings,
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size.fromHeight(42),
+                              ),
+                              child: const Text('健康管理设置'),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -1086,12 +1248,23 @@ class _AccountScreenState extends State<AccountScreen>
             ),
             const SizedBox(height: 24),
             OutlinedButton(
-              onPressed: () async {
-                await widget.onLogout();
-                if (context.mounted) {
-                  Navigator.of(context).popUntil((route) => route.isFirst);
-                }
-              },
+              onPressed: _loggingOut
+                  ? null
+                  : () async {
+                      setState(() => _loggingOut = true);
+                      try {
+                        await widget.onLogout();
+                        if (context.mounted) {
+                          Navigator.of(context).popUntil(
+                            (route) => route.isFirst,
+                          );
+                        }
+                      } finally {
+                        if (mounted) {
+                          setState(() => _loggingOut = false);
+                        }
+                      }
+                    },
               child: const Text('退出并更换访问密钥'),
             ),
           ],

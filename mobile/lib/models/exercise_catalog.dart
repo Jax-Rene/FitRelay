@@ -94,7 +94,9 @@ class ExerciseCatalogEntry {
       slug: slug,
       name: name,
       blockType: cardio ? 'cardio' : 'strength',
-      sets: cardio ? 1 : (current.isCardio ? defaultStrengthSets : current.sets),
+      sets: cardio
+          ? 1
+          : (current.isCardio ? defaultStrengthSets : current.sets),
       repsMin: cardio ? 15 : defaultStrengthReps,
       repsMax: cardio ? 15 : defaultStrengthReps,
       targetDurationSeconds: cardio ? 900 : null,
@@ -289,10 +291,7 @@ const curatedExerciseCatalog = <ExerciseCatalogEntry>[
     level: '随时可练',
     targetMuscle: 'pectorals',
     secondaryMuscles: ['shoulders', 'triceps', 'core'],
-    images: [
-      '$_assetRoot/pushups_thumb.webp',
-      '$_assetRoot/pushups_anim.webp',
-    ],
+    images: ['$_assetRoot/pushups_thumb.webp', '$_assetRoot/pushups_anim.webp'],
     instructions: ['双手略宽于肩，身体从头到脚保持直线。', '屈肘下降，肘部与身体约成 45°。', '胸部接近地面后推回起点。'],
     cue: '收紧腹部和臀部，不要塌腰或耸肩。',
     defaultLoadKg: 0,
@@ -434,9 +433,7 @@ ExerciseCatalogEntry resolveExerciseDetailEntry(WorkoutExercise exercise) {
       '保持动作全程受控，发力呼气、还原吸气。',
       '若关节出现明显疼痛或不适，请立即降低重量或停止。',
     ],
-    cue: trimmedCue.isNotEmpty
-        ? trimmedCue
-        : '保持动作可控；若出现疼痛或明显不适，请立即停止。',
+    cue: trimmedCue.isNotEmpty ? trimmedCue : '保持动作可控；若出现疼痛或明显不适，请立即停止。',
     defaultLoadKg: exercise.loadKg,
     repsMin: exercise.repsMin,
     repsMax: exercise.repsMax,
@@ -524,8 +521,7 @@ String exerciseDisplayName(String slug, {String? fallbackName}) {
   return slug;
 }
 
-String exerciseNameForSlug(String slug) =>
-    exerciseDisplayName(slug);
+String exerciseNameForSlug(String slug) => exerciseDisplayName(slug);
 
 bool isCardioExercise(String slug) {
   if (slug == 'incline_treadmill_walk' || slug == 'elliptical') return true;
@@ -534,8 +530,9 @@ bool isCardioExercise(String slug) {
   return entry.category == ExerciseCategory.cardio || entry.muscle == '有氧';
 }
 
-Set<String> riskTagsForEntry(ExerciseCatalogEntry entry) {
-  final text = '${entry.slug} ${entry.sourceId} ${entry.name}'.toLowerCase();
+Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
+  final text = rawText.toLowerCase();
+  final normalized = text.replaceAll(RegExp(r'[-_\s]+'), ' ');
   final tags = <String>{};
 
   if (text.contains('deadlift') ||
@@ -559,16 +556,23 @@ Set<String> riskTagsForEntry(ExerciseCatalogEntry entry) {
 
   if (text.contains('squat') ||
       text.contains('lunge') ||
-      text.contains('leg_extension') ||
+      normalized.contains('leg extension') ||
+      normalized.contains('leg curl') ||
+      normalized.contains('hamstring curl') ||
+      normalized.contains('leg press') ||
       text.contains('jump') ||
       text.contains('run') ||
       text.contains('sprint') ||
       text.contains('step_up') ||
       text.contains('step-up') ||
-      entry.category == ExerciseCategory.plyometrics ||
+      category == ExerciseCategory.plyometrics ||
       text.contains('深蹲') ||
       text.contains('箭步蹲') ||
-      text.contains('跑步') ||
+      text.contains('腿屈伸') ||
+      text.contains('腿弯举') ||
+      text.contains('腿举') ||
+      text.contains('倒蹬') ||
+      (text.contains('跑步') && !text.contains('快走')) ||
       text.contains('跳跃')) {
     tags.add('knee_stress');
   }
@@ -597,14 +601,39 @@ Set<String> riskTagsForEntry(ExerciseCatalogEntry entry) {
   return tags;
 }
 
+Set<String> riskTagsForEntry(ExerciseCatalogEntry entry) => _riskTagsForText(
+  '${entry.slug} ${entry.sourceId} ${entry.name}',
+  category: entry.category,
+);
+
 Set<String> riskTagsForSlug(String slug) {
   final entry = catalogEntryForSlug(slug);
   if (entry != null) return riskTagsForEntry(entry);
+  final aliasSlug = _canonicalDetailAliasSlugs[slug];
+  final aliasEntry = aliasSlug == null ? null : catalogEntryForSlug(aliasSlug);
+  if (aliasEntry != null) return riskTagsForEntry(aliasEntry);
   return switch (slug) {
-    'leg_press' => {'knee_stress'},
+    'leg_press' || 'machine_leg_curl' => {'knee_stress'},
     'incline_treadmill_walk' => {},
-    _ => {},
+    _ => _riskTagsForText(slug),
   };
+}
+
+bool isExerciseBlocked(
+  WorkoutExercise exercise, {
+  Set<String> blockedTags = const {},
+  Set<String> avoidedMuscles = const {},
+  Set<String> dislikedSlugs = const {},
+}) {
+  if (dislikedSlugs.contains(exercise.slug)) return true;
+  final muscle = exercise.isCardio ? '有氧' : muscleForExercise(exercise.slug);
+  if (avoidedMuscles.contains(muscle)) return true;
+  if (blockedTags.isEmpty) return false;
+  final tags = {
+    ...riskTagsForSlug(exercise.slug),
+    if (exercise.name.trim().isNotEmpty) ..._riskTagsForText(exercise.name),
+  };
+  return blockedTags.intersection(tags).isNotEmpty;
 }
 
 Set<String> normalizeAreaToRiskTags(Iterable<String> areas) {
@@ -649,12 +678,8 @@ List<String> selectCandidateExerciseSlugs({
     ...normalizeAreaToRiskTags(avoidedAreas),
     ...normalizeAreaToRiskTags(constraints),
   };
-  final avoidedMuscles = <String>{
-    for (final item in avoidedFocus) _normalizeMuscleLabel(item),
-  }..remove('');
-  final wantedMuscles = <String>{
-    for (final item in wantedFocus) _normalizeMuscleLabel(item),
-  }..remove('');
+  final avoidedMuscles = normalizeMusclesForAreas(avoidedFocus);
+  final wantedMuscles = normalizeMusclesForAreas(wantedFocus);
 
   final preferMachine = preferences.any(
     (p) => p.contains('machine') || p.contains('器械'),
@@ -666,9 +691,11 @@ List<String> selectCandidateExerciseSlugs({
   bool isAllowed(String slug, ExerciseCatalogEntry? entry) {
     if (dislikedSlugs.contains(slug)) return false;
     if (avoidRunning && slug.contains('run')) return false;
-    final muscle = muscleForExercise(slug);
+    final muscle = isCardioExercise(slug) ? '有氧' : muscleForExercise(slug);
     if (avoidedMuscles.contains(muscle)) return false;
-    final tags = entry != null ? riskTagsForEntry(entry) : riskTagsForSlug(slug);
+    final tags = entry != null
+        ? riskTagsForEntry(entry)
+        : riskTagsForSlug(slug);
     if (blockedTags.intersection(tags).isNotEmpty) return false;
     return true;
   }
@@ -767,39 +794,40 @@ List<String> selectCandidateExerciseSlugs({
     round++;
   }
 
-  // Safety guarantee: never return an empty slug list, while still honoring dislikedSlugs.
+  // Only fall back to additional catalog entries that still pass all constraints.
   if (selected.isEmpty) {
-    for (final slug in ['lat_pulldown', 'machine_chest_press', 'incline_treadmill_walk']) {
-      if (!dislikedSlugs.contains(slug)) selected.add(slug);
-    }
-    if (selected.isEmpty) {
-      for (final entry in exerciseCatalog) {
-        if (!dislikedSlugs.contains(entry.slug)) {
-          selected.add(entry.slug);
-          if (selected.length >= 3) break;
-        }
+    for (final entry in exerciseCatalog) {
+      if (isAllowed(entry.slug, entry)) {
+        addSlug(entry.slug);
+        if (selected.length >= 3) break;
       }
     }
   }
   return selected;
 }
 
-String _normalizeMuscleLabel(String raw) {
-  final value = raw.trim().toLowerCase();
-  if (value.isEmpty || value == 'full_body' || value == '全身') return '';
-  if (value.contains('胸') || value == 'chest') return '胸部';
-  if (value.contains('背') || value == 'back') return '背部';
-  if (value.contains('腿') || value == 'legs' || value == 'lower_body') {
-    return '腿部';
+Set<String> normalizeMusclesForAreas(Iterable<String> areas) {
+  final muscles = <String>{};
+  for (final raw in areas) {
+    final value = raw.trim().toLowerCase();
+    if (value.isEmpty || value == 'full_body' || value == '全身') continue;
+    if (value.contains('胸') || value == 'chest') muscles.add('胸部');
+    if (value.contains('背') || value == 'back') muscles.add('背部');
+    if (value.contains('腿') || value == 'legs' || value == 'lower_body') {
+      muscles.add('腿部');
+    }
+    if (value.contains('肩') || value == 'shoulders') muscles.add('肩部');
+    if (value.contains('手臂') || value == 'arms') {
+      muscles.addAll(const ['二头', '三头']);
+    }
+    if (value.contains('二头') || value == 'biceps') muscles.add('二头');
+    if (value.contains('三头') || value == 'triceps') muscles.add('三头');
+    if (value.contains('核心') || value.contains('腹') || value == 'core') {
+      muscles.add('核心');
+    }
+    if (value.contains('有氧') || value == 'cardio') muscles.add('有氧');
   }
-  if (value.contains('肩') || value == 'shoulders') return '肩部';
-  if (value.contains('二头') || value == 'biceps') return '二头';
-  if (value.contains('三头') || value == 'triceps') return '三头';
-  if (value.contains('核心') || value.contains('腹') || value == 'core') {
-    return '核心';
-  }
-  if (value.contains('有氧') || value == 'cardio') return '有氧';
-  return '';
+  return muscles;
 }
 
 String muscleForExercise(String slug) {

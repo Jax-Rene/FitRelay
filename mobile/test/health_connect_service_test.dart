@@ -1,7 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/features/account/account_screen.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
+import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/services/health_connect_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
@@ -22,24 +28,36 @@ class _FakeEnvironmentService implements EnvironmentService {
 class _FakeHealthConnectService implements HealthConnectService {
   _FakeHealthConnectService({
     required this.granted,
+    bool? grantedAll,
     this.requestResult = false,
     this.snapshot,
-  });
+    this.cached,
+    this.onReadSummary,
+  }) : grantedAll = grantedAll ?? granted;
 
   bool granted;
+  bool grantedAll;
+  HealthConnectAvailability availability = HealthConnectAvailability.available;
   bool requestResult;
   HealthSnapshot? snapshot;
+  HealthSnapshot? cached;
+  Future<HealthSnapshot?> Function()? onReadSummary;
   int requestCalls = 0;
   int openSettingsCalls = 0;
+  int cachedSummaryCalls = 0;
+  int readSummaryCalls = 0;
 
   @override
-  Future<HealthSnapshot?> cachedSummary() async => null;
+  Future<HealthSnapshot?> cachedSummary() async {
+    cachedSummaryCalls++;
+    return cached;
+  }
 
   @override
   Future<HealthConnectStatus> getStatus() async => HealthConnectStatus(
-    availability: HealthConnectAvailability.available,
+    availability: availability,
     granted: granted,
-    grantedAll: granted,
+    grantedAll: grantedAll,
   );
 
   @override
@@ -48,7 +66,13 @@ class _FakeHealthConnectService implements HealthConnectService {
   }
 
   @override
-  Future<HealthSnapshot?> readRecentSummary() async => snapshot;
+  Future<HealthSnapshot?> readRecentSummary() async {
+    readSummaryCalls++;
+    if (onReadSummary != null) {
+      return onReadSummary!();
+    }
+    return snapshot;
+  }
 
   @override
   Future<bool> requestPermissions() async {
@@ -199,6 +223,253 @@ void main() {
       await tester.tap(find.text('去授权'));
       await tester.pumpAndSettle();
       expect(healthService.openSettingsCalls, 1);
+    },
+  );
+
+  testWidgets(
+    'HomeScreen never loads or sends cached health metrics when permission is revoked',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final capturedBodies = <String>[];
+      final mockHttp = MockClient((request) async {
+        capturedBodies.add(request.body);
+        return http.Response('{}', 404);
+      });
+      final apiClient = ApiClient(client: mockHttp, baseUrl: 'http://api.test');
+      final healthService = _FakeHealthConnectService(
+        granted: false,
+        grantedAll: false,
+        cached: const HealthSnapshot(
+          sleep: HealthSleepSummary(totalMinutes: 450),
+          stepsToday: 8420,
+          updatedAtMs: 1000,
+        ),
+        snapshot: const HealthSnapshot(
+          sleep: HealthSleepSummary(totalMinutes: 450),
+          stepsToday: 8420,
+          updatedAtMs: 1000,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: HomeScreen(
+            date: DateTime(2026, 12, 20),
+            environmentService: _FakeEnvironmentService(),
+            healthService: healthService,
+            apiClient: apiClient,
+            autoCheckUpdate: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(healthService.cachedSummaryCalls, 0);
+      expect(healthService.readSummaryCalls, 0);
+      expect(find.textContaining('7 小时 30 分'), findsNothing);
+      expect(find.textContaining('8420'), findsNothing);
+      expect(find.text('连接 Android 健康'), findsOneWidget);
+      for (final body in capturedBodies) {
+        expect(body, isNot(contains('sleep_minutes')));
+        expect(body, isNot(contains('8420')));
+      }
+    },
+  );
+
+  testWidgets(
+    'HomeScreen clears UI and ignores stale async health read after revocation and partial change',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final slowRead = Completer<HealthSnapshot?>();
+      var useSlowRead = true;
+      final healthService = _FakeHealthConnectService(
+        granted: true,
+        grantedAll: true,
+        snapshot: const HealthSnapshot(
+          sleep: HealthSleepSummary(totalMinutes: 450),
+          stepsToday: 6200,
+          updatedAtMs: 1000,
+        ),
+        onReadSummary: () {
+          if (useSlowRead) return slowRead.future;
+          return Future<HealthSnapshot?>.value(
+            const HealthSnapshot(stepsToday: 5100, updatedAtMs: 2000),
+          );
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: HomeScreen(
+            date: DateTime(2026, 12, 20),
+            environmentService: _FakeEnvironmentService(),
+            healthService: healthService,
+            autoCheckUpdate: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Permission is revoked while the initial slow read is still in flight.
+      healthService.granted = false;
+      healthService.grantedAll = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Complete the stale read after revocation; it must be ignored.
+      slowRead.complete(
+        const HealthSnapshot(
+          sleep: HealthSleepSummary(totalMinutes: 450),
+          stepsToday: 6200,
+          updatedAtMs: 1000,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('7 小时 30 分'), findsNothing);
+      expect(find.textContaining('6200'), findsNothing);
+      expect(find.text('连接 Android 健康'), findsOneWidget);
+
+      // Re-grant only partial permission (steps only, no sleep).
+      useSlowRead = false;
+      healthService.granted = true;
+      healthService.grantedAll = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('5100'), findsOneWidget);
+      expect(find.textContaining('7 小时 30 分'), findsNothing);
+      expect(find.text('已开启部分健康权限 · 补充授权'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AccountScreen avoids stale cache, refreshes on resume, and labels partial permission clearly',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final healthService = _FakeHealthConnectService(
+        granted: false,
+        grantedAll: false,
+        cached: const HealthSnapshot(
+          sleep: HealthSleepSummary(totalMinutes: 450),
+          stepsToday: 8420,
+          updatedAtMs: 1000,
+        ),
+        snapshot: const HealthSnapshot(
+          sleep: HealthSleepSummary(totalMinutes: 450),
+          stepsToday: 8420,
+          updatedAtMs: 1000,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: AccountScreen(
+            onLogout: () async {},
+            healthService: healthService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Revoked / ungranted: never displays cached metrics.
+      expect(healthService.cachedSummaryCalls, 0);
+      expect(find.text('未授权'), findsOneWidget);
+      expect(find.text('授权读取健康数据'), findsOneWidget);
+      expect(find.textContaining('8420'), findsNothing);
+      expect(find.textContaining('7 小时 30 分'), findsNothing);
+
+      // Full grant after returning from background.
+      healthService.granted = true;
+      healthService.grantedAll = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('已授权'), findsOneWidget);
+      expect(find.textContaining('8420'), findsOneWidget);
+      expect(find.textContaining('7 小时 30 分'), findsOneWidget);
+
+      // Narrow to partial permission in background (sleep revoked, fresh steps updated).
+      healthService.granted = true;
+      healthService.grantedAll = false;
+      healthService.snapshot = const HealthSnapshot(
+        stepsToday: 9100,
+        updatedAtMs: 2000,
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('部分授权'), findsOneWidget);
+      expect(find.text('补充授权'), findsOneWidget);
+      expect(find.text('立即同步'), findsOneWidget);
+      expect(find.text('健康管理设置'), findsOneWidget);
+      expect(find.textContaining('9100'), findsOneWidget);
+      expect(find.textContaining('7 小时 30 分'), findsNothing);
+
+      // Full revocation in background clears displayed metrics immediately.
+      healthService.granted = false;
+      healthService.grantedAll = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('未授权'), findsOneWidget);
+      expect(find.text('授权读取健康数据'), findsOneWidget);
+      expect(find.textContaining('9100'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'AccountScreen guards against stale async health read completing after revocation',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final slowRead = Completer<HealthSnapshot?>();
+      final healthService = _FakeHealthConnectService(
+        granted: true,
+        grantedAll: true,
+        onReadSummary: () => slowRead.future,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: AccountScreen(
+            onLogout: () async {},
+            healthService: healthService,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      healthService.granted = false;
+      healthService.grantedAll = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      slowRead.complete(
+        const HealthSnapshot(
+          sleep: HealthSleepSummary(totalMinutes: 420),
+          stepsToday: 7777,
+          updatedAtMs: 3000,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('未授权'), findsOneWidget);
+      expect(find.textContaining('7777'), findsNothing);
+      expect(find.textContaining('7 小时'), findsNothing);
     },
   );
 }

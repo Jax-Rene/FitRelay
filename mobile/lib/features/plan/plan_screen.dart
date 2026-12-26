@@ -74,27 +74,25 @@ class _PlanScreenState extends State<PlanScreen> {
       if (!mounted) return;
       _updatePlan(adjusted);
       setState(() => _adjusting = false);
-      if (adjusted.coachMessage.trim().isNotEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(adjusted.coachMessage)),
-        );
-      }
-    } catch (_) {
+      // Inline summary renders adjusted.coachMessage in a live region.
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    } catch (error) {
       if (!mounted) return;
       setState(() => _adjusting = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('调整失败，请稍后重试')),
-      );
+      final message = error is ApiException && error.statusCode == 401
+          ? error.message
+          : '调整失败，请稍后重试';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
   Future<void> _addExerciseFromLibrary() async {
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
-        builder: (_) => ExerciseLibraryScreen(
-          selectionMode: true,
-          store: _store,
-        ),
+        builder: (_) =>
+            ExerciseLibraryScreen(selectionMode: true, store: _store),
       ),
     );
     if (selected == null || !mounted) return;
@@ -384,21 +382,39 @@ class _PlanScreenState extends State<PlanScreen> {
     return ((ex.sets * (45 + ex.restSeconds)) / 60).round().clamp(3, 45);
   }
 
+  int? _shortenTargetMinutes() {
+    final minutes = _plan.estimatedMinutes;
+    if (minutes > 25) return 25;
+    if (minutes > 15) return 15;
+    if (minutes > 10) return 10;
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final shortenTarget = _shortenTargetMinutes();
     final strengthSets = _plan.exercises
         .where((item) => !item.isCardio)
         .fold<int>(0, (sum, item) => sum + item.sets);
     final hasCardio = _plan.exercises.any((item) => item.isCardio);
 
+    final isLocalPlan =
+        _plan.source == 'local_fallback' ||
+        _plan.source == 'deterministic_fallback';
+    final provenanceNotice = isLocalPlan
+        ? ((_plan.fallbackNotice?.trim().isNotEmpty ?? false)
+              ? _plan.fallbackNotice!.trim()
+              : '当前由本地规则结合你的训练记录与偏好生成今日安排。')
+        : null;
+
     final metaParts = <String>[
       '${_plan.estimatedMinutes} 分钟',
       '${_plan.exercises.length} 个动作',
       if (strengthSets > 0) '$strengthSets 组',
-      if (_activeConstraint != null) '已避开$_activeConstraint',
+      if (_activeConstraint != null) '关注部位 · $_activeConstraint',
       if (_plan.source == 'course_pack') '课程包',
-      if (_plan.source == 'local_fallback') '离线方案',
+      if (isLocalPlan) '本地规则',
     ];
 
     return Scaffold(
@@ -414,6 +430,7 @@ class _PlanScreenState extends State<PlanScreen> {
       ),
       body: SafeArea(
         top: false,
+        bottom: false,
         child: Column(
           children: [
             Expanded(
@@ -493,7 +510,7 @@ class _PlanScreenState extends State<PlanScreen> {
 
                   // "为什么这样排" Rationale Card
                   if (_plan.coachMessage.trim().isNotEmpty ||
-                      _plan.fallbackNotice != null) ...[
+                      provenanceNotice != null) ...[
                     const SizedBox(height: 22),
                     Container(
                       padding: const EdgeInsets.all(16),
@@ -515,21 +532,25 @@ class _PlanScreenState extends State<PlanScreen> {
                           ),
                           const SizedBox(height: 6),
                           if (_plan.coachMessage.trim().isNotEmpty)
-                            Text(
-                              _plan.coachMessage,
-                              style: TextStyle(
-                                color: c.textSecondary,
-                                fontSize: 13.5,
-                                height: 1.55,
+                            Semantics(
+                              container: true,
+                              liveRegion: true,
+                              child: Text(
+                                _plan.coachMessage,
+                                style: TextStyle(
+                                  color: c.textSecondary,
+                                  fontSize: 13.5,
+                                  height: 1.55,
+                                ),
                               ),
                             ),
-                          if (_plan.source == 'local_fallback' &&
-                              _plan.fallbackNotice != null) ...[
-                            const SizedBox(height: 6),
+                          if (provenanceNotice != null) ...[
+                            if (_plan.coachMessage.trim().isNotEmpty)
+                              const SizedBox(height: 6),
                             Text(
-                              _plan.fallbackNotice!,
+                              provenanceNotice,
                               style: TextStyle(
-                                color: c.amber,
+                                color: c.muted,
                                 fontSize: 12,
                                 height: 1.4,
                               ),
@@ -554,15 +575,16 @@ class _PlanScreenState extends State<PlanScreen> {
                           rawText: '今天轻松一点',
                         ),
                       ),
-                      _QuickPlanChip(
-                        label: '只有 25 分钟',
-                        enabled: !_adjusting,
-                        onTap: () => _adjust(
-                          type: 'shorten',
-                          remainingMinutes: 25,
-                          rawText: '临时只剩 25 分钟。',
+                      if (shortenTarget != null)
+                        _QuickPlanChip(
+                          label: '只有 $shortenTarget 分钟',
+                          enabled: !_adjusting,
+                          onTap: () => _adjust(
+                            type: 'shorten',
+                            remainingMinutes: shortenTarget,
+                            rawText: '临时只剩 $shortenTarget 分钟。',
+                          ),
                         ),
-                      ),
                       _QuickPlanChip(
                         label: hasCardio ? '取消有氧' : '＋ 有氧',
                         enabled: !_adjusting,
@@ -583,18 +605,20 @@ class _PlanScreenState extends State<PlanScreen> {
                 ],
               ),
             ),
-
-            // Bottom Primary CTA: Swipe OR Tap "滑动开始 →"
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
-              child: _SlideToStartButton(
-                label: '开始训练  →',
-                hint: '滑动或点击开始  →',
-                enabled: !_adjusting,
-                onTrigger: _startWorkout,
-              ),
-            ),
           ],
+        ),
+      ),
+      // Keep primary CTA in bottomNavigationBar so error SnackBars render above it.
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
+          child: _SlideToStartButton(
+            label: '开始训练  →',
+            hint: '滑动或点击开始  →',
+            enabled: !_adjusting,
+            onTrigger: _startWorkout,
+          ),
         ),
       ),
     );
@@ -706,7 +730,9 @@ class _PlanScreenState extends State<PlanScreen> {
       message =
           '已屏蔽 ${exerciseDisplayName(target.slug, fallbackName: target.name)}，后续不再为你规划';
     }
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _removeExercise(int index) {
@@ -1042,14 +1068,15 @@ class _TimelineExerciseRow extends StatelessWidget {
               ListTile(
                 leading: Icon(Icons.tune_rounded, color: c.textSecondary),
                 title: const Text('调整重量或组数'),
-                subtitle: Text(
-                  exercise.isCardio ? '只修改这个动作' : '会记住重量、组数和组间休息',
-                ),
+                subtitle: Text(exercise.isCardio ? '只修改这个动作' : '会记住重量、组数和组间休息'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _openAdjustment(context, sheetContext),
               ),
               ListTile(
-                leading: Icon(Icons.play_circle_outline_rounded, color: c.textSecondary),
+                leading: Icon(
+                  Icons.play_circle_outline_rounded,
+                  color: c.textSecondary,
+                ),
                 title: const Text('查看动作演示'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {

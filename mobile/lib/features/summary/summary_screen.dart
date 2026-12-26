@@ -154,7 +154,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
       if (hints.length >= 2) break;
     }
     if (profile.limitation != '暂无' && profile.limitation.isNotEmpty) {
-      hints.add('${profile.limitation}保护继续生效');
+      hints.add('已记录需留意的部位：${profile.limitation}');
     }
     if (mounted && hints.isNotEmpty) {
       setState(() => _nextPlanHints = hints);

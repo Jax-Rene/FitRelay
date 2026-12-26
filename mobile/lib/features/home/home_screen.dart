@@ -95,6 +95,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   CoachGreetingResult? _coachGreeting;
   String? _lastGreetingCacheKey;
   bool _greetingFetching = false;
+  int _healthLoadSeq = 0;
+  int _greetingSeq = 0;
   int _memoryCount = 0;
 
   late final EnvironmentService _environmentService =
@@ -265,19 +267,97 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  HealthSnapshot? get _authorizedHealthSnapshot {
+    final snapshot = _healthSnapshot;
+    if (snapshot == null || !snapshot.hasAnyData) return null;
+    if (widget.initialHealthSnapshot != null) return snapshot;
+    final status = _healthStatus;
+    if (status == null || !status.isAvailable || !status.granted) return null;
+    return snapshot;
+  }
+
+  bool get _isHealthPartial {
+    final status = _healthStatus;
+    return status != null &&
+        status.isAvailable &&
+        status.granted &&
+        !status.grantedAll;
+  }
+
+  String _healthSnapshotSignature(HealthSnapshot? snapshot) {
+    if (snapshot == null || !snapshot.hasAnyData) return 'none';
+    final sleepBucket = snapshot.sleep == null
+        ? 'ns'
+        : '${snapshot.sleep!.totalMinutes ~/ 60}';
+    return '${sleepBucket}_${snapshot.stepsToday ?? 'x'}_${snapshot.workoutsLast7DaysCount}_${snapshot.restingHeartRateBpm ?? 'x'}_${snapshot.activeCaloriesToday ?? 'x'}';
+  }
+
   Future<void> _loadHealthData() async {
     if (widget.initialHealthSnapshot != null) return;
-    final cached = await _healthService.cachedSummary();
-    if (mounted && cached != null && _healthSnapshot == null) {
-      setState(() => _healthSnapshot = cached);
+    final requestSeq = ++_healthLoadSeq;
+    final previousSig = _healthSnapshotSignature(_authorizedHealthSnapshot);
+    final previousStatus = _healthStatus;
+
+    HealthConnectStatus status;
+    try {
+      status = await _healthService.getStatus();
+    } catch (_) {
+      status = HealthConnectStatus.unavailable;
     }
-    final status = await _healthService.getStatus();
-    if (!mounted) return;
-    setState(() => _healthStatus = status);
-    if (!status.isAvailable || !status.granted) return;
-    final fresh = await _healthService.readRecentSummary();
-    if (mounted && fresh != null) {
-      setState(() => _healthSnapshot = fresh);
+    if (!mounted || requestSeq != _healthLoadSeq) return;
+
+    if (!status.isAvailable || !status.granted) {
+      final hadData = _healthSnapshot != null;
+      setState(() {
+        _healthStatus = status;
+        _healthSnapshot = null;
+        if (hadData) {
+          _coachGreeting = null;
+          _lastGreetingCacheKey = null;
+          _greetingSeq++;
+        }
+      });
+      if (hadData) {
+        unawaited(_refreshCoachGreeting());
+      }
+      return;
+    }
+
+    // Clear previous snapshot immediately if permissions narrowed so revoked
+    // metrics do not linger while fresh authorized metrics are fetched.
+    final narrowed = previousStatus?.grantedAll == true && !status.grantedAll;
+    setState(() {
+      _healthStatus = status;
+      if (narrowed) {
+        _healthSnapshot = null;
+        _coachGreeting = null;
+        _lastGreetingCacheKey = null;
+        _greetingSeq++;
+      }
+    });
+
+    HealthSnapshot? fresh;
+    try {
+      fresh = await _healthService.readRecentSummary();
+    } catch (_) {
+      fresh = null;
+    }
+    if (!mounted || requestSeq != _healthLoadSeq) return;
+
+    final nextSnapshot = (fresh != null && fresh.hasAnyData) ? fresh : null;
+    final nextSig = _healthSnapshotSignature(nextSnapshot);
+    final changed = previousSig != nextSig;
+    setState(() {
+      _healthStatus = status;
+      _healthSnapshot = nextSnapshot;
+      if (changed) {
+        _coachGreeting = null;
+        _lastGreetingCacheKey = null;
+        _greetingSeq++;
+      }
+    });
+    if (changed) {
+      unawaited(_refreshCoachGreeting());
     }
   }
 
@@ -285,7 +365,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     AppHaptics.selection();
     final granted = await _healthService.requestPermissions();
     if (!mounted) return;
-    if (!granted) {
+    await _loadHealthData();
+    if (!mounted) return;
+    if (!granted && _healthStatus?.granted != true) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text('尚未开启健康数据读取权限'),
@@ -295,28 +377,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
       );
-      return;
     }
-    await _loadHealthData();
   }
 
   Future<void> _refreshCoachGreeting() async {
-    if (_greetingFetching) return;
     final today = widget.date ?? DateTime.now();
     final latest = _records.firstOrNull;
     final hasToday = latest != null && _isSameDay(latest.completedAt, today);
     final bucket = today.hour ~/ 4;
-    final sleepMin = _healthSnapshot?.sleep?.totalMinutes;
-    final sleepBucket = sleepMin == null ? 'none' : '${sleepMin ~/ 60}';
+    final health = _authorizedHealthSnapshot;
+    final healthSig = _healthSnapshotSignature(health);
     final noteKey = latest?.selfNote?.trim() ?? '';
     final cacheKey =
-        '${today.year}-${today.month}-${today.day}_b${bucket}_${latest?.id ?? "none"}_${hasToday ? 1 : 0}_${sleepBucket}_${noteKey.hashCode}';
+        '${today.year}-${today.month}-${today.day}_b${bucket}_${latest?.id ?? "none"}_${hasToday ? 1 : 0}_${healthSig}_${noteKey.hashCode}';
 
-    if (_lastGreetingCacheKey == cacheKey && _coachGreeting != null) return;
+    if (_lastGreetingCacheKey == cacheKey &&
+        (_coachGreeting != null || _greetingFetching)) {
+      return;
+    }
+    final requestSeq = ++_greetingSeq;
     _lastGreetingCacheKey = cacheKey;
 
     final cached = await _store.loadCachedCoachGreeting(cacheKey);
-    if (cached != null && mounted) {
+    if (!mounted || requestSeq != _greetingSeq) return;
+    if (cached != null) {
       final parsed = CoachGreetingResult.fromJson(cached);
       if (parsed.greeting.isNotEmpty) {
         setState(() => _coachGreeting = parsed);
@@ -331,9 +415,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? null
           : today.difference(latest.completedAt).inDays.clamp(0, 365);
       final top = _topLiftFromRecord(latest);
-      final healthCtx = _healthSnapshot?.hasAnyData == true
-          ? _healthSnapshot!.toApiContext()
-          : null;
+      final healthCtx = health?.toApiContext();
       final lastWorkout = latest == null
           ? null
           : <String, dynamic>{
@@ -355,13 +437,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         healthContext: healthCtx,
         lastWorkout: lastWorkout,
       );
-      if (!mounted) return;
+      if (!mounted || requestSeq != _greetingSeq) return;
       setState(() => _coachGreeting = result);
       if (result.source == 'ai') {
         await _store.saveCachedCoachGreeting(cacheKey, result.toJson());
       }
     } finally {
-      _greetingFetching = false;
+      if (requestSeq == _greetingSeq) {
+        _greetingFetching = false;
+      }
     }
   }
 
@@ -387,10 +471,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final latest = _records.firstOrNull;
     final constraint =
         _profile.limitation != '暂无' && _profile.limitation.isNotEmpty
-        ? '${_profile.limitation}保护持续生效。'
+        ? '已记录需留意的部位：${_profile.limitation}。'
         : null;
-    final sleepLine = _healthSnapshot?.sleep != null
-        ? '昨晚睡眠 ${_healthSnapshot!.sleep!.formattedDuration}，已纳入强度估算。'
+    final health = _authorizedHealthSnapshot;
+    final sleepLine = health?.sleep != null
+        ? '昨晚睡眠 ${health!.sleep!.formattedDuration}，已纳入强度估算。'
         : null;
 
     if (latest == null) {
@@ -530,13 +615,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? rawTextOverride!.trim()
         : _composeEffectiveRawText(targetMinutes);
 
+    final authorizedHealth = _authorizedHealthSnapshot;
     setState(() => _loading = true);
     try {
       final result = await showPlanThinkingSheet(
         context,
         minutes: targetMinutes,
         energyLevel: _selectedEnergy,
-        healthSnapshot: _healthSnapshot,
+        healthSnapshot: authorizedHealth,
         recentWorkoutCount: _records.length,
         fallbackTask: () => _buildInstantLocalPlan(rawText, targetMinutes),
         task: () => _apiClient.generatePlanResult(
@@ -544,7 +630,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           overrideMinutes: targetMinutes,
           overrideEnergy: _selectedEnergy,
           avoidedFocus: _avoidedFocus.isEmpty ? null : _avoidedFocus.toList(),
-          healthSnapshot: _healthSnapshot,
+          healthSnapshot: authorizedHealth,
         ),
       );
       if (!mounted) return;
@@ -738,6 +824,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final displayPacks = usingCustomPacks
         ? _coursePacks.take(3).toList()
         : _starterPacks.take(3).toList();
+    final authorizedHealth = _authorizedHealthSnapshot;
+    final healthSummaryParts = <String>[
+      if (authorizedHealth?.sleep != null)
+        '睡眠 ${authorizedHealth!.sleep!.formattedDuration}',
+      if (authorizedHealth?.stepsToday != null)
+        '今日 ${authorizedHealth!.stepsToday} 步',
+      if (authorizedHealth != null &&
+          authorizedHealth.workoutsLast7DaysCount > 0)
+        '近 7 天运动 ${authorizedHealth.workoutsLast7DaysCount} 次',
+      if (authorizedHealth?.restingHeartRateBpm != null)
+        '静息心率 ${authorizedHealth!.restingHeartRateBpm} bpm',
+    ];
 
     return Scaffold(
       body: SafeArea(
@@ -785,15 +883,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                       ],
-                      if (_healthSnapshot?.hasAnyData == true) ...[
+                      if (healthSummaryParts.isNotEmpty) ...[
                         const SizedBox(height: 2),
                         Text(
-                          [
-                            if (_healthSnapshot!.sleep != null)
-                              '睡眠 ${_healthSnapshot!.sleep!.formattedDuration}',
-                            if (_healthSnapshot!.stepsToday != null)
-                              '今日 ${_healthSnapshot!.stepsToday} 步',
-                          ].join(' · '),
+                          healthSummaryParts.join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -802,7 +895,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             fontFeatures: AppTextStyles.tabular,
                           ),
                         ),
-                      ] else if (_healthStatus != null &&
+                      ],
+                      if (_healthStatus != null &&
                           _healthStatus!.isAvailable &&
                           !_healthStatus!.granted) ...[
                         const SizedBox(height: 2),
@@ -810,6 +904,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           onTap: _connectHealth,
                           child: Text(
                             '连接 Android 健康',
+                            style: TextStyle(
+                              color: c.accent,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ] else if (_isHealthPartial) ...[
+                        const SizedBox(height: 2),
+                        GestureDetector(
+                          onTap: _connectHealth,
+                          child: Text(
+                            '已开启部分健康权限 · 补充授权',
                             style: TextStyle(
                               color: c.accent,
                               fontSize: 11.5,
@@ -881,16 +988,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   const SizedBox(width: 8),
                   IconButton(
                     tooltip: '个人中心',
-                    onPressed: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute(
-                        builder: (_) => AccountScreen(
-                          onLogout: widget.onLogout ?? () async {},
-                          healthService: _healthService,
-                          updateService: _updateService,
-                          store: _store,
+                    onPressed: () async {
+                      await Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => AccountScreen(
+                            onLogout: widget.onLogout ?? () async {},
+                            healthService: _healthService,
+                            updateService: _updateService,
+                            store: _store,
+                          ),
                         ),
-                      ),
-                    ),
+                      );
+                      if (mounted) {
+                        unawaited(_loadHealthData());
+                      }
+                    },
                     icon: const Icon(Icons.person_outline_rounded, size: 22),
                   ),
                 ],
@@ -1278,7 +1390,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           hasTodayWorkout: false,
           daysSinceLastWorkout: daysSince,
           weather: _environment?.weatherLabel,
-          sleepMinutes: _healthSnapshot?.sleep?.totalMinutes,
+          sleepMinutes: _authorizedHealthSnapshot?.sleep?.totalMinutes,
           lastSelfNote: latest?.selfNote,
         );
     final showCompanionNote =

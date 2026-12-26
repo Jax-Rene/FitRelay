@@ -23,9 +23,10 @@ import (
 )
 
 type server struct {
-	db          *sql.DB
-	ai          aiClient
-	transcriber audioTranscriber
+	db             *sql.DB
+	ai             aiClient
+	transcriber    audioTranscriber
+	installLimiter installRateLimiter
 }
 
 type exerciseCapabilityInput struct {
@@ -302,7 +303,11 @@ func (s *server) appDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, apkPath)
 }
 
-func (s *server) demoStatus(w http.ResponseWriter, _ *http.Request) {
+func (s *server) demoStatus(w http.ResponseWriter, r *http.Request) {
+	if !isDemoInviteEnabled() {
+		http.NotFound(w, r)
+		return
+	}
 	var installations int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM installations`).Scan(&installations)
 	aiStatus := "确定性规则"
@@ -319,6 +324,11 @@ func (s *server) demoStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) install(w http.ResponseWriter, r *http.Request) {
+	if allowed, retryAfter := s.installLimiter.allow(installSourceKey(r), envInt("INSTALLATION_REQUESTS_PER_HOUR", defaultInstallRequestsPerHour)); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "验证请求过于频繁，请稍后再试。", "", true)
+		return
+	}
 	var request struct {
 		InviteCode string `json:"invite_code"`
 		Platform   string `json:"platform"`
@@ -329,6 +339,11 @@ func (s *server) install(w http.ResponseWriter, r *http.Request) {
 	}
 	inviteCode := strings.TrimSpace(request.InviteCode)
 	if inviteCode == "" || strings.TrimSpace(request.AppVersion) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_installation", "API Key 无效或格式不正确。", "", false)
+		return
+	}
+	codeHash := tokenHash(inviteCode)
+	if !isDemoInviteEnabled() && isDemoInviteCodeHash(codeHash) {
 		writeError(w, http.StatusBadRequest, "invalid_installation", "API Key 无效或格式不正确。", "", false)
 		return
 	}
@@ -345,7 +360,7 @@ func (s *server) install(w http.ResponseWriter, r *http.Request) {
 	var expiresAt, revokedAt sql.NullInt64
 	err = tx.QueryRow(
 		`SELECT id, max_activations, activation_count, expires_at_ms, revoked_at_ms FROM invite_codes WHERE code_hash=?`,
-		tokenHash(inviteCode),
+		codeHash,
 	).Scan(&inviteID, &maxActivations, &activationCount, &expiresAt, &revokedAt)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_installation", "API Key 无效或格式不正确。", "", false)
@@ -516,13 +531,13 @@ func (s *server) summary(w http.ResponseWriter, r *http.Request) {
 			}
 			s.recordAIRun(r, request.RequestID, "summaries", "succeeded", time.Since(started))
 			writeJSON(w, http.StatusOK, map[string]any{
-				"request_id":       request.RequestID,
-				"headline":         generated.Headline,
-				"factual_message":  generated.FactualMessage,
-				"grounded_facts":   generated.GroundedFacts,
-				"coach_comment":    comment,
+				"request_id":        request.RequestID,
+				"headline":          generated.Headline,
+				"factual_message":   generated.FactualMessage,
+				"grounded_facts":    generated.GroundedFacts,
+				"coach_comment":     comment,
 				"memory_candidates": []any{},
-				"source":           "ai",
+				"source":            "ai",
 			})
 			return
 		}
@@ -530,13 +545,13 @@ func (s *server) summary(w http.ResponseWriter, r *http.Request) {
 		s.recordAIRun(r, request.RequestID, "summaries", "fallback", time.Since(started))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"request_id":       request.RequestID,
-		"headline":         headline,
-		"factual_message":  fact,
-		"grounded_facts":   []string{fact},
-		"coach_comment":    fallbackComment,
+		"request_id":        request.RequestID,
+		"headline":          headline,
+		"factual_message":   fact,
+		"grounded_facts":    []string{fact},
+		"coach_comment":     fallbackComment,
 		"memory_candidates": []any{},
-		"source":           "deterministic_fallback",
+		"source":            "deterministic_fallback",
 	})
 }
 
@@ -1099,17 +1114,73 @@ func deterministicPlan(minutes int) map[string]any {
 	return map[string]any{"plan_id": "plan_" + randomToken(10), "title": "恢复型全身力量 + 有氧", "session_type": "recovery_full_body", "goal_summary": "重新覆盖主要肌群，找回动作节奏，不做补偿性加量。", "coach_message": "今天把强度留在还有约 3 次余力，动作稳定优先。", "estimated_minutes": estimatedMinutes, "intensity_guidance": "每组保留约 3 次余力；动作稳定优先。", "exercises": all[:count]}
 }
 
-func (s *server) authenticateRequestWithOwner(w http.ResponseWriter, r *http.Request) (string, string, bool) {
-	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if strings.TrimSpace(token) == "" {
-		token = strings.TrimSpace(r.URL.Query().Get("token"))
+const (
+	demoInviteCode    = "EARLY-ACCESS-001"
+	demoInviteEnvFlag = "ALLOW_DEMO_INVITE"
+)
+
+func isDemoInviteEnabled() bool {
+	if os.Getenv(demoInviteEnvFlag) != "true" {
+		return false
 	}
-	if token == "" {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "缺少访问凭证。", "", false)
+	for _, key := range []string{"APP_ENV", "GO_ENV", "ENV"} {
+		switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+		case "prod", "production":
+			return false
+		}
+	}
+	return true
+}
+
+func isDemoInviteCodeHash(hash string) bool {
+	return strings.EqualFold(strings.TrimSpace(hash), tokenHash(demoInviteCode))
+}
+
+func extractBearerToken(r *http.Request) (token string, present bool, valid bool) {
+	headers := r.Header.Values("Authorization")
+	if len(headers) == 0 {
+		return "", false, false
+	}
+	if len(headers) > 1 {
+		return "", true, false
+	}
+	header := strings.TrimSpace(headers[0])
+	if header == "" {
+		return "", false, false
+	}
+	scheme, rest, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", true, false
+	}
+	tok := strings.TrimSpace(rest)
+	if tok == "" || strings.ContainsAny(tok, " \t\r\n") {
+		return "", true, false
+	}
+	return tok, true, true
+}
+
+func (s *server) authenticateRequestWithOwner(w http.ResponseWriter, r *http.Request) (string, string, bool) {
+	token, present, valid := extractBearerToken(r)
+	if !valid {
+		msg := "缺少访问凭证。"
+		if present {
+			msg = "访问凭证格式无效。"
+		}
+		writeError(w, http.StatusUnauthorized, "unauthorized", msg, "", false)
 		return "", "", false
 	}
-	var id, inviteCodeID string
-	if err := s.db.QueryRow(`SELECT id, COALESCE(invite_code_id, '') FROM installations WHERE token_hash=? AND status='active'`, tokenHash(token)).Scan(&id, &inviteCodeID); err != nil {
+	var id, inviteCodeID, inviteCodeHash string
+	if err := s.db.QueryRow(
+		`SELECT i.id, ic.id, ic.code_hash
+		 FROM installations i
+		 INNER JOIN invite_codes ic ON ic.id = i.invite_code_id
+		 WHERE i.token_hash=? AND i.status='active' AND ic.revoked_at_ms IS NULL`,
+		tokenHash(token),
+	).Scan(&id, &inviteCodeID, &inviteCodeHash); err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "访问凭证无效。", "", false)
+		return "", "", false
+	}
+	if !isDemoInviteEnabled() && isDemoInviteCodeHash(inviteCodeHash) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "访问凭证无效。", "", false)
 		return "", "", false
 	}
@@ -1322,7 +1393,15 @@ func migrate(db *sql.DB) error {
 
 func seedInviteCodes(db *sql.DB) error {
 	now := time.Now().UnixMilli()
-	codes := []string{env("DEFAULT_INVITE_CODE", "EARLY-ACCESS-001")}
+	allowDemo := isDemoInviteEnabled()
+
+	var codes []string
+	if allowDemo {
+		codes = append(codes, demoInviteCode)
+	}
+	if defaultCode := strings.TrimSpace(os.Getenv("DEFAULT_INVITE_CODE")); defaultCode != "" {
+		codes = append(codes, defaultCode)
+	}
 	if extra := strings.TrimSpace(os.Getenv("INVITE_CODES")); extra != "" {
 		for _, part := range strings.Split(extra, ",") {
 			trimmed := strings.TrimSpace(part)
@@ -1332,28 +1411,34 @@ func seedInviteCodes(db *sql.DB) error {
 		}
 	}
 	for _, code := range codes {
+		codeHash := tokenHash(code)
+		if !allowDemo && isDemoInviteCodeHash(codeHash) {
+			continue
+		}
 		_, err := db.Exec(
 			`INSERT OR IGNORE INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms)
 			 VALUES(?,?,?,10000,0,?,?)`,
-			"inv_"+tokenHash(code)[:12], tokenHash(code), "seeded", now, now,
+			"inv_"+codeHash[:12], codeHash, "seeded", now, now,
 		)
 		if err != nil {
 			return fmt.Errorf("seed invite code: %w", err)
 		}
 	}
-	// Precomputed SHA-256 hashes of personal access keys (never store plaintext keys in git).
-	hashes := []string{
-		"535fbbe70562ece8938093a0a498d45ca865f94255a35b1b77581f11742908f7",
-	}
+
+	// Only seed explicitly configured key hashes; existing DB rows remain usable untouched.
+	var hashes []string
 	if extraHashes := strings.TrimSpace(os.Getenv("INVITE_CODE_HASHES")); extraHashes != "" {
 		for _, part := range strings.Split(extraHashes, ",") {
 			h := strings.ToLower(strings.TrimSpace(part))
-			if len(h) == 64 {
+			if len(h) == 64 && isValidHex(h) {
 				hashes = append(hashes, h)
 			}
 		}
 	}
 	for _, h := range hashes {
+		if !allowDemo && isDemoInviteCodeHash(h) {
+			continue
+		}
 		_, err := db.Exec(
 			`INSERT OR IGNORE INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms)
 			 VALUES(?,?,?,10000,0,?,?)`,
@@ -1364,6 +1449,11 @@ func seedInviteCodes(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func isValidHex(s string) bool {
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func ensureColumn(db *sql.DB, table, name, definition string) error {

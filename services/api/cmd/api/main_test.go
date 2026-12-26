@@ -19,31 +19,45 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func testServer(t *testing.T) (*server, http.Handler) {
+const testInviteCode = "TEST-INVITE-001"
+
+func newTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	if err := migrate(db); err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+func seedInviteForTest(t *testing.T, db *sql.DB, code string) {
+	t.Helper()
+	now := time.Now().UnixMilli()
+	h := tokenHash(code)
+	if _, err := db.Exec(
+		`INSERT OR IGNORE INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms)
+		 VALUES(?,?,?,10000,0,?,?)`,
+		"inv_"+h[:12], h, "test", now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testServer(t *testing.T) (*server, http.Handler) {
+	t.Helper()
+	db := newTestDB(t)
+	seedInviteForTest(t, db, testInviteCode)
 	s := &server{db: db}
 	return s, s.routes()
 }
 
 func installForTest(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	install := httptest.NewRecorder()
-	handler.ServeHTTP(install, httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"EARLY-ACCESS-001","platform":"android","app_version":"0.1.0"}`)))
-	if install.Code != http.StatusCreated {
-		t.Fatalf("install status=%d body=%s", install.Code, install.Body.String())
-	}
-	var credentials map[string]string
-	if err := json.Unmarshal(install.Body.Bytes(), &credentials); err != nil {
-		t.Fatal(err)
-	}
-	return credentials["access_token"]
+	return installWithCode(t, handler, testInviteCode)
 }
 
 func deepSeekStub(t *testing.T, content string, inspect func(chatCompletionRequest, *http.Request)) (*httptest.Server, *deepSeekClient) {
@@ -80,7 +94,7 @@ func TestHealthInstallationAndPlan(t *testing.T) {
 		t.Fatalf("health status=%d", health.Code)
 	}
 
-	installBody := bytes.NewBufferString(`{"invite_code":"EARLY-ACCESS-001","platform":"android","app_version":"0.1.0"}`)
+	installBody := bytes.NewBufferString(`{"invite_code":"` + testInviteCode + `","platform":"android","app_version":"0.1.0"}`)
 	install := httptest.NewRecorder()
 	handler.ServeHTTP(install, httptest.NewRequest(http.MethodPost, "/v1/installations", installBody))
 	if install.Code != http.StatusCreated {
@@ -146,7 +160,7 @@ func TestDeterministicPlanUsesCanonicalDemoMetrics(t *testing.T) {
 func TestAdjustmentAndSummary(t *testing.T) {
 	_, handler := testServer(t)
 	install := httptest.NewRecorder()
-	handler.ServeHTTP(install, httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"EARLY-ACCESS-001","platform":"android","app_version":"0.1.0"}`)))
+	handler.ServeHTTP(install, httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"`+testInviteCode+`","platform":"android","app_version":"0.1.0"}`)))
 	var credentials map[string]string
 	if err := json.Unmarshal(install.Body.Bytes(), &credentials); err != nil {
 		t.Fatal(err)
@@ -638,25 +652,37 @@ func TestAIClientSelectionFromEnv(t *testing.T) {
 }
 
 func TestInviteCodeHashSeeding(t *testing.T) {
+	t.Setenv("ALLOW_DEMO_INVITE", "")
+	t.Setenv("DEFAULT_INVITE_CODE", "")
+	t.Setenv("INVITE_CODES", "")
 	customHash := tokenHash("CUSTOM-KEY-XYZ")
 	t.Setenv("INVITE_CODE_HASHES", customHash)
-	s, handler := testServer(t)
+	db := newTestDB(t)
+	s := &server{db: db}
+	handler := s.routes()
 
-	// Verify custom hash from env allows installation.
+	// Verify custom hash from env allows installation with stable inv_h_ ID.
 	okReq := httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"CUSTOM-KEY-XYZ","platform":"android","app_version":"0.3.0"}`))
 	okResp := httptest.NewRecorder()
 	handler.ServeHTTP(okResp, okReq)
 	if okResp.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for hashed env key, got %d body=%s", okResp.Code, okResp.Body.String())
 	}
+	var seededID string
+	if err := s.db.QueryRow(`SELECT id FROM invite_codes WHERE code_hash=?`, customHash).Scan(&seededID); err != nil {
+		t.Fatal(err)
+	}
+	if seededID != "inv_h_"+customHash[:12] {
+		t.Fatalf("seeded id=%q want=%q", seededID, "inv_h_"+customHash[:12])
+	}
 
-	// Verify seeded personal key hash row is present in SQLite.
+	// Verify legacy personal key hash is NOT seeded by default on a brand-new DB.
 	var count int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM invite_codes WHERE code_hash=?`, "535fbbe70562ece8938093a0a498d45ca865f94255a35b1b77581f11742908f7").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Fatalf("expected seeded personal key hash row, got count=%d", count)
+	if count != 0 {
+		t.Fatalf("expected personal key hash not seeded by default on brand-new DB, got count=%d", count)
 	}
 
 	// Verify wrong API key returns 400 with clear message.
@@ -878,8 +904,8 @@ func TestLiveTranscribeWebSocketBridge(t *testing.T) {
 	defer apiServer.Close()
 
 	token := installForTest(t, handler)
-	clientURL := "ws" + strings.TrimPrefix(apiServer.URL, "http") + "/v1/coach/transcribe/live?token=" + token
-	conn, _, err := websocket.DefaultDialer.Dial(clientURL, nil)
+	clientURL := "ws" + strings.TrimPrefix(apiServer.URL, "http") + "/v1/coach/transcribe/live"
+	conn, _, err := websocket.DefaultDialer.Dial(clientURL, http.Header{"Authorization": []string{"Bearer " + token}})
 	if err != nil {
 		t.Fatalf("dial live ws: %v", err)
 	}
@@ -1193,9 +1219,9 @@ func TestCoursePacksCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tokenA1 := installWithCode(t, handler, "EARLY-ACCESS-001")
-	tokenA2 := installWithCode(t, handler, "EARLY-ACCESS-001") // Same API key, new device/reinstall
-	tokenB := installWithCode(t, handler, "OTHER-KEY-002")     // Different API key
+	tokenA1 := installWithCode(t, handler, testInviteCode)
+	tokenA2 := installWithCode(t, handler, testInviteCode) // Same API key, new device/reinstall
+	tokenB := installWithCode(t, handler, "OTHER-KEY-002") // Different API key
 
 	// Validation: empty name rejected
 	badReq := httptest.NewRequest(http.MethodPut, "/v1/course-packs/p_bad", bytes.NewBufferString(`{"name":"  ","exercises":[{"exercise_slug":"leg_press","sets":4}]}`))
@@ -1287,8 +1313,8 @@ func TestExercisePresetsCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tokenA1 := installWithCode(t, handler, "EARLY-ACCESS-001")
-	tokenA2 := installWithCode(t, handler, "EARLY-ACCESS-001")
+	tokenA1 := installWithCode(t, handler, testInviteCode)
+	tokenA2 := installWithCode(t, handler, testInviteCode)
 	tokenB := installWithCode(t, handler, "OTHER-KEY-PRESET")
 
 	// Partial merge: save load first, then sets
@@ -1414,7 +1440,7 @@ func TestExercisePresetsCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
 
 func TestCoachGreetingAndSummaryCommentary(t *testing.T) {
 	_, handler := testServer(t)
-	token := installWithCode(t, handler, "EARLY-ACCESS-001")
+	token := installWithCode(t, handler, testInviteCode)
 
 	// Late-night fallback greeting
 	nightReq := httptest.NewRequest(http.MethodPost, "/v1/coach/greeting", bytes.NewBufferString(`{
@@ -1481,8 +1507,8 @@ func TestCoachGreetingAndSummaryCommentary(t *testing.T) {
 
 func TestCoachChatPersistenceAndMemoryExtraction(t *testing.T) {
 	s, handler := testServer(t)
-	tokenA := installWithCode(t, handler, "EARLY-ACCESS-001")
-	tokenA2 := installWithCode(t, handler, "EARLY-ACCESS-001")
+	tokenA := installWithCode(t, handler, testInviteCode)
+	tokenA2 := installWithCode(t, handler, testInviteCode)
 	_, _ = s.db.Exec(`INSERT INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms) VALUES(?,?,?,100,0,1,1)`, "inv_other_kimo", tokenHash("OTHER-KIMO-CODE"), "other")
 	tokenB := installWithCode(t, handler, "OTHER-KIMO-CODE")
 
@@ -1634,7 +1660,7 @@ func TestCoachChatWithAIAndDeduplication(t *testing.T) {
 
 	s, handler := testServer(t)
 	s.ai = client
-	token := installWithCode(t, handler, "EARLY-ACCESS-001")
+	token := installWithCode(t, handler, testInviteCode)
 
 	// Seed an existing memory via client_memories.
 	req := httptest.NewRequest(http.MethodPost, "/v1/coach/chat", bytes.NewBufferString(`{
@@ -1664,5 +1690,306 @@ func TestCoachChatWithAIAndDeduplication(t *testing.T) {
 	}
 	if len(out.Memories) != 2 {
 		t.Fatalf("expected 2 total memories (1 seeded + 1 new), got %+v", out.Memories)
+	}
+}
+
+func TestDemoInviteDisabledByDefaultAndRequiresExactEnvOptIn(t *testing.T) {
+	t.Run("brand-new DB seeds no invites and rejects demo key", func(t *testing.T) {
+		t.Setenv("ALLOW_DEMO_INVITE", "")
+		t.Setenv("DEFAULT_INVITE_CODE", "")
+		t.Setenv("INVITE_CODES", "")
+		t.Setenv("INVITE_CODE_HASHES", "")
+
+		db := newTestDB(t)
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM invite_codes`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("expected 0 seeded invite codes on brand-new DB, got %d", count)
+		}
+
+		handler := (&server{db: db}).routes()
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"EARLY-ACCESS-001","platform":"android","app_version":"0.3.0"}`)))
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for demo key by default, got %d body=%s", resp.Code, resp.Body.String())
+		}
+	})
+
+	for _, badOptIn := range []string{"1", "TRUE", "yes", "false", "true "} {
+		t.Run("non-exact opt-in rejected: "+badOptIn, func(t *testing.T) {
+			t.Setenv("ALLOW_DEMO_INVITE", badOptIn)
+			t.Setenv("DEFAULT_INVITE_CODE", "EARLY-ACCESS-001")
+			t.Setenv("INVITE_CODES", "EARLY-ACCESS-001")
+			t.Setenv("INVITE_CODE_HASHES", tokenHash("EARLY-ACCESS-001"))
+
+			db := newTestDB(t)
+			var count int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM invite_codes WHERE code_hash=?`, tokenHash("EARLY-ACCESS-001")).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 {
+				t.Fatalf("expected demo invite not seeded for ALLOW_DEMO_INVITE=%q, got count=%d", badOptIn, count)
+			}
+		})
+	}
+
+	t.Run("exact ALLOW_DEMO_INVITE=true enables demo invite with stable ID", func(t *testing.T) {
+		t.Setenv("APP_ENV", "development")
+		t.Setenv("ALLOW_DEMO_INVITE", "true")
+		t.Setenv("DEFAULT_INVITE_CODE", "")
+		t.Setenv("INVITE_CODES", "")
+		t.Setenv("INVITE_CODE_HASHES", "")
+
+		db := newTestDB(t)
+		var id string
+		if err := db.QueryRow(`SELECT id FROM invite_codes WHERE code_hash=?`, tokenHash("EARLY-ACCESS-001")).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		wantID := "inv_" + tokenHash("EARLY-ACCESS-001")[:12]
+		if id != wantID {
+			t.Fatalf("demo invite id=%q want=%q", id, wantID)
+		}
+
+		handler := (&server{db: db}).routes()
+		token := installWithCode(t, handler, "EARLY-ACCESS-001")
+		req := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("expected 200 with explicit demo opt-in, got %d body=%s", resp.Code, resp.Body.String())
+		}
+	})
+}
+
+func TestExistingDBDisablesDemoNonDestructivelyAndPreservesLegitimateRows(t *testing.T) {
+	// Simulate an existing DB that previously had demo invite, personal key hash,
+	// and a configured non-demo invite with active installations and owned data.
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("ALLOW_DEMO_INVITE", "true")
+	t.Setenv("DEFAULT_INVITE_CODE", "PROD-CONFIGURED-KEY")
+	t.Setenv("INVITE_CODES", "")
+	t.Setenv("INVITE_CODE_HASHES", "")
+
+	db := newTestDB(t)
+	s := &server{db: db}
+	handler := s.routes()
+
+	// Seed pre-existing personal hash row and an active installation under it.
+	now := time.Now().UnixMilli()
+	personalHash := "535fbbe70562ece8938093a0a498d45ca865f94255a35b1b77581f11742908f7"
+	personalInviteID := "inv_h_" + personalHash[:12]
+	personalToken := "existing-personal-access-token-1234567890"
+	if _, err := db.Exec(
+		`INSERT INTO invite_codes(id, code_hash, label, max_activations, activation_count, created_at_ms, updated_at_ms)
+		 VALUES(?,?,?,10000,1,?,?)`,
+		personalInviteID, personalHash, "key", now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO installations(id, token_hash, invite_code_id, status, app_platform, app_version, created_at_ms, last_seen_at_ms)
+		 VALUES(?,?,?,?,?,?,?,?)`,
+		"ins_personal_legacy", tokenHash(personalToken), personalInviteID, "active", "android", "0.3.0", now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	demoToken := installWithCode(t, handler, "EARLY-ACCESS-001")
+	configuredToken := installWithCode(t, handler, "PROD-CONFIGURED-KEY")
+
+	// Save one course pack for each owner.
+	for _, item := range []struct {
+		token string
+		id    string
+		name  string
+	}{
+		{demoToken, "pack_demo", "演示课程包"},
+		{personalToken, "pack_personal", "个人课程包"},
+		{configuredToken, "pack_prod", "正式课程包"},
+	} {
+		req := httptest.NewRequest(http.MethodPut, "/v1/course-packs/"+item.id, bytes.NewBufferString(`{"name":"`+item.name+`","exercises":[{"exercise_slug":"leg_press","sets":4}]}`))
+		req.Header.Set("Authorization", "Bearer "+item.token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("seed pack %s failed: %d body=%s", item.id, resp.Code, resp.Body.String())
+		}
+	}
+
+	// Restart in production mode (no ALLOW_DEMO_INVITE, no DEFAULT_INVITE_CODE).
+	t.Setenv("ALLOW_DEMO_INVITE", "")
+	t.Setenv("DEFAULT_INVITE_CODE", "")
+	if err := migrate(db); err != nil {
+		t.Fatalf("migrate on existing DB failed: %v", err)
+	}
+
+	// Non-destructive check: demo invite, installation, and owned data rows remain untouched.
+	demoInviteID := "inv_" + tokenHash("EARLY-ACCESS-001")[:12]
+	var demoOwnerCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM course_packs WHERE owner_key=? AND id='pack_demo'`, demoInviteID).Scan(&demoOwnerCount); err != nil {
+		t.Fatal(err)
+	}
+	if demoOwnerCount != 1 {
+		t.Fatalf("expected demo course_pack row preserved without deletion/reassignment, got count=%d", demoOwnerCount)
+	}
+
+	// Demo invite cannot create new installations and existing demo token is rejected.
+	demoInstallResp := httptest.NewRecorder()
+	handler.ServeHTTP(demoInstallResp, httptest.NewRequest(http.MethodPost, "/v1/installations", bytes.NewBufferString(`{"invite_code":"EARLY-ACCESS-001","platform":"android","app_version":"0.3.0"}`)))
+	if demoInstallResp.Code != http.StatusBadRequest {
+		t.Fatalf("expected existing DB demo install rejected with 400, got %d body=%s", demoInstallResp.Code, demoInstallResp.Body.String())
+	}
+
+	demoUseReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	demoUseReq.Header.Set("Authorization", "Bearer "+demoToken)
+	demoUseResp := httptest.NewRecorder()
+	handler.ServeHTTP(demoUseResp, demoUseReq)
+	if demoUseResp.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old demo installation token rejected with 401, got %d body=%s", demoUseResp.Code, demoUseResp.Body.String())
+	}
+
+	// Existing personal hash installation remains usable and sees its data under stable owner_key.
+	personalReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	personalReq.Header.Set("Authorization", "Bearer "+personalToken)
+	personalResp := httptest.NewRecorder()
+	handler.ServeHTTP(personalResp, personalReq)
+	if personalResp.Code != http.StatusOK || !bytes.Contains(personalResp.Body.Bytes(), []byte("个人课程包")) {
+		t.Fatalf("expected existing personal installation preserved, got %d body=%s", personalResp.Code, personalResp.Body.String())
+	}
+
+	// Previously configured non-demo install remains usable and retains ID stability on new activations.
+	prodReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	prodReq.Header.Set("Authorization", "Bearer "+configuredToken)
+	prodResp := httptest.NewRecorder()
+	handler.ServeHTTP(prodResp, prodReq)
+	if prodResp.Code != http.StatusOK || !bytes.Contains(prodResp.Body.Bytes(), []byte("正式课程包")) {
+		t.Fatalf("expected configured non-demo install preserved, got %d body=%s", prodResp.Code, prodResp.Body.String())
+	}
+	configuredToken2 := installWithCode(t, handler, "PROD-CONFIGURED-KEY")
+	prodReq2 := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	prodReq2.Header.Set("Authorization", "Bearer "+configuredToken2)
+	prodResp2 := httptest.NewRecorder()
+	handler.ServeHTTP(prodResp2, prodReq2)
+	if prodResp2.Code != http.StatusOK || !bytes.Contains(prodResp2.Body.Bytes(), []byte("正式课程包")) {
+		t.Fatalf("expected new install on configured key to share stable owner_key, got %d body=%s", prodResp2.Code, prodResp2.Body.String())
+	}
+
+	// Re-enabling exact dev opt-in restores demo access to its preserved data without migration loss.
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("ALLOW_DEMO_INVITE", "true")
+	demoOptInReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	demoOptInReq.Header.Set("Authorization", "Bearer "+demoToken)
+	demoOptInResp := httptest.NewRecorder()
+	handler.ServeHTTP(demoOptInResp, demoOptInReq)
+	if demoOptInResp.Code != http.StatusOK || !bytes.Contains(demoOptInResp.Body.Bytes(), []byte("演示课程包")) {
+		t.Fatalf("expected demo token to access preserved pack when ALLOW_DEMO_INVITE=true, got %d body=%s", demoOptInResp.Code, demoOptInResp.Body.String())
+	}
+}
+
+func TestAuthRequiresStrictBearerHeaderRejectsQueryTokenAndRevocations(t *testing.T) {
+	s, handler := testServer(t)
+	token := installForTest(t, handler)
+
+	// Query token must be rejected on regular HTTP endpoints.
+	queryReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs?token="+token, nil)
+	queryResp := httptest.NewRecorder()
+	handler.ServeHTTP(queryResp, queryReq)
+	if queryResp.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for HTTP query token, got %d body=%s", queryResp.Code, queryResp.Body.String())
+	}
+
+	// Query token must also be rejected on live voice WebSocket endpoint.
+	apiServer := httptest.NewServer(handler)
+	defer apiServer.Close()
+	wsQueryURL := "ws" + strings.TrimPrefix(apiServer.URL, "http") + "/v1/coach/transcribe/live?token=" + token
+	_, wsResp, wsErr := websocket.DefaultDialer.Dial(wsQueryURL, nil)
+	if wsErr == nil || wsResp == nil || wsResp.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if wsResp != nil {
+			status = wsResp.StatusCode
+		}
+		t.Fatalf("expected 401 rejecting live WS query token, got status=%d err=%v", status, wsErr)
+	}
+
+	// Malformed Authorization headers must be rejected.
+	malformed := []struct {
+		name    string
+		headers []string
+	}{
+		{"raw token without Bearer", []string{token}},
+		{"basic scheme", []string{"Basic " + token}},
+		{"bearer without token", []string{"Bearer"}},
+		{"bearer with spaces only", []string{"Bearer   "}},
+		{"bearer with extra segment", []string{"Bearer " + token + " extra"}},
+		{"bearer tab separator", []string{"Bearer\t" + token}},
+		{"duplicate authorization headers", []string{"Bearer " + token, "Bearer " + token}},
+	}
+	for _, tc := range malformed {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+			for _, h := range tc.headers {
+				req.Header.Add("Authorization", h)
+			}
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401 for %s, got %d body=%s", tc.name, resp.Code, resp.Body.String())
+			}
+		})
+	}
+
+	// Revoked installation must be rejected.
+	revokedInstToken := installForTest(t, handler)
+	if _, err := s.db.Exec(`UPDATE installations SET status='revoked' WHERE token_hash=?`, tokenHash(revokedInstToken)); err != nil {
+		t.Fatal(err)
+	}
+	revokedInstReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	revokedInstReq.Header.Set("Authorization", "Bearer "+revokedInstToken)
+	revokedInstResp := httptest.NewRecorder()
+	handler.ServeHTTP(revokedInstResp, revokedInstReq)
+	if revokedInstResp.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked installation, got %d body=%s", revokedInstResp.Code, revokedInstResp.Body.String())
+	}
+
+	// Orphaned installation without invite_code_id must be rejected.
+	orphanToken := "orphan-token-without-invite-1234567890"
+	now := time.Now().UnixMilli()
+	if _, err := s.db.Exec(
+		`INSERT INTO installations(id, token_hash, invite_code_id, status, app_platform, app_version, created_at_ms, last_seen_at_ms)
+		 VALUES(?,?,NULL,'active','android','0.3.0',?,?)`,
+		"ins_orphan", tokenHash(orphanToken), now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	orphanReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	orphanReq.Header.Set("Authorization", "Bearer "+orphanToken)
+	orphanResp := httptest.NewRecorder()
+	handler.ServeHTTP(orphanResp, orphanReq)
+	if orphanResp.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for orphaned installation, got %d body=%s", orphanResp.Code, orphanResp.Body.String())
+	}
+
+	// Revoking the invite must immediately reject existing active installations on HTTP and WS.
+	if _, err := s.db.Exec(`UPDATE invite_codes SET revoked_at_ms=? WHERE code_hash=?`, now, tokenHash(testInviteCode)); err != nil {
+		t.Fatal(err)
+	}
+	revokedInviteReq := httptest.NewRequest(http.MethodGet, "/v1/course-packs", nil)
+	revokedInviteReq.Header.Set("Authorization", "Bearer "+token)
+	revokedInviteResp := httptest.NewRecorder()
+	handler.ServeHTTP(revokedInviteResp, revokedInviteReq)
+	if revokedInviteResp.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after invite revoked, got %d body=%s", revokedInviteResp.Code, revokedInviteResp.Body.String())
+	}
+	wsHeaderURL := "ws" + strings.TrimPrefix(apiServer.URL, "http") + "/v1/coach/transcribe/live"
+	_, wsRevokedResp, wsRevokedErr := websocket.DefaultDialer.Dial(wsHeaderURL, http.Header{"Authorization": []string{"Bearer " + token}})
+	if wsRevokedErr == nil || wsRevokedResp == nil || wsRevokedResp.StatusCode != http.StatusUnauthorized {
+		status := 0
+		if wsRevokedResp != nil {
+			status = wsRevokedResp.StatusCode
+		}
+		t.Fatalf("expected 401 on live WS after invite revoked, got status=%d err=%v", status, wsRevokedErr)
 	}
 }

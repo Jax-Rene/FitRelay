@@ -9,10 +9,14 @@ import '../services/voice_input_service.dart';
 import '../theme/app_theme.dart';
 import 'voice_wave_view.dart';
 
+typedef LiveWebSocketConnector =
+    Future<WebSocket> Function(Uri uri, Map<String, String> headers);
+
 Future<String?> showVoiceRecordSheet(
   BuildContext context, {
   ApiClient? apiClient,
   VoiceInputService? voiceService,
+  LiveWebSocketConnector? webSocketConnector,
   String prompt = '说说今天的时间和身体状态',
 }) {
   return showModalBottomSheet<String>(
@@ -23,6 +27,7 @@ Future<String?> showVoiceRecordSheet(
     builder: (context) => _VoiceRecordSheet(
       apiClient: apiClient ?? ApiClient(),
       voiceService: voiceService ?? const MethodChannelVoiceInputService(),
+      webSocketConnector: webSocketConnector,
       prompt: prompt,
     ),
   );
@@ -35,10 +40,12 @@ class _VoiceRecordSheet extends StatefulWidget {
     required this.apiClient,
     required this.voiceService,
     required this.prompt,
+    this.webSocketConnector,
   });
 
   final ApiClient apiClient;
   final VoiceInputService voiceService;
+  final LiveWebSocketConnector? webSocketConnector;
   final String prompt;
 
   @override
@@ -60,6 +67,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
   // Real-time Gemini Live WebSocket streaming state
   WebSocket? _liveSocket;
   StreamSubscription<dynamic>? _wsSub;
+  int _sessionSeq = 0;
   bool _liveReady = false;
   bool _liveFailed = false;
   String _finalTranscript = '';
@@ -74,6 +82,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
 
   @override
   void dispose() {
+    _sessionSeq++;
     _elapsedTimer?.cancel();
     _audioSub?.cancel();
     _wsSub?.cancel();
@@ -87,24 +96,35 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
     super.dispose();
   }
 
-  Future<void> _connectLiveSocket() async {
+  Future<void> _connectLiveSocket(int sessionSeq) async {
     try {
       final token = await widget.apiClient.authToken().timeout(
         const Duration(seconds: 5),
       );
-      if (!mounted || _phase != _VoicePhase.recording) return;
-      final uri = widget.apiClient.liveTranscribeWebSocketUri(token);
-      final socket = await WebSocket.connect(uri.toString()).timeout(
+      if (!mounted ||
+          _phase != _VoicePhase.recording ||
+          sessionSeq != _sessionSeq) {
+        return;
+      }
+      final uri = widget.apiClient.liveTranscribeWebSocketUri();
+      final headers = widget.apiClient.liveTranscribeWebSocketHeaders(token);
+      final connect =
+          widget.webSocketConnector ??
+          (Uri target, Map<String, String> hdrs) =>
+              WebSocket.connect(target.toString(), headers: hdrs);
+      final socket = await connect(uri, headers).timeout(
         const Duration(seconds: 6),
       );
-      if (!mounted || _phase != _VoicePhase.recording) {
+      if (!mounted ||
+          _phase != _VoicePhase.recording ||
+          sessionSeq != _sessionSeq) {
         await socket.close();
         return;
       }
       _liveSocket = socket;
       _wsSub = socket.listen(
         (event) {
-          if (!mounted || event is! String) return;
+          if (!mounted || sessionSeq != _sessionSeq || event is! String) return;
           try {
             final msg = jsonDecode(event) as Map<String, dynamic>;
             final type = msg['type'] as String?;
@@ -138,7 +158,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
           } catch (_) {}
         },
         onError: (_) {
-          if (!mounted) return;
+          if (!mounted || sessionSeq != _sessionSeq) return;
           setState(() {
             _liveReady = false;
             _liveFailed = true;
@@ -149,7 +169,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
           }
         },
         onDone: () {
-          if (!mounted) return;
+          if (!mounted || sessionSeq != _sessionSeq) return;
           setState(() => _liveReady = false);
           if (_finalDoneCompleter != null &&
               !_finalDoneCompleter!.isCompleted) {
@@ -158,7 +178,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
         },
       );
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || sessionSeq != _sessionSeq) return;
       setState(() {
         _liveReady = false;
         _liveFailed = true;
@@ -167,6 +187,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
   }
 
   Future<void> _start() async {
+    final sessionSeq = ++_sessionSeq;
     _audioSub?.cancel();
     _wsSub?.cancel();
     _liveSocket?.close();
@@ -186,7 +207,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
 
     try {
       await widget.voiceService.startRecording();
-      if (!mounted) {
+      if (!mounted || sessionSeq != _sessionSeq) {
         await widget.voiceService.cancelRecording();
         return;
       }
@@ -208,7 +229,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
       });
 
       // Kick off live streaming WebSocket connection in parallel (non-blocking).
-      unawaited(_connectLiveSocket());
+      unawaited(_connectLiveSocket(sessionSeq));
 
       _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted) return;
@@ -283,6 +304,7 @@ class _VoiceRecordSheetState extends State<_VoiceRecordSheet> {
   }
 
   Future<void> _cancel() async {
+    _sessionSeq++;
     _elapsedTimer?.cancel();
     _audioSub?.cancel();
     _audioLevel.value = 0.0;

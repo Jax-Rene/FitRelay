@@ -1,7 +1,6 @@
 import 'dart:convert';
 
-import 'package:shared_preferences/shared_preferences.dart';
-
+import '../services/account_preferences.dart';
 import 'workout_plan.dart';
 
 enum SetEffort {
@@ -449,8 +448,8 @@ class WorkoutRecord {
 class WorkoutHistoryStore {
   static const _recordsKey = 'workout_records_v1';
 
-  Future<List<WorkoutRecord>> load() async {
-    final preferences = await SharedPreferences.getInstance();
+  Future<List<WorkoutRecord>> load({AccountPreferences? accountPrefs}) async {
+    final preferences = accountPrefs ?? await AccountPreferences.resolve();
     final records = <WorkoutRecord>[];
     for (final raw in preferences.getStringList(_recordsKey) ?? const []) {
       try {
@@ -467,10 +466,15 @@ class WorkoutHistoryStore {
     return records;
   }
 
-  Future<void> save(WorkoutRecord record) async {
+  Future<void> save(
+    WorkoutRecord record, {
+    AccountPreferences? accountPrefs,
+  }) async {
     if (record.completedSets <= 0 || record.durationSeconds <= 0) return;
-    final preferences = await SharedPreferences.getInstance();
-    final records = await load();
+    final preferences = accountPrefs ?? await AccountPreferences.resolve();
+    if (!preferences.canWrite || !preferences.isStillActive()) return;
+    final records = await load(accountPrefs: preferences);
+    if (!preferences.isStillActive()) return;
     final updated = [
       record,
       ...records.where((item) => item.id != record.id),
@@ -487,9 +491,13 @@ class WorkoutHistoryStore {
     );
   }
 
-  Future<void> delete(String id) async {
-    final preferences = await SharedPreferences.getInstance();
-    final remaining = (await load()).where((item) => item.id != id).toList();
+  Future<void> delete(String id, {AccountPreferences? accountPrefs}) async {
+    final preferences = accountPrefs ?? await AccountPreferences.resolve();
+    if (!preferences.canWrite || !preferences.isStillActive()) return;
+    final remaining = (await load(accountPrefs: preferences))
+        .where((item) => item.id != id)
+        .toList();
+    if (!preferences.isStillActive()) return;
     await preferences.setStringList(
       _recordsKey,
       remaining.map((item) => jsonEncode(item.toJson())).toList(),
@@ -509,8 +517,9 @@ class WorkoutHistoryStore {
     }
   }
 
-  Future<void> migrateLegacyRecord() async {
-    final preferences = await SharedPreferences.getInstance();
+  Future<void> migrateLegacyRecord({AccountPreferences? accountPrefs}) async {
+    final preferences = accountPrefs ?? await AccountPreferences.resolve();
+    if (!preferences.canWrite || !preferences.isStillActive()) return;
     if ((preferences.getStringList(_recordsKey) ?? const []).isNotEmpty) return;
     final sets = preferences.getInt('last_completed_sets');
     final seconds = preferences.getInt('last_duration_seconds');
@@ -524,6 +533,7 @@ class WorkoutHistoryStore {
         completedSets: sets,
         completedSetsByExercise: const {},
       ),
+      accountPrefs: preferences,
     );
   }
 }

@@ -14,6 +14,7 @@ import '../models/training_intent.dart';
 import '../models/user_profile.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
+import 'account_preferences.dart';
 import 'training_remote_sync.dart';
 
 class FitRelayStore {
@@ -46,12 +47,14 @@ class FitRelayStore {
   final WorkoutHistoryStore _historyStore = WorkoutHistoryStore();
   TrainingRemoteSync? _remoteSync;
   final Map<String, Timer> _presetSyncTimers = {};
+  final Map<String, AccountPreferences> _presetSyncScopes = {};
   final ValueNotifier<bool> lastSyncSucceeded = ValueNotifier<bool>(false);
   bool lastMutationSynced = false;
-  bool _syncing = false;
+  int? _activeSyncRunId;
+  int _syncRunSeq = 0;
 
   bool get hasRemoteSync => _remoteSync != null;
-  bool get isSyncing => _syncing;
+  bool get isSyncing => _activeSyncRunId != null;
 
   void attachRemoteSync(TrainingRemoteSync? sync) {
     _remoteSync = sync;
@@ -62,18 +65,28 @@ class FitRelayStore {
       timer.cancel();
     }
     _presetSyncTimers.clear();
+    _presetSyncScopes.clear();
   }
 
-  Future<Set<String>> _readStringSet(
-    SharedPreferences prefs,
-    String key,
-  ) async => (prefs.getStringList(key) ?? const []).toSet();
+  /// Cancels pending timers and invalidates any in-flight sync run on account
+  /// switch or logout without deleting persisted per-account data.
+  void handleAccountSwitch() {
+    cancelPendingSyncTimers();
+    _activeSyncRunId = null;
+    lastSyncSucceeded.value = false;
+    lastMutationSynced = false;
+    revision.value++;
+  }
+
+  Set<String> _readStringSet(AccountPreferences prefs, String key) =>
+      (prefs.getStringList(key) ?? const []).toSet();
 
   Future<void> _writeStringSet(
-    SharedPreferences prefs,
+    AccountPreferences prefs,
     String key,
     Set<String> values,
   ) async {
+    if (!prefs.isStillActive()) return;
     if (values.isEmpty) {
       await prefs.remove(key);
     } else {
@@ -83,7 +96,7 @@ class FitRelayStore {
   }
 
   Future<UserProfile> loadProfile() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
     final birthdayMs = prefs.getInt('profile_birthday_ms');
     final note = prefs.getString('profile_note')?.trim();
     return UserProfile(
@@ -102,7 +115,8 @@ class FitRelayStore {
   }
 
   Future<void> saveProfile(UserProfile profile) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await Future.wait([
       prefs.setString('profile_sex', profile.sex),
       prefs.setInt(
@@ -119,8 +133,7 @@ class FitRelayStore {
     ]);
   }
 
-  Future<List<CoachMemory>> loadMemories() async {
-    final prefs = await SharedPreferences.getInstance();
+  List<CoachMemory> _loadMemoriesFrom(AccountPreferences prefs) {
     final result = <CoachMemory>[];
     for (final raw in prefs.getStringList(_memoriesKey) ?? const []) {
       try {
@@ -137,39 +150,47 @@ class FitRelayStore {
     return result;
   }
 
+  Future<List<CoachMemory>> loadMemories() async {
+    final prefs = await AccountPreferences.resolve();
+    return _loadMemoriesFrom(prefs);
+  }
+
   Future<List<CoachMemory>> confirmedMemories() async {
     final all = await loadMemories();
     return all.where((item) => item.status == 'confirmed').toList();
   }
 
   Future<void> saveMemory(CoachMemory memory) async {
-    final prefs = await SharedPreferences.getInstance();
-    final current = await loadMemories();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    final current = _loadMemoriesFrom(prefs);
     final updated = [
       memory,
       ...current.where((item) => item.id != memory.id),
     ].map((item) => jsonEncode(item.toJson())).toList();
     await prefs.setStringList(_memoriesKey, updated);
 
-    final deleted = await _readStringSet(prefs, _deletedMemoriesKey);
+    final deleted = _readStringSet(prefs, _deletedMemoriesKey);
     deleted.remove(memory.id);
     await _writeStringSet(prefs, _deletedMemoriesKey, deleted);
 
-    final dirty = await _readStringSet(prefs, _dirtyMemoriesKey);
+    final dirty = _readStringSet(prefs, _dirtyMemoriesKey);
     dirty.add(memory.id);
     await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
     revision.value++;
 
     final remote = _remoteSync;
-    if (remote is CoachRemoteSync) {
+    if (remote is CoachRemoteSync && prefs.canSync) {
       final coachRemote = remote as CoachRemoteSync;
       unawaited(() async {
         try {
+          if (!prefs.isStillActive(rawPrefs)) return;
           await coachRemote.upsertCoachMemory(memory);
-          final p = await SharedPreferences.getInstance();
-          final nextDirty = await _readStringSet(p, _dirtyMemoriesKey);
+          if (!prefs.isStillActive(rawPrefs)) return;
+          final nextDirty = _readStringSet(prefs, _dirtyMemoriesKey);
           nextDirty.remove(memory.id);
-          await _writeStringSet(p, _dirtyMemoriesKey, nextDirty);
+          await _writeStringSet(prefs, _dirtyMemoriesKey, nextDirty);
         } catch (_) {
           // Keep marked dirty for retry on next sync.
         }
@@ -178,33 +199,36 @@ class FitRelayStore {
   }
 
   Future<void> deleteMemory(String id) async {
-    final prefs = await SharedPreferences.getInstance();
-    final current = await loadMemories();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    final current = _loadMemoriesFrom(prefs);
     final updated = current
         .where((item) => item.id != id)
         .map((item) => jsonEncode(item.toJson()))
         .toList();
     await prefs.setStringList(_memoriesKey, updated);
 
-    final dirty = await _readStringSet(prefs, _dirtyMemoriesKey);
+    final dirty = _readStringSet(prefs, _dirtyMemoriesKey);
     dirty.remove(id);
     await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
 
-    final deleted = await _readStringSet(prefs, _deletedMemoriesKey);
+    final deleted = _readStringSet(prefs, _deletedMemoriesKey);
     deleted.add(id);
     await _writeStringSet(prefs, _deletedMemoriesKey, deleted);
     revision.value++;
 
     final remote = _remoteSync;
-    if (remote is CoachRemoteSync) {
+    if (remote is CoachRemoteSync && prefs.canSync) {
       final coachRemote = remote as CoachRemoteSync;
       unawaited(() async {
         try {
+          if (!prefs.isStillActive(rawPrefs)) return;
           await coachRemote.deleteCoachMemory(id);
-          final p = await SharedPreferences.getInstance();
-          final nextDeleted = await _readStringSet(p, _deletedMemoriesKey);
+          if (!prefs.isStillActive(rawPrefs)) return;
+          final nextDeleted = _readStringSet(prefs, _deletedMemoriesKey);
           nextDeleted.remove(id);
-          await _writeStringSet(p, _deletedMemoriesKey, nextDeleted);
+          await _writeStringSet(prefs, _deletedMemoriesKey, nextDeleted);
         } catch (_) {
           // Keep marked deleted for retry on next sync.
         }
@@ -212,8 +236,7 @@ class FitRelayStore {
     }
   }
 
-  Future<List<CoachChatMessage>> loadChatMessages() async {
-    final prefs = await SharedPreferences.getInstance();
+  List<CoachChatMessage> _loadChatMessagesFrom(AccountPreferences prefs) {
     final result = <CoachChatMessage>[];
     for (final raw in prefs.getStringList(_chatMessagesKey) ?? const []) {
       try {
@@ -230,8 +253,16 @@ class FitRelayStore {
     return result;
   }
 
-  Future<void> saveChatMessages(List<CoachChatMessage> messages) async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<List<CoachChatMessage>> loadChatMessages() async {
+    final prefs = await AccountPreferences.resolve();
+    return _loadChatMessagesFrom(prefs);
+  }
+
+  Future<void> _saveChatMessagesTo(
+    AccountPreferences prefs,
+    List<CoachChatMessage> messages,
+  ) async {
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     final sorted = [...messages]
       ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
     final capped = sorted.length > 120
@@ -244,25 +275,41 @@ class FitRelayStore {
     revision.value++;
   }
 
-  Future<void> appendChatMessages(List<CoachChatMessage> incoming) async {
-    if (incoming.isEmpty) return;
-    final current = await loadChatMessages();
+  Future<void> saveChatMessages(List<CoachChatMessage> messages) async {
+    final prefs = await AccountPreferences.resolve();
+    await _saveChatMessagesTo(prefs, messages);
+  }
+
+  Future<void> _appendChatMessagesTo(
+    AccountPreferences prefs,
+    List<CoachChatMessage> incoming,
+  ) async {
+    if (incoming.isEmpty || !prefs.canWrite || !prefs.isStillActive()) return;
+    final current = _loadChatMessagesFrom(prefs);
     final byId = <String, CoachChatMessage>{
       for (final m in current) m.id: m,
     };
     for (final m in incoming) {
       byId[m.id] = m;
     }
-    await saveChatMessages(byId.values.toList());
+    await _saveChatMessagesTo(prefs, byId.values.toList());
+  }
+
+  Future<void> appendChatMessages(List<CoachChatMessage> incoming) async {
+    if (incoming.isEmpty) return;
+    final prefs = await AccountPreferences.resolve();
+    await _appendChatMessagesTo(prefs, incoming);
   }
 
   Future<void> clearChatMessages({bool syncRemote = true}) async {
-    final prefs = await SharedPreferences.getInstance();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
     await prefs.remove(_chatMessagesKey);
     revision.value++;
-    if (syncRemote) {
+    if (syncRemote && prefs.canSync) {
       final remote = _remoteSync;
-      if (remote is CoachRemoteSync) {
+      if (remote is CoachRemoteSync && prefs.isStillActive(rawPrefs)) {
         try {
           await (remote as CoachRemoteSync).clearCoachChat();
         } catch (_) {}
@@ -275,11 +322,14 @@ class FitRelayStore {
       .replaceAll(RegExp(r'[\s，。！？、；：,.!?;:]+'), '')
       .trim();
 
-  Future<void> mergeMemoriesFromServer(List<CoachMemory> remoteMemories) async {
-    final prefs = await SharedPreferences.getInstance();
-    final dirty = await _readStringSet(prefs, _dirtyMemoriesKey);
-    final deleted = await _readStringSet(prefs, _deletedMemoriesKey);
-    final local = await loadMemories();
+  Future<void> _mergeMemoriesFromServerInto(
+    AccountPreferences prefs,
+    List<CoachMemory> remoteMemories,
+  ) async {
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
+    final dirty = _readStringSet(prefs, _dirtyMemoriesKey);
+    final deleted = _readStringSet(prefs, _deletedMemoriesKey);
+    final local = _loadMemoriesFrom(prefs);
 
     final byId = <String, CoachMemory>{};
     final seenContents = <String>{};
@@ -302,6 +352,7 @@ class FitRelayStore {
     }
     final merged = byId.values.toList()
       ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+    if (!prefs.isStillActive()) return;
     await prefs.setStringList(
       _memoriesKey,
       merged.map((m) => jsonEncode(m.toJson())).toList(),
@@ -309,26 +360,42 @@ class FitRelayStore {
     revision.value++;
   }
 
-  Future<bool> syncCoachDataWithRemote() async {
+  Future<void> mergeMemoriesFromServer(List<CoachMemory> remoteMemories) async {
+    final prefs = await AccountPreferences.resolve();
+    await _mergeMemoriesFromServerInto(prefs, remoteMemories);
+  }
+
+  Future<bool> syncCoachDataWithRemote() => _syncCoachDataWithRemote();
+
+  Future<bool> _syncCoachDataWithRemote({
+    AccountPreferences? expectedScope,
+  }) async {
     final remote = _remoteSync;
     if (remote is! CoachRemoteSync) return false;
     final coachRemote = remote as CoachRemoteSync;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final dirty = await _readStringSet(prefs, _dirtyMemoriesKey);
-      final deleted = await _readStringSet(prefs, _deletedMemoriesKey);
-      final localMemories = await loadMemories();
+      final rawPrefs = await SharedPreferences.getInstance();
+      final prefs = expectedScope ?? await AccountPreferences.resolve(rawPrefs);
+      if (!prefs.canSync || !prefs.isStillActive(rawPrefs)) return false;
+
+      final dirty = _readStringSet(prefs, _dirtyMemoriesKey);
+      final deleted = _readStringSet(prefs, _deletedMemoriesKey);
+      final localMemories = _loadMemoriesFrom(prefs);
 
       for (final id in deleted.toList()) {
+        if (!prefs.isStillActive(rawPrefs)) return false;
         try {
           await coachRemote.deleteCoachMemory(id);
+          if (!prefs.isStillActive(rawPrefs)) return false;
           deleted.remove(id);
         } catch (_) {}
       }
+      if (!prefs.isStillActive(rawPrefs)) return false;
       await _writeStringSet(prefs, _deletedMemoriesKey, deleted);
 
       final localById = {for (final m in localMemories) m.id: m};
       for (final id in dirty.toList()) {
+        if (!prefs.isStillActive(rawPrefs)) return false;
         final mem = localById[id];
         if (mem == null) {
           dirty.remove(id);
@@ -336,15 +403,20 @@ class FitRelayStore {
         }
         try {
           await coachRemote.upsertCoachMemory(mem);
+          if (!prefs.isStillActive(rawPrefs)) return false;
           dirty.remove(id);
         } catch (_) {}
       }
+      if (!prefs.isStillActive(rawPrefs)) return false;
       await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
 
+      if (!prefs.isStillActive(rawPrefs)) return false;
       final remoteData = await coachRemote.fetchCoachChat(limit: 60);
-      await mergeMemoriesFromServer(remoteData.memories);
+      if (!prefs.isStillActive(rawPrefs)) return false;
+      await _mergeMemoriesFromServerInto(prefs, remoteData.memories);
+      if (!prefs.isStillActive(rawPrefs)) return false;
       if (remoteData.messages.isNotEmpty) {
-        await appendChatMessages(remoteData.messages);
+        await _appendChatMessagesTo(prefs, remoteData.messages);
       }
       return true;
     } catch (_) {
@@ -394,7 +466,7 @@ class FitRelayStore {
   }
 
   Future<TrainingIntent?> loadLastIntent() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
     final raw = prefs.getString(_lastIntentKey);
     if (raw == null || raw.isEmpty) return null;
     try {
@@ -407,12 +479,13 @@ class FitRelayStore {
   }
 
   Future<void> saveLastIntent(TrainingIntent intent) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await prefs.setString(_lastIntentKey, jsonEncode(intent.toJson()));
   }
 
   Future<ActiveWorkoutSession?> loadActiveSession() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
     final raw = prefs.getString(_activeSessionKey);
     if (raw == null || raw.isEmpty) return null;
     try {
@@ -427,12 +500,14 @@ class FitRelayStore {
   }
 
   Future<void> saveActiveSession(ActiveWorkoutSession session) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await prefs.setString(_activeSessionKey, jsonEncode(session.toJson()));
   }
 
   Future<void> clearActiveSession() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await prefs.remove(_activeSessionKey);
     revision.value++;
   }
@@ -441,7 +516,8 @@ class FitRelayStore {
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   Future<void> saveTodayCachedPlan(WorkoutPlan plan, {DateTime? now}) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     final day = _dayStamp(now ?? DateTime.now());
     await prefs.setString(
       _todayCachedPlanKey,
@@ -451,7 +527,7 @@ class FitRelayStore {
   }
 
   Future<WorkoutPlan?> loadTodayCachedPlan({DateTime? now}) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
     final raw = prefs.getString(_todayCachedPlanKey);
     if (raw == null || raw.isEmpty) return null;
     try {
@@ -470,18 +546,20 @@ class FitRelayStore {
   }
 
   Future<void> clearTodayCachedPlan() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await prefs.remove(_todayCachedPlanKey);
     revision.value++;
   }
 
   Future<bool> loadWeatherSyncEnabled() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
     return prefs.getBool(_weatherSyncEnabledKey) ?? false;
   }
 
   Future<void> saveWeatherSyncEnabled(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await prefs.setBool(_weatherSyncEnabledKey, enabled);
     revision.value++;
   }
@@ -497,8 +575,9 @@ class FitRelayStore {
   }
 
   Future<List<WorkoutRecord>> loadRecords() async {
-    await _historyStore.migrateLegacyRecord();
-    return _historyStore.load();
+    final prefs = await AccountPreferences.resolve();
+    await _historyStore.migrateLegacyRecord(accountPrefs: prefs);
+    return _historyStore.load(accountPrefs: prefs);
   }
 
   Future<void> updateRecordSummary({
@@ -509,7 +588,9 @@ class FitRelayStore {
     String? selfNote,
     String? coachComment,
   }) async {
-    final records = await _historyStore.load();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
+    final records = await _historyStore.load(accountPrefs: prefs);
     final index = records.indexWhere((r) => r.id == recordId);
     if (index < 0) return;
     final updated = records[index].copyWith(
@@ -519,14 +600,14 @@ class FitRelayStore {
       selfNote: selfNote,
       coachComment: coachComment,
     );
-    await _historyStore.save(updated);
+    await _historyStore.save(updated, accountPrefs: prefs);
     revision.value++;
   }
 
   Future<Map<String, dynamic>?> loadCachedCoachGreeting(
     String cacheKey,
   ) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
     final raw = prefs.getString(_coachGreetingCacheKey);
     if (raw == null || raw.isEmpty) return null;
     try {
@@ -544,7 +625,8 @@ class FitRelayStore {
     String cacheKey,
     Map<String, dynamic> data,
   ) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await prefs.setString(
       _coachGreetingCacheKey,
       jsonEncode({...data, 'cache_key': cacheKey}),
@@ -552,12 +634,14 @@ class FitRelayStore {
   }
 
   Future<void> clearCachedCoachGreeting() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await prefs.remove(_coachGreetingCacheKey);
   }
 
-  Future<Map<String, ExerciseCapability>> loadCapabilities() async {
-    final prefs = await SharedPreferences.getInstance();
+  Map<String, ExerciseCapability> _loadCapabilitiesFrom(
+    AccountPreferences prefs,
+  ) {
     final raw = prefs.getString(_capabilitiesKey);
     if (raw == null || raw.isEmpty) return {};
     try {
@@ -578,8 +662,13 @@ class FitRelayStore {
     }
   }
 
+  Future<Map<String, ExerciseCapability>> loadCapabilities() async {
+    final prefs = await AccountPreferences.resolve();
+    return _loadCapabilitiesFrom(prefs);
+  }
+
   Future<List<MuscleState>> loadMuscleStates() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
     final raw = prefs.getString(_muscleStatesKey);
     if (raw == null || raw.isEmpty) return const [];
     try {
@@ -605,8 +694,9 @@ class FitRelayStore {
     await prefs.setBool(_restTickSoundEnabledKey, enabled);
   }
 
-  Future<Map<String, ExerciseTrainingPreset>> loadExercisePresets() async {
-    final prefs = await SharedPreferences.getInstance();
+  Map<String, ExerciseTrainingPreset> _loadExercisePresetsFrom(
+    AccountPreferences prefs,
+  ) {
     final raw = prefs.getString(_exercisePresetsKey);
     if (raw == null || raw.isEmpty) return {};
     try {
@@ -639,6 +729,11 @@ class FitRelayStore {
     }
   }
 
+  Future<Map<String, ExerciseTrainingPreset>> loadExercisePresets() async {
+    final prefs = await AccountPreferences.resolve();
+    return _loadExercisePresetsFrom(prefs);
+  }
+
   Future<ExerciseTrainingPreset?> saveExercisePreset({
     required String slug,
     double? loadKg,
@@ -650,8 +745,10 @@ class FitRelayStore {
   }) async {
     final trimmedSlug = slug.trim();
     if (trimmedSlug.isEmpty || isCardioExercise(trimmedSlug)) return null;
-    final prefs = await SharedPreferences.getInstance();
-    final currentMap = await loadExercisePresets();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return null;
+    final currentMap = _loadExercisePresetsFrom(prefs);
     final existing = currentMap[trimmedSlug];
 
     final double? nextLoadKg = clearLoadKg
@@ -685,36 +782,44 @@ class FitRelayStore {
       jsonEncode(currentMap.map((k, v) => MapEntry(k, v.toJson()))),
     );
     if (saved != null) {
-      final deleted = await _readStringSet(prefs, _deletedPresetsKey);
+      final deleted = _readStringSet(prefs, _deletedPresetsKey);
       deleted.remove(trimmedSlug);
       await _writeStringSet(prefs, _deletedPresetsKey, deleted);
-      final dirty = await _readStringSet(prefs, _dirtyPresetsKey);
+      final dirty = _readStringSet(prefs, _dirtyPresetsKey);
       dirty.add(trimmedSlug);
       await _writeStringSet(prefs, _dirtyPresetsKey, dirty);
-      _schedulePresetSync(trimmedSlug);
+      _schedulePresetSync(trimmedSlug, prefs);
     }
     revision.value++;
     return saved;
   }
 
-  void _schedulePresetSync(String slug) {
+  void _schedulePresetSync(String slug, AccountPreferences accountPrefs) {
     final remote = _remoteSync;
-    if (remote == null) return;
+    if (remote == null || !accountPrefs.canSync) return;
     _presetSyncTimers.remove(slug)?.cancel();
+    _presetSyncScopes[slug] = accountPrefs;
     _presetSyncTimers[slug] = Timer(const Duration(milliseconds: 600), () {
       _presetSyncTimers.remove(slug);
-      unawaited(_pushPresetToRemote(slug));
+      final scope = _presetSyncScopes.remove(slug) ?? accountPrefs;
+      unawaited(_pushPresetToRemote(slug, expectedScope: scope));
     });
   }
 
-  Future<bool> _pushPresetToRemote(String slug) async {
+  Future<bool> _pushPresetToRemote(
+    String slug, {
+    AccountPreferences? expectedScope,
+  }) async {
     final remote = _remoteSync;
     if (remote == null) return false;
-    final prefs = await SharedPreferences.getInstance();
-    final map = await loadExercisePresets();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = expectedScope ?? await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canSync || !prefs.isStillActive(rawPrefs)) return false;
+    final map = _loadExercisePresetsFrom(prefs);
     final preset = map[slug];
     if (preset == null) return false;
     try {
+      if (!prefs.isStillActive(rawPrefs)) return false;
       await remote.upsertExercisePreset(
         slug,
         loadKg: preset.loadKg,
@@ -722,22 +827,28 @@ class FitRelayStore {
         restSeconds: preset.restSeconds,
         updatedAtMs: preset.updatedAtMs,
       );
-      final dirty = await _readStringSet(prefs, _dirtyPresetsKey);
+      if (!prefs.isStillActive(rawPrefs)) return false;
+      final dirty = _readStringSet(prefs, _dirtyPresetsKey);
       dirty.remove(slug);
       await _writeStringSet(prefs, _dirtyPresetsKey, dirty);
       lastSyncSucceeded.value = true;
       return true;
     } catch (_) {
-      lastSyncSucceeded.value = false;
+      if (prefs.isStillActive(rawPrefs)) {
+        lastSyncSucceeded.value = false;
+      }
       return false;
     }
   }
 
   Future<void> flushPendingPresetSyncs() async {
-    final pendingSlugs = _presetSyncTimers.keys.toList();
+    final pendingEntries = <String, AccountPreferences?>{
+      for (final slug in _presetSyncTimers.keys)
+        slug: _presetSyncScopes[slug],
+    };
     cancelPendingSyncTimers();
-    for (final slug in pendingSlugs) {
-      await _pushPresetToRemote(slug);
+    for (final entry in pendingEntries.entries) {
+      await _pushPresetToRemote(entry.key, expectedScope: entry.value);
     }
   }
 
@@ -745,37 +856,42 @@ class FitRelayStore {
     final trimmedSlug = slug.trim();
     if (trimmedSlug.isEmpty) return;
     _presetSyncTimers.remove(trimmedSlug)?.cancel();
-    final prefs = await SharedPreferences.getInstance();
-    final currentMap = await loadExercisePresets();
+    _presetSyncScopes.remove(trimmedSlug);
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    final currentMap = _loadExercisePresetsFrom(prefs);
     currentMap.remove(trimmedSlug);
     await prefs.setString(
       _exercisePresetsKey,
       jsonEncode(currentMap.map((k, v) => MapEntry(k, v.toJson()))),
     );
-    final dirty = await _readStringSet(prefs, _dirtyPresetsKey);
+    final dirty = _readStringSet(prefs, _dirtyPresetsKey);
     dirty.remove(trimmedSlug);
     await _writeStringSet(prefs, _dirtyPresetsKey, dirty);
-    final deleted = await _readStringSet(prefs, _deletedPresetsKey);
+    final deleted = _readStringSet(prefs, _deletedPresetsKey);
     deleted.add(trimmedSlug);
     await _writeStringSet(prefs, _deletedPresetsKey, deleted);
     revision.value++;
 
     final remote = _remoteSync;
-    if (remote != null) {
+    if (remote != null && prefs.canSync && prefs.isStillActive(rawPrefs)) {
       try {
         await remote.deleteExercisePreset(trimmedSlug);
-        final nextDeleted = await _readStringSet(prefs, _deletedPresetsKey);
+        if (!prefs.isStillActive(rawPrefs)) return;
+        final nextDeleted = _readStringSet(prefs, _deletedPresetsKey);
         nextDeleted.remove(trimmedSlug);
         await _writeStringSet(prefs, _deletedPresetsKey, nextDeleted);
         lastSyncSucceeded.value = true;
       } catch (_) {
-        lastSyncSucceeded.value = false;
+        if (prefs.isStillActive(rawPrefs)) {
+          lastSyncSucceeded.value = false;
+        }
       }
     }
   }
 
-  Future<List<WorkoutCoursePack>> loadCoursePacks() async {
-    final prefs = await SharedPreferences.getInstance();
+  List<WorkoutCoursePack> _loadCoursePacksFrom(AccountPreferences prefs) {
     final result = <WorkoutCoursePack>[];
     for (final raw in prefs.getStringList(_coursePacksKey) ?? const []) {
       try {
@@ -799,35 +915,45 @@ class FitRelayStore {
     return result;
   }
 
+  Future<List<WorkoutCoursePack>> loadCoursePacks() async {
+    final prefs = await AccountPreferences.resolve();
+    return _loadCoursePacksFrom(prefs);
+  }
+
   Future<WorkoutCoursePack> saveCoursePack(WorkoutCoursePack pack) async {
-    final prefs = await SharedPreferences.getInstance();
-    final current = await loadCoursePacks();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
     final saved = pack.copyWith(isBuiltIn: false);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return saved;
+    final current = _loadCoursePacksFrom(prefs);
     final updated = [
       saved,
       ...current.where((item) => item.id != saved.id),
     ].map((item) => jsonEncode(item.toJson())).toList();
     await prefs.setStringList(_coursePacksKey, updated);
 
-    final deleted = await _readStringSet(prefs, _deletedCoursePacksKey);
+    final deleted = _readStringSet(prefs, _deletedCoursePacksKey);
     deleted.remove(saved.id);
     await _writeStringSet(prefs, _deletedCoursePacksKey, deleted);
-    final dirty = await _readStringSet(prefs, _dirtyCoursePacksKey);
+    final dirty = _readStringSet(prefs, _dirtyCoursePacksKey);
     dirty.add(saved.id);
     await _writeStringSet(prefs, _dirtyCoursePacksKey, dirty);
 
     lastMutationSynced = false;
     final remote = _remoteSync;
-    if (remote != null) {
+    if (remote != null && prefs.canSync && prefs.isStillActive(rawPrefs)) {
       try {
         await remote.upsertCoursePack(saved);
-        final nextDirty = await _readStringSet(prefs, _dirtyCoursePacksKey);
+        if (!prefs.isStillActive(rawPrefs)) return saved;
+        final nextDirty = _readStringSet(prefs, _dirtyCoursePacksKey);
         nextDirty.remove(saved.id);
         await _writeStringSet(prefs, _dirtyCoursePacksKey, nextDirty);
         lastMutationSynced = true;
         lastSyncSucceeded.value = true;
       } catch (_) {
-        lastSyncSucceeded.value = false;
+        if (prefs.isStillActive(rawPrefs)) {
+          lastSyncSucceeded.value = false;
+        }
       }
     }
     revision.value++;
@@ -837,8 +963,10 @@ class FitRelayStore {
   Future<WorkoutCoursePack?> renameCoursePack(String id, String newName) async {
     final trimmed = newName.trim();
     if (trimmed.isEmpty) return null;
-    final prefs = await SharedPreferences.getInstance();
-    final current = await loadCoursePacks();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return null;
+    final current = _loadCoursePacksFrom(prefs);
     final index = current.indexWhere((item) => item.id == id);
     if (index < 0) return null;
     final renamed = current[index].copyWith(
@@ -850,25 +978,29 @@ class FitRelayStore {
       _coursePacksKey,
       current.map((item) => jsonEncode(item.toJson())).toList(),
     );
-    final dirty = await _readStringSet(prefs, _dirtyCoursePacksKey);
+    final dirty = _readStringSet(prefs, _dirtyCoursePacksKey);
     dirty.add(id);
     await _writeStringSet(prefs, _dirtyCoursePacksKey, dirty);
 
     lastMutationSynced = false;
     final remote = _remoteSync;
-    if (remote != null) {
+    if (remote != null && prefs.canSync && prefs.isStillActive(rawPrefs)) {
       try {
         final patched = await remote.patchCoursePack(id, name: trimmed);
+        if (!prefs.isStillActive(rawPrefs)) return renamed;
         if (patched == null) {
           await remote.upsertCoursePack(renamed);
+          if (!prefs.isStillActive(rawPrefs)) return renamed;
         }
-        final nextDirty = await _readStringSet(prefs, _dirtyCoursePacksKey);
+        final nextDirty = _readStringSet(prefs, _dirtyCoursePacksKey);
         nextDirty.remove(id);
         await _writeStringSet(prefs, _dirtyCoursePacksKey, nextDirty);
         lastMutationSynced = true;
         lastSyncSucceeded.value = true;
       } catch (_) {
-        lastSyncSucceeded.value = false;
+        if (prefs.isStillActive(rawPrefs)) {
+          lastSyncSucceeded.value = false;
+        }
       }
     }
     revision.value++;
@@ -876,38 +1008,45 @@ class FitRelayStore {
   }
 
   Future<void> deleteCoursePack(String id) async {
-    final prefs = await SharedPreferences.getInstance();
-    final current = await loadCoursePacks();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    final current = _loadCoursePacksFrom(prefs);
     final remaining = current.where((item) => item.id != id).toList();
     await prefs.setStringList(
       _coursePacksKey,
       remaining.map((item) => jsonEncode(item.toJson())).toList(),
     );
-    final dirty = await _readStringSet(prefs, _dirtyCoursePacksKey);
+    final dirty = _readStringSet(prefs, _dirtyCoursePacksKey);
     dirty.remove(id);
     await _writeStringSet(prefs, _dirtyCoursePacksKey, dirty);
-    final deleted = await _readStringSet(prefs, _deletedCoursePacksKey);
+    final deleted = _readStringSet(prefs, _deletedCoursePacksKey);
     deleted.add(id);
     await _writeStringSet(prefs, _deletedCoursePacksKey, deleted);
 
     final remote = _remoteSync;
-    if (remote != null) {
+    if (remote != null && prefs.canSync && prefs.isStillActive(rawPrefs)) {
       try {
         await remote.deleteCoursePack(id);
-        final nextDeleted = await _readStringSet(prefs, _deletedCoursePacksKey);
+        if (!prefs.isStillActive(rawPrefs)) return;
+        final nextDeleted = _readStringSet(prefs, _deletedCoursePacksKey);
         nextDeleted.remove(id);
         await _writeStringSet(prefs, _deletedCoursePacksKey, nextDeleted);
         lastSyncSucceeded.value = true;
       } catch (_) {
-        lastSyncSucceeded.value = false;
+        if (prefs.isStillActive(rawPrefs)) {
+          lastSyncSucceeded.value = false;
+        }
       }
     }
     revision.value++;
   }
 
   Future<void> recordCoursePackUsed(String id) async {
-    final prefs = await SharedPreferences.getInstance();
-    final current = await loadCoursePacks();
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    final current = _loadCoursePacksFrom(prefs);
     final index = current.indexWhere((item) => item.id == id);
     if (index < 0) return;
     final updatedPack = current[index].copyWith(
@@ -919,23 +1058,27 @@ class FitRelayStore {
       _coursePacksKey,
       current.map((item) => jsonEncode(item.toJson())).toList(),
     );
-    final dirty = await _readStringSet(prefs, _dirtyCoursePacksKey);
+    final dirty = _readStringSet(prefs, _dirtyCoursePacksKey);
     dirty.add(id);
     await _writeStringSet(prefs, _dirtyCoursePacksKey, dirty);
 
     final remote = _remoteSync;
-    if (remote != null) {
+    if (remote != null && prefs.canSync && prefs.isStillActive(rawPrefs)) {
       try {
         final patched = await remote.patchCoursePack(id, recordUse: true);
+        if (!prefs.isStillActive(rawPrefs)) return;
         if (patched == null) {
           await remote.upsertCoursePack(updatedPack);
+          if (!prefs.isStillActive(rawPrefs)) return;
         }
-        final nextDirty = await _readStringSet(prefs, _dirtyCoursePacksKey);
+        final nextDirty = _readStringSet(prefs, _dirtyCoursePacksKey);
         nextDirty.remove(id);
         await _writeStringSet(prefs, _dirtyCoursePacksKey, nextDirty);
         lastSyncSucceeded.value = true;
       } catch (_) {
-        lastSyncSucceeded.value = false;
+        if (prefs.isStillActive(rawPrefs)) {
+          lastSyncSucceeded.value = false;
+        }
       }
     }
     revision.value++;
@@ -943,19 +1086,27 @@ class FitRelayStore {
 
   Future<bool> syncWithRemote() async {
     final remote = _remoteSync;
-    if (remote == null || _syncing) return false;
-    _syncing = true;
+    if (remote == null || _activeSyncRunId != null) return false;
+    final runId = ++_syncRunSeq;
+    final startEpoch = AccountPreferences.currentEpoch;
+    _activeSyncRunId = runId;
     cancelPendingSyncTimers();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final bootstrapped = prefs.getBool(_syncBootstrappedKey) ?? false;
-      final dirtyPacks = await _readStringSet(prefs, _dirtyCoursePacksKey);
-      final deletedPacks = await _readStringSet(prefs, _deletedCoursePacksKey);
-      final dirtyPresets = await _readStringSet(prefs, _dirtyPresetsKey);
-      final deletedPresets = await _readStringSet(prefs, _deletedPresetsKey);
 
-      final localPacks = await loadCoursePacks();
-      final localPresets = await loadExercisePresets();
+    try {
+      final rawPrefs = await SharedPreferences.getInstance();
+      final prefs = await AccountPreferences.resolve(rawPrefs);
+      bool isStale() =>
+          _activeSyncRunId != runId || !prefs.isStillActive(rawPrefs);
+      if (!prefs.canSync || isStale()) return false;
+
+      final bootstrapped = prefs.getBool(_syncBootstrappedKey) ?? false;
+      final dirtyPacks = _readStringSet(prefs, _dirtyCoursePacksKey);
+      final deletedPacks = _readStringSet(prefs, _deletedCoursePacksKey);
+      final dirtyPresets = _readStringSet(prefs, _dirtyPresetsKey);
+      final deletedPresets = _readStringSet(prefs, _deletedPresetsKey);
+
+      final localPacks = _loadCoursePacksFrom(prefs);
+      final localPresets = _loadExercisePresetsFrom(prefs);
 
       // One-time migration: push pre-upgrade local data to server so it isn't lost.
       if (!bootstrapped) {
@@ -969,30 +1120,38 @@ class FitRelayStore {
             dirtyPresets.add(slug);
           }
         }
+        if (isStale()) return false;
         await _writeStringSet(prefs, _dirtyCoursePacksKey, dirtyPacks);
         await _writeStringSet(prefs, _dirtyPresetsKey, dirtyPresets);
       }
 
       // Flush pending deletes.
       for (final id in deletedPacks.toList()) {
+        if (isStale()) return false;
         try {
           await remote.deleteCoursePack(id);
+          if (isStale()) return false;
           deletedPacks.remove(id);
         } catch (_) {}
       }
+      if (isStale()) return false;
       await _writeStringSet(prefs, _deletedCoursePacksKey, deletedPacks);
 
       for (final slug in deletedPresets.toList()) {
+        if (isStale()) return false;
         try {
           await remote.deleteExercisePreset(slug);
+          if (isStale()) return false;
           deletedPresets.remove(slug);
         } catch (_) {}
       }
+      if (isStale()) return false;
       await _writeStringSet(prefs, _deletedPresetsKey, deletedPresets);
 
       // Flush dirty upserts.
       final localPackById = {for (final p in localPacks) p.id: p};
       for (final id in dirtyPacks.toList()) {
+        if (isStale()) return false;
         final pack = localPackById[id];
         if (pack == null) {
           dirtyPacks.remove(id);
@@ -1000,12 +1159,15 @@ class FitRelayStore {
         }
         try {
           await remote.upsertCoursePack(pack);
+          if (isStale()) return false;
           dirtyPacks.remove(id);
         } catch (_) {}
       }
+      if (isStale()) return false;
       await _writeStringSet(prefs, _dirtyCoursePacksKey, dirtyPacks);
 
       for (final slug in dirtyPresets.toList()) {
+        if (isStale()) return false;
         final preset = localPresets[slug];
         if (preset == null) {
           dirtyPresets.remove(slug);
@@ -1019,14 +1181,19 @@ class FitRelayStore {
             restSeconds: preset.restSeconds,
             updatedAtMs: preset.updatedAtMs,
           );
+          if (isStale()) return false;
           dirtyPresets.remove(slug);
         } catch (_) {}
       }
+      if (isStale()) return false;
       await _writeStringSet(prefs, _dirtyPresetsKey, dirtyPresets);
 
       // Pull authoritative server state and merge any still-dirty local items.
+      if (isStale()) return false;
       final remotePacks = await remote.fetchCoursePacks();
+      if (isStale()) return false;
       final remotePresets = await remote.fetchExercisePresets();
+      if (isStale()) return false;
 
       final mergedPacksMap = <String, WorkoutCoursePack>{
         for (final p in remotePacks)
@@ -1059,37 +1226,47 @@ class FitRelayStore {
           mergedPresets[slug] = local;
         }
       }
+      if (isStale()) return false;
       await prefs.setString(
         _exercisePresetsKey,
         jsonEncode(mergedPresets.map((k, v) => MapEntry(k, v.toJson()))),
       );
 
       await prefs.setBool(_syncBootstrappedKey, true);
+      if (isStale()) return false;
       lastSyncSucceeded.value = true;
       revision.value++;
-      unawaited(syncCoachDataWithRemote());
+      unawaited(_syncCoachDataWithRemote(expectedScope: prefs));
       return true;
     } catch (_) {
-      lastSyncSucceeded.value = false;
+      if (_activeSyncRunId == runId &&
+          startEpoch == AccountPreferences.currentEpoch) {
+        lastSyncSucceeded.value = false;
+      }
       return false;
     } finally {
-      _syncing = false;
+      if (_activeSyncRunId == runId) {
+        _activeSyncRunId = null;
+      }
     }
   }
 
   Future<void> resetLocalSyncState() async {
     cancelPendingSyncTimers();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_coursePacksKey);
-    await prefs.remove(_exercisePresetsKey);
-    await prefs.remove(_dirtyCoursePacksKey);
-    await prefs.remove(_deletedCoursePacksKey);
-    await prefs.remove(_dirtyPresetsKey);
-    await prefs.remove(_deletedPresetsKey);
-    await prefs.remove(_chatMessagesKey);
-    await prefs.remove(_dirtyMemoriesKey);
-    await prefs.remove(_deletedMemoriesKey);
-    await prefs.remove(_syncBootstrappedKey);
+    _activeSyncRunId = null;
+    final prefs = await AccountPreferences.resolve();
+    if (prefs.canWrite && prefs.isStillActive()) {
+      await prefs.remove(_coursePacksKey);
+      await prefs.remove(_exercisePresetsKey);
+      await prefs.remove(_dirtyCoursePacksKey);
+      await prefs.remove(_deletedCoursePacksKey);
+      await prefs.remove(_dirtyPresetsKey);
+      await prefs.remove(_deletedPresetsKey);
+      await prefs.remove(_chatMessagesKey);
+      await prefs.remove(_dirtyMemoriesKey);
+      await prefs.remove(_deletedMemoriesKey);
+      await prefs.remove(_syncBootstrappedKey);
+    }
     lastSyncSucceeded.value = false;
     revision.value++;
   }
@@ -1097,7 +1274,7 @@ class FitRelayStore {
   Future<ExercisePreferences> loadExercisePreferences({
     List<WorkoutRecord>? records,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
     final allRecords = records ?? await loadRecords();
     final completedCounts = _deriveCompletedWorkoutCounts(allRecords);
     final raw = prefs.getString(_exercisePrefsKey);
@@ -1118,7 +1295,8 @@ class FitRelayStore {
   }
 
   Future<void> _saveExercisePreferences(ExercisePreferences next) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
     await prefs.setString(_exercisePrefsKey, jsonEncode(next.toJson()));
     revision.value++;
   }
@@ -1211,11 +1389,13 @@ class FitRelayStore {
 
   Future<void> saveWorkoutAndDeriveStats(WorkoutRecord record) async {
     if (record.completedSets <= 0 || record.durationSeconds <= 0) return;
-    await _historyStore.save(record);
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    await _historyStore.save(record, accountPrefs: prefs);
 
-    final prefs = await SharedPreferences.getInstance();
-    final capabilities = await loadCapabilities();
-    final presets = await loadExercisePresets();
+    final capabilities = _loadCapabilitiesFrom(prefs);
+    final presets = _loadExercisePresetsFrom(prefs);
     var presetsChanged = false;
 
     // Group set logs by exercise slug to compute latest capability.
@@ -1270,11 +1450,11 @@ class FitRelayStore {
       jsonEncode(capabilities.map((k, v) => MapEntry(k, v.toJson()))),
     );
     if (presetsChanged) {
-      final dirty = await _readStringSet(prefs, _dirtyPresetsKey);
+      final dirty = _readStringSet(prefs, _dirtyPresetsKey);
       for (final slug in bySlug.keys) {
         if (!isCardioExercise(slug) && presets.containsKey(slug)) {
           dirty.add(slug);
-          _schedulePresetSync(slug);
+          _schedulePresetSync(slug, prefs);
         }
       }
       await _writeStringSet(prefs, _dirtyPresetsKey, dirty);
@@ -1285,7 +1465,7 @@ class FitRelayStore {
     }
 
     // Recompute MuscleState across recent 14d / 30d records.
-    final allRecords = await _historyStore.load();
+    final allRecords = await _historyStore.load(accountPrefs: prefs);
     final muscleStates = _computeMuscleStates(allRecords, record.completedAt);
     await prefs.setString(
       _muscleStatesKey,
@@ -1314,9 +1494,10 @@ class FitRelayStore {
   }
 
   Future<void> deleteRecord(String recordId) async {
-    await _historyStore.delete(recordId);
-    final prefs = await SharedPreferences.getInstance();
-    final allRecords = await _historyStore.load();
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
+    await _historyStore.delete(recordId, accountPrefs: prefs);
+    final allRecords = await _historyStore.load(accountPrefs: prefs);
 
     final capabilities = _deriveCapabilities(allRecords);
     if (capabilities.isEmpty) {
@@ -1460,25 +1641,29 @@ class FitRelayStore {
 
   Future<void> clearAllData({bool keepLogin = true}) async {
     cancelPendingSyncTimers();
+    _activeSyncRunId = null;
+    final rawPrefs = await SharedPreferences.getInstance();
+    final prefs = await AccountPreferences.resolve(rawPrefs);
+    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+
     final remote = _remoteSync;
-    if (remote != null) {
-      final packs = await loadCoursePacks();
-      final presets = await loadExercisePresets();
+    if (remote != null && prefs.canSync) {
+      final packs = _loadCoursePacksFrom(prefs);
+      final presets = _loadExercisePresetsFrom(prefs);
       for (final pack in packs) {
+        if (!prefs.isStillActive(rawPrefs)) return;
         try {
           await remote.deleteCoursePack(pack.id);
         } catch (_) {}
       }
       for (final slug in presets.keys) {
+        if (!prefs.isStillActive(rawPrefs)) return;
         try {
           await remote.deleteExercisePreset(slug);
         } catch (_) {}
       }
     }
-    final prefs = await SharedPreferences.getInstance();
-    final wasLoggedIn = prefs.getBool('local_session_active') ?? false;
-    final token = prefs.getString('access_token');
-    final origin = prefs.getString('access_token_origin');
+    if (!prefs.isStillActive(rawPrefs)) return;
     await prefs.remove(_memoriesKey);
     await prefs.remove(_chatMessagesKey);
     await prefs.remove(_dirtyMemoriesKey);
@@ -1486,6 +1671,7 @@ class FitRelayStore {
     await prefs.remove(_lastIntentKey);
     await prefs.remove(_activeSessionKey);
     await prefs.remove(_todayCachedPlanKey);
+    await prefs.remove(_coachGreetingCacheKey);
     await prefs.remove(_capabilitiesKey);
     await prefs.remove(_muscleStatesKey);
     await prefs.remove(_recordsKey);
@@ -1496,19 +1682,15 @@ class FitRelayStore {
     await prefs.remove(_deletedCoursePacksKey);
     await prefs.remove(_dirtyPresetsKey);
     await prefs.remove(_deletedPresetsKey);
-    await prefs.remove(_chatMessagesKey);
-    await prefs.remove(_dirtyMemoriesKey);
-    await prefs.remove(_deletedMemoriesKey);
     await prefs.remove(_syncBootstrappedKey);
     await prefs.remove('last_completed_sets');
     await prefs.remove('last_duration_seconds');
     await prefs.remove('last_completed_at_ms');
     if (!keepLogin) {
-      await prefs.clear();
-      if (token != null) await prefs.setString('access_token', token);
-      if (origin != null) await prefs.setString('access_token_origin', origin);
-    } else if (wasLoggedIn) {
-      await prefs.setBool('local_session_active', true);
+      await prefs.removeAllAccountKeys();
+      await AccountPreferences.signOut(rawPrefs);
+      await rawPrefs.setBool('local_session_active', false);
+      await rawPrefs.remove('saved_api_key');
     }
     revision.value++;
   }

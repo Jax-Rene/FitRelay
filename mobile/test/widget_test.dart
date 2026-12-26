@@ -49,18 +49,23 @@ void main() {
     expect(find.byKey(const Key('api_key_input')), findsOneWidget);
     expect(find.text('进入'), findsOneWidget);
 
-    // Invalid key shows inline error and stays on login.
+    // Invalid key shows normalized inline error, clears while typing, and stays on login.
     await tester.enterText(find.byKey(const Key('api_key_input')), 'BAD-KEY');
     await tester.tap(find.byKey(const Key('login_submit')));
     await tester.pumpAndSettle();
-    expect(find.text('API Key 无效'), findsOneWidget);
+    expect(find.text('访问密钥无效'), findsOneWidget);
+    expect(find.textContaining('API Key'), findsNothing);
     expect(find.text('欢迎来到随练'), findsNothing);
 
-    // Valid key proceeds to onboarding.
+    // Typing clears the inline error before resubmitting.
     await tester.enterText(
       find.byKey(const Key('api_key_input')),
       'TEST-VALID-KEY',
     );
+    await tester.pump();
+    expect(find.text('访问密钥无效'), findsNothing);
+
+    // Valid key proceeds to onboarding.
     await tester.tap(find.byKey(const Key('login_submit')));
     await tester.pumpAndSettle();
     expect(find.text('欢迎来到随练'), findsOneWidget);
@@ -68,8 +73,12 @@ void main() {
 
     await tester.tap(find.text('开始设置  →'));
     await tester.pumpAndSettle();
-    expect(find.text('怎么称呼你的\n身体数据？'), findsOneWidget);
+    expect(find.text('你的性别是？'), findsOneWidget);
     expect(find.text('1 / 7 · 性别'), findsOneWidget);
+    expect(
+      find.text('用于估算基础消耗和推荐强度，不影响你选择任何训练内容。'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('completed workout opens instantly and offers restart', (

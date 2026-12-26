@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'account_preferences.dart';
+
 enum HealthConnectAvailability { available, updateRequired, unavailable }
 
 class HealthConnectStatus {
@@ -225,30 +227,179 @@ abstract interface class HealthConnectService {
   Future<void> openSettings();
 }
 
+class _NativeStatusResult {
+  const _NativeStatusResult({
+    this.status,
+    this.grantScope,
+    this.grantedPermissions,
+    this.hadPlatformError = false,
+  });
+
+  final HealthConnectStatus? status;
+  final String? grantScope;
+  final Set<String>? grantedPermissions;
+  final bool hadPlatformError;
+
+  bool get hasResponse => status != null;
+}
+
 class MethodChannelHealthConnectService implements HealthConnectService {
   const MethodChannelHealthConnectService();
 
   static const _channel = MethodChannel('ai.suilian.suilian_ai/health_connect');
   static const _cacheKey = 'health_connect_summary_v1';
+  static const _consentKey = 'health_connect_consent_v1';
+  static const _cacheGrantScopeField = '_cache_grant_scope';
 
-  @override
-  Future<HealthConnectStatus> getStatus() async {
+  bool _hasConsent(AccountPreferences accountPrefs) =>
+      accountPrefs.getBool(_consentKey) == true;
+
+  Future<_NativeStatusResult> _queryNativeStatus() async {
     try {
       final result = await _channel.invokeMapMethod<String, dynamic>(
         'getStatus',
       );
-      if (result == null) return HealthConnectStatus.unavailable;
+      if (result == null) {
+        return const _NativeStatusResult();
+      }
       final statusStr = (result['status'] as String?) ?? 'unavailable';
       final availability = switch (statusStr) {
         'available' => HealthConnectAvailability.available,
         'update_required' => HealthConnectAvailability.updateRequired,
         _ => HealthConnectAvailability.unavailable,
       };
-      return HealthConnectStatus(
-        availability: availability,
-        granted: result['granted'] == true,
-        grantedAll: result['granted_all'] == true,
+      final granted =
+          availability == HealthConnectAvailability.available &&
+          result['granted'] == true;
+      final grantedAll = granted && result['granted_all'] == true;
+
+      Set<String>? grantedPermissions;
+      final rawPermissions = result['granted_permissions'];
+      if (rawPermissions is List) {
+        grantedPermissions = rawPermissions.map((e) => e.toString()).toSet();
+      }
+
+      final String? grantScope;
+      if (!granted) {
+        grantScope = null;
+      } else if (grantedPermissions != null) {
+        final sorted = grantedPermissions.toList()..sort();
+        grantScope = 'perms:${sorted.join(',')}';
+      } else {
+        grantScope = grantedAll ? 'all' : 'partial';
+      }
+
+      return _NativeStatusResult(
+        status: HealthConnectStatus(
+          availability: availability,
+          granted: granted,
+          grantedAll: grantedAll,
+        ),
+        grantScope: grantScope,
+        grantedPermissions: grantedPermissions,
       );
+    } on MissingPluginException {
+      return const _NativeStatusResult();
+    } on PlatformException {
+      return const _NativeStatusResult(hadPlatformError: true);
+    }
+  }
+
+  bool _isCacheNarrowed(String? cachedScope, _NativeStatusResult statusResult) {
+    final status = statusResult.status;
+    if (status == null || !status.isAvailable || !status.granted) {
+      return true;
+    }
+
+    final livePermissions = statusResult.grantedPermissions;
+    if (cachedScope != null && cachedScope.startsWith('perms:')) {
+      if (status.grantedAll) return false;
+      if (livePermissions == null) return true;
+      final body = cachedScope.substring('perms:'.length);
+      final cachedPermissions = body.isEmpty
+          ? <String>{}
+          : body.split(',').toSet();
+      return !livePermissions.containsAll(cachedPermissions);
+    }
+
+    if (status.grantedAll) {
+      return false;
+    }
+
+    // Live grant is partial; only a cache explicitly captured under a partial
+    // grant (without finer permission IDs) can remain valid.
+    if (cachedScope == 'partial' && livePermissions == null) {
+      return false;
+    }
+
+    return true;
+  }
+
+  Future<void> _invalidateCacheIfNarrowed(
+    AccountPreferences accountPrefs,
+    _NativeStatusResult statusResult,
+  ) async {
+    final raw = accountPrefs.getString(_cacheKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      final rawScope = decoded is Map ? decoded[_cacheGrantScopeField] : null;
+      final cachedScope = rawScope is String ? rawScope : null;
+      if (_isCacheNarrowed(cachedScope, statusResult)) {
+        await accountPrefs.remove(_cacheKey);
+      }
+    } catch (_) {
+      await accountPrefs.remove(_cacheKey);
+    }
+  }
+
+  @override
+  Future<HealthConnectStatus> getStatus() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final accountPrefs = await AccountPreferences.resolve(prefs);
+      final statusResult = await _queryNativeStatus();
+      if (!statusResult.hasResponse) {
+        if (statusResult.hadPlatformError &&
+            accountPrefs.isStillActive(prefs)) {
+          await accountPrefs.remove(_cacheKey);
+        }
+        return HealthConnectStatus.unavailable;
+      }
+
+      final nativeStatus = statusResult.status!;
+      if (!accountPrefs.isStillActive(prefs)) {
+        return HealthConnectStatus(
+          availability: nativeStatus.availability,
+          granted: false,
+          grantedAll: false,
+        );
+      }
+
+      if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) {
+        return HealthConnectStatus(
+          availability: nativeStatus.availability,
+          granted: false,
+          grantedAll: false,
+        );
+      }
+
+      if (!nativeStatus.isAvailable || !nativeStatus.granted) {
+        await accountPrefs.remove(_cacheKey);
+        if (accountPrefs.isScoped &&
+            nativeStatus.isAvailable &&
+            !nativeStatus.granted) {
+          await accountPrefs.remove(_consentKey);
+        }
+        return HealthConnectStatus(
+          availability: nativeStatus.availability,
+          granted: false,
+          grantedAll: false,
+        );
+      }
+
+      await _invalidateCacheIfNarrowed(accountPrefs, statusResult);
+      return nativeStatus;
     } on MissingPluginException {
       return HealthConnectStatus.unavailable;
     } on PlatformException {
@@ -259,10 +410,28 @@ class MethodChannelHealthConnectService implements HealthConnectService {
   @override
   Future<bool> requestPermissions() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final accountPrefs = await AccountPreferences.resolve(prefs);
+      if (!accountPrefs.canWrite) return false;
+
       final result = await _channel.invokeMapMethod<String, dynamic>(
         'requestPermissions',
       );
-      return result?['granted'] == true;
+      final granted = result?['granted'] == true;
+      if (!accountPrefs.isStillActive(prefs)) return false;
+
+      // Clear prior cached summary so revoked, narrowed, or pre-consent data
+      // cannot be returned before a fresh read succeeds.
+      await accountPrefs.remove(_cacheKey);
+
+      if (accountPrefs.isScoped) {
+        if (granted) {
+          await accountPrefs.setBool(_consentKey, true);
+        } else {
+          await accountPrefs.remove(_consentKey);
+        }
+      }
+      return granted;
     } on MissingPluginException {
       return false;
     } on PlatformException {
@@ -273,15 +442,61 @@ class MethodChannelHealthConnectService implements HealthConnectService {
   @override
   Future<HealthSnapshot?> readRecentSummary() async {
     try {
-      final result = await _channel.invokeMapMethod<String, dynamic>(
-        'readRecentSummary',
-      );
-      if (result == null) return null;
+      final prefs = await SharedPreferences.getInstance();
+      final accountPrefs = await AccountPreferences.resolve(prefs);
+      if (!accountPrefs.canWrite) return null;
+      if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) {
+        return null;
+      }
+
+      final statusResult = await _queryNativeStatus();
+      if (!accountPrefs.isStillActive(prefs)) return null;
+      if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) return null;
+
+      String? grantScope;
+      if (statusResult.hasResponse) {
+        final status = statusResult.status!;
+        if (!status.isAvailable || !status.granted) {
+          await accountPrefs.remove(_cacheKey);
+          if (accountPrefs.isScoped && status.isAvailable && !status.granted) {
+            await accountPrefs.remove(_consentKey);
+          }
+          return null;
+        }
+        grantScope = statusResult.grantScope;
+      } else if (statusResult.hadPlatformError) {
+        await accountPrefs.remove(_cacheKey);
+        return null;
+      }
+
+      final Map<String, dynamic>? result;
+      try {
+        result = await _channel.invokeMapMethod<String, dynamic>(
+          'readRecentSummary',
+        );
+      } on PlatformException {
+        if (accountPrefs.isStillActive(prefs)) {
+          await accountPrefs.remove(_cacheKey);
+        }
+        return null;
+      }
+
+      if (!accountPrefs.isStillActive(prefs)) return null;
+      if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) return null;
+
+      if (result == null) {
+        await accountPrefs.remove(_cacheKey);
+        return null;
+      }
+
       final snapshot = HealthSnapshot.fromJson(
         Map<String, dynamic>.from(result),
       );
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_cacheKey, jsonEncode(snapshot.toJson()));
+      final payload = <String, dynamic>{
+        ...snapshot.toJson(),
+        _cacheGrantScopeField: ?grantScope,
+      };
+      await accountPrefs.setString(_cacheKey, jsonEncode(payload));
       return snapshot;
     } on MissingPluginException {
       return null;
@@ -294,13 +509,43 @@ class MethodChannelHealthConnectService implements HealthConnectService {
   Future<HealthSnapshot?> cachedSummary() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_cacheKey);
+      final accountPrefs = await AccountPreferences.resolve(prefs);
+      if (accountPrefs.isSignedOut) return null;
+      if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) {
+        return null;
+      }
+
+      final raw = accountPrefs.getString(_cacheKey);
       if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        return HealthSnapshot.fromJson(decoded);
+      if (decoded is! Map) return null;
+      final map = Map<String, dynamic>.from(decoded);
+      final rawScope = map[_cacheGrantScopeField];
+      final cachedScope = rawScope is String ? rawScope : null;
+
+      final statusResult = await _queryNativeStatus();
+      if (!accountPrefs.isStillActive(prefs)) return null;
+      if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) return null;
+
+      if (statusResult.hasResponse) {
+        final status = statusResult.status!;
+        if (!status.isAvailable || !status.granted) {
+          await accountPrefs.remove(_cacheKey);
+          if (accountPrefs.isScoped && status.isAvailable && !status.granted) {
+            await accountPrefs.remove(_consentKey);
+          }
+          return null;
+        }
+        if (_isCacheNarrowed(cachedScope, statusResult)) {
+          await accountPrefs.remove(_cacheKey);
+          return null;
+        }
+      } else if (statusResult.hadPlatformError) {
+        await accountPrefs.remove(_cacheKey);
+        return null;
       }
-      return null;
+
+      return HealthSnapshot.fromJson(map);
     } catch (_) {
       return null;
     }
@@ -309,6 +554,11 @@ class MethodChannelHealthConnectService implements HealthConnectService {
   @override
   Future<void> openSettings() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final accountPrefs = await AccountPreferences.resolve(prefs);
+      if (accountPrefs.canWrite && accountPrefs.isStillActive(prefs)) {
+        await accountPrefs.remove(_cacheKey);
+      }
       await _channel.invokeMethod<bool>('openSettings');
     } catch (_) {}
   }
