@@ -295,6 +295,28 @@ void main() {
     expect(alarmTimes, isEmpty);
   });
 
+  testWidgets('rest preview keeps timed load and seconds together at 2x', (
+    t,
+  ) async {
+    await open(
+      t,
+      slug: 'ex_weighted_front_plank',
+      seconds: 45,
+      load: 2.5,
+      sets: 2,
+      rest: 15,
+      size: const Size(320, 568),
+      scale: 2,
+    );
+    await tap(t, log);
+    await t.pump(const Duration(milliseconds: 500));
+    final next = find.byKey(const Key('rest_next_metrics'));
+    expect(t.widget<Text>(next).data, '2.5 kg × 45 秒');
+    expect(t.getRect(next).right, lessThanOrEqualTo(320));
+    expect(t.getRect(next).bottom, lessThanOrEqualTo(568));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'two timed sets advance exactly once on rest and both contribute to summary',
     (t) async {
@@ -307,6 +329,10 @@ void main() {
       expect(
         find.byKey(const ValueKey('workout_rest_fullscreen')),
         findsOneWidget,
+      );
+      expect(
+        t.widget<Text>(find.byKey(const Key('rest_next_metrics'))).data,
+        '1 分钟',
       );
       expect(notices.last['rest_ends_at_ms'], isNotNull);
       expect(notices.last['set_ends_at_ms'], isNull);

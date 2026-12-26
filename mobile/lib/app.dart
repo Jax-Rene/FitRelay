@@ -37,7 +37,8 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
   final _navigatorKey = GlobalKey<NavigatorState>();
   late final FitRelayStore _store = FitRelayStore();
   late final ApiClient _apiClient =
-      widget.apiClient ?? ApiClient(store: _store);
+      widget.apiClient ??
+      ApiClient(store: _store, appVersionReader: _readInstalledAppVersion);
   late final UpdateService _updateService =
       widget.updateService ?? UpdateService(baseUrl: _apiClient.baseUrl);
   late final StreamSubscription<void> _expiry;
@@ -165,6 +166,9 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
       _checkingAutoUpdate = false;
     }
   }
+
+  Future<String?> _readInstalledAppVersion() async =>
+      (await _updateService.currentVersion())?.versionName;
 
   Future<void> _loginWithKey(String apiKey) async {
     await _apiClient.loginWithApiKey(apiKey);

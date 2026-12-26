@@ -1120,4 +1120,278 @@ void main() {
       expect((await _readPersistedActiveSession())!.restEndsAtMs, isNull);
     },
   );
+
+  testWidgets(
+    'compact portrait phone keeps complete_set_button and helper visible above action strip before, during, and after auto-rest banner',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 640);
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              padding: const EdgeInsets.only(top: 24, bottom: 48),
+              viewPadding: const EdgeInsets.only(top: 24, bottom: 48),
+              textScaler: const TextScaler.linear(1.15),
+            ),
+            child: child!,
+          ),
+          home: WorkoutScreen(plan: _singleStrengthPlan(restSeconds: 15)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Rect expectCompactStrengthGeometry() {
+        expect(tester.takeException(), isNull);
+        final buttonFinder = find.byKey(const ValueKey('complete_set_button'));
+        final helperFinder = find.text('完成本组 · 长按标记体感');
+        final stripFinder = find.byKey(
+          const ValueKey('workout_bottom_action_strip'),
+        );
+        final weightFinder = find.byKey(
+          const ValueKey('workout_weight_display'),
+        );
+        final repsPlusFinder = find.byKey(const ValueKey('reps_plus_button'));
+
+        expect(buttonFinder, findsOneWidget);
+        expect(
+          find.descendant(
+            of: buttonFinder,
+            matching: find.byIcon(Icons.check_rounded),
+          ),
+          findsOneWidget,
+        );
+        expect(helperFinder, findsOneWidget);
+        expect(stripFinder, findsOneWidget);
+        expect(weightFinder, findsOneWidget);
+        expect(repsPlusFinder, findsOneWidget);
+
+        // Primary completion control is docked outside the scrollable fields.
+        expect(
+          find.ancestor(
+            of: weightFinder,
+            matching: find.byType(SingleChildScrollView),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.ancestor(
+            of: buttonFinder,
+            matching: find.byType(SingleChildScrollView),
+          ),
+          findsNothing,
+        );
+
+        final buttonRect = tester.getRect(buttonFinder);
+        final helperRect = tester.getRect(helperFinder);
+        final stripRect = tester.getRect(stripFinder);
+        final weightRect = tester.getRect(weightFinder);
+        final repsRect = tester.getRect(repsPlusFinder);
+
+        expect(buttonRect.width, greaterThanOrEqualTo(64));
+        expect(buttonRect.height, buttonRect.width);
+        expect(buttonRect.top, greaterThanOrEqualTo(24));
+        expect(buttonRect.bottom, lessThanOrEqualTo(helperRect.top));
+        expect(helperRect.bottom, lessThanOrEqualTo(stripRect.top));
+        expect(stripRect.bottom, lessThanOrEqualTo(640 - 48 + 0.5));
+        expect(weightRect.top, greaterThanOrEqualTo(24));
+        expect(repsRect.bottom, lessThanOrEqualTo(buttonRect.top));
+        return buttonRect;
+      }
+
+      // 1. Initial active strength set (30kg x 12) before rest.
+      final initialButtonRect = expectCompactStrengthGeometry();
+
+      // Directly tappable without scrolling to complete set 1.
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('workout_rest_fullscreen')),
+        findsOneWidget,
+      );
+
+      // 2. Auto-rest finishes and "第 2 组 · 开始" banner appears.
+      await tester.pump(const Duration(seconds: 15));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        find.byKey(const ValueKey('workout_rest_fullscreen')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('rest_ready_banner')), findsOneWidget);
+      expect(find.text('第 2 组 · 开始'), findsOneWidget);
+      expect(find.text('第 2 组 / 共 4 组'), findsOneWidget);
+
+      final bannerButtonRect = expectCompactStrengthGeometry();
+      // Layout mode stays docked when the banner appears, so the button remains anchored.
+      expect(bannerButtonRect.top, closeTo(initialButtonRect.top, 0.5));
+      expect(bannerButtonRect.bottom, closeTo(initialButtonRect.bottom, 0.5));
+
+      // 3. After banner fades, completion button and helper stay fully visible and reachable.
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const ValueKey('rest_ready_banner')), findsNothing);
+      expect(find.text('第 2 组 · 开始'), findsNothing);
+
+      final postBannerButtonRect = expectCompactStrengthGeometry();
+      expect(postBannerButtonRect.top, closeTo(initialButtonRect.top, 0.5));
+      expect(
+        postBannerButtonRect.bottom,
+        closeTo(initialButtonRect.bottom, 0.5),
+      );
+
+      // Directly tappable without scrolling to complete set 2.
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('workout_rest_fullscreen')),
+        findsOneWidget,
+      );
+      expect(find.text('下一组 · 第 3 / 4 组'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'large text shows current submission values even when the editor scrolls',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.padding = const FakeViewPadding(top: 24, bottom: 48);
+      tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: WorkoutScreen(plan: _singleStrengthPlan(restSeconds: 15)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final done = find.byKey(const ValueKey('complete_set_button'));
+      final values = find.byKey(const ValueKey('complete_set_values'));
+      final strip = find.byKey(const ValueKey('workout_bottom_action_strip'));
+      final initial = tester.getRect(done);
+      void checkValues(String expected) {
+        expect(tester.widget<Text>(values).data, expected);
+        expect(tester.getRect(done), initial);
+        expect(initial.contains(tester.getCenter(values)), isTrue);
+        expect(initial.bottom, lessThan(tester.getTopLeft(strip).dy));
+        expect(tester.takeException(), isNull);
+      }
+
+      checkValues('30 kg × 12 次');
+      for (final id in ['weight_plus_button', 'reps_plus_button']) {
+        final plus = find.byKey(ValueKey(id));
+        await tester.ensureVisible(plus);
+        await tester.pumpAndSettle();
+        await tester.tap(plus);
+        await tester.pumpAndSettle();
+      }
+      checkValues('35 kg × 13 次');
+      await tester.tap(done);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final logged =
+          (await _readPersistedActiveSession())!.completedSetLogs.single;
+      expect(logged.loadKg, 35);
+      expect(logged.reps, 13);
+      final next = find.byKey(const Key('rest_next_metrics'));
+      expect(tester.widget<Text>(next).data, '35 kg × 13 次');
+      final bounds = tester.getRect(next);
+      expect(bounds.top, greaterThan(24));
+      expect(bounds.bottom, lessThanOrEqualTo(640 - 48));
+      expect(bounds.right, lessThanOrEqualTo(360));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'landscape and very short viewports fall back to whole-body scroll without overflow while roomy portrait stays inline',
+    (tester) async {
+      // Landscape viewport uses whole-body scroll with no RenderFlex overflow.
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(731, 411);
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              padding: const EdgeInsets.only(top: 24, bottom: 24),
+              viewPadding: const EdgeInsets.only(top: 24, bottom: 24),
+              textScaler: const TextScaler.linear(1.15),
+            ),
+            child: child!,
+          ),
+          home: WorkoutScreen(plan: _singleStrengthPlan(restSeconds: 15)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('complete_set_button')),
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsOneWidget,
+      );
+
+      // Very short portrait viewport also allows whole-body scroll without overflow.
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 460);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              padding: const EdgeInsets.only(top: 24, bottom: 48),
+              viewPadding: const EdgeInsets.only(top: 24, bottom: 48),
+              textScaler: const TextScaler.linear(1.15),
+            ),
+            child: child!,
+          ),
+          home: WorkoutScreen(plan: _singleStrengthPlan(restSeconds: 15)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('complete_set_button')),
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsOneWidget,
+      );
+
+      // Roomy portrait screen at 1.0x preserves standard inline layout.
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(430, 900);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(plan: _singleStrengthPlan(restSeconds: 15)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('complete_set_button')),
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
 }

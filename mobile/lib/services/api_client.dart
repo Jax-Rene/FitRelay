@@ -35,6 +35,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     WorkoutPlanner? localPlanner,
     CredentialStore? credentialStore,
     this._healthService,
+    this._appVersionReader,
+    this._appVersionTimeout = _defaultAppVersionTimeout,
   }) : _client = client ?? http.Client(),
        baseUrl =
            baseUrl ??
@@ -47,6 +49,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
        credentialStore = credentialStore ?? CredentialStore.instance;
 
   static const _keyAccessTokenOrigin = CredentialStore.prefKeyOrigin;
+  static const _fallbackAppVersion = 'unknown';
+  static const _defaultAppVersionTimeout = Duration(seconds: 2);
   // A sign-out from any HTTP client also invalidates the visible session.
   static final _expired = StreamController<void>.broadcast(sync: true);
   static Stream<void> get sessionExpired => _expired.stream;
@@ -60,6 +64,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   final WorkoutPlanner _localPlanner;
   final CredentialStore credentialStore;
   final HealthConnectService? _healthService;
+  final Future<String?> Function()? _appVersionReader;
+  final Duration _appVersionTimeout;
   int _authEpoch = 0;
 
   static const Map<String, String> _healthNumericFieldPermissions = {
@@ -262,12 +268,31 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     return response;
   }
 
+  Future<String> _resolveAppVersion(Future<String?> Function() reader) async {
+    try {
+      final version = (await reader().timeout(_appVersionTimeout))?.trim();
+      if (version != null && version.isNotEmpty) {
+        return version;
+      }
+    } catch (_) {
+      // Version lookup is best-effort and must not block login.
+    }
+    return _fallbackAppVersion;
+  }
+
   Future<void> loginWithApiKey(String apiKey) async {
     final trimmed = apiKey.trim();
     if (trimmed.isEmpty) {
       throw const ApiException('请输入访问密钥', 400);
     }
     final loginEpoch = ++_authEpoch;
+    final reader = _appVersionReader;
+    final appVersion = reader == null
+        ? _fallbackAppVersion
+        : await _resolveAppVersion(reader);
+    if (loginEpoch != _authEpoch) {
+      throw const ApiException('登录状态已变更，请重试', 409);
+    }
     http.Response response;
     try {
       response = await _client
@@ -277,7 +302,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
             body: jsonEncode({
               'invite_code': trimmed,
               'platform': 'android',
-              'app_version': '0.3.0',
+              'app_version': appVersion,
             }),
           )
           .timeout(const Duration(seconds: 15));

@@ -3244,6 +3244,28 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         ? const ValueKey('focus_banner_empty')
         : ValueKey('focus_banner_$_focusBannerRevision');
     final timed = _exercise.isTimed && !isCompletedSlot;
+    // Derive compact portrait docking from MediaQuery so showing/hiding the
+    // temporary rest-ready banner never flips layout modes.
+    final mediaSize = MediaQuery.sizeOf(context);
+    final mediaPadding = MediaQuery.paddingOf(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final safeHeight =
+        mediaSize.height - mediaPadding.top - mediaPadding.bottom;
+    final isPortrait = mediaSize.height > mediaSize.width;
+    // Leave enough vertical space for scrolling on tiny displays and in
+    // split-screen mode. On phones the action must stay clear of the tool row
+    // even while the next-set banner takes up a line.
+    final preferDockedStrengthAction =
+        !isCompletedSlot &&
+        !timed &&
+        isPortrait &&
+        safeHeight >= 440 &&
+        (safeHeight < 740 || textScale > 1.1);
+    // On the shortest screens the editor needs to scroll. Keep the exact
+    // values being submitted visible on the button throughout the edit.
+    final repeatSetValues = safeHeight < 540 || textScale >= 1.4;
+    final minDockedBodyHeight =
+        176.0 + (textScale - 1.0).clamp(0.0, 3.0) * 36.0;
     final completedLoadForHeader = _exercise.isCardio
         ? 0.0
         : _lastLoggedSetForSlot(_exerciseIndex)?.loadKg ?? currentLoad;
@@ -3444,17 +3466,31 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             ),
           ),
 
-          // Scrollable center focus content (prevents any overflow on 375x667 @ 1.3x)
+          // Scrollable center focus content (docks primary action on compact portrait strength)
           Expanded(
             child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: (constraints.maxHeight - 20).clamp(0, 2000),
-                  ),
+              builder: (context, constraints) => _buildFocusBodyShell(
+                constraints: constraints,
+                preferDock: preferDockedStrengthAction,
+                minDockedBodyHeight: minDockedBodyHeight,
+                primaryActionBuilder: (compact) => !timed
+                    ? _buildPrimaryActionControl(
+                        c,
+                        isCompletedSlot: isCompletedSlot,
+                        completedActionLabel: completedActionLabel,
+                        disableAnimations: disableAnimations,
+                        compact: compact,
+                        setValues: compact && repeatSetValues
+                            ? '${_fmtWeight(currentLoad)} kg × $currentReps 次'
+                            : null,
+                      )
+                    : null,
+                bodyBuilder: (minHeight, compact, action) => ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: minHeight),
                   child: Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    mainAxisAlignment: compact
+                        ? MainAxisAlignment.center
+                        : MainAxisAlignment.spaceEvenly,
                     children: [
                       // Exercise identity pill (thumbnail tappable -> demo)
                       Row(
@@ -3558,7 +3594,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                         ],
                       ),
 
-                      const SizedBox(height: 16),
+                      SizedBox(height: compact ? 8 : 16),
 
                       // Read-only summary for completed slots; full weight editor when active.
                       if (isCompletedSlot)
@@ -3614,10 +3650,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                   slideOffset: 4,
                                   style: TextStyle(
                                     color: c.text,
-                                    fontSize: 78,
+                                    fontSize: compact ? 56 : 78,
                                     height: 1.0,
                                     fontWeight: FontWeight.w800,
-                                    letterSpacing: -3,
+                                    letterSpacing: compact ? -2.4 : -3,
                                     fontFeatures: AppTextStyles.tabular,
                                   ),
                                 ),
@@ -3626,7 +3662,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                   'kg',
                                   style: TextStyle(
                                     color: c.muted,
-                                    fontSize: 20,
+                                    fontSize: compact ? 18 : 20,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
@@ -3634,7 +3670,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                             ),
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        SizedBox(height: compact ? 6 : 12),
                         // 56dp Circular Repeat Steppers + Previous reference
                         Row(
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -3716,7 +3752,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           ],
                         ),
                         if (showQuickWeightStarters) ...[
-                          const SizedBox(height: 10),
+                          SizedBox(height: compact ? 8 : 10),
                           Wrap(
                             spacing: 6,
                             alignment: WrapAlignment.center,
@@ -3756,9 +3792,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           ),
                         ],
                         Padding(
-                          padding: const EdgeInsets.symmetric(
+                          padding: EdgeInsets.symmetric(
                             horizontal: 32,
-                            vertical: 16,
+                            vertical: compact ? 7 : 16,
                           ),
                           child: Divider(height: 1, color: c.line),
                         ),
@@ -3795,7 +3831,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                         slideOffset: 4,
                                         style: TextStyle(
                                           color: c.text,
-                                          fontSize: 52,
+                                          fontSize: compact ? 40 : 52,
                                           height: 1.0,
                                           fontWeight: FontWeight.w800,
                                           fontFeatures: AppTextStyles.tabular,
@@ -3806,7 +3842,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                         '次',
                                         style: TextStyle(
                                           color: c.muted,
-                                          fontSize: 17,
+                                          fontSize: compact ? 16 : 17,
                                           fontWeight: FontWeight.w600,
                                         ),
                                       ),
@@ -3828,114 +3864,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           ],
                         ),
 
-                      if (!timed) const SizedBox(height: 20),
-
-                      // Giant 84dp Primary Action Circle (check for active set, arrow for completed slot)
-                      if (!timed)
-                        Column(
-                          children: [
-                            Semantics(
-                              button: true,
-                              enabled: !_adjusting,
-                              label: isCompletedSlot
-                                  ? completedActionLabel
-                                  : _isFinalSetOfWorkout
-                                  ? '完成最后一组'
-                                  : _exercise.isCardio
-                                  ? '完成有氧'
-                                  : '完成本组',
-                              child: TactilePress(
-                                haptic: false,
-                                pressedScale: 0.92,
-                                enabled: !_adjusting,
-                                child: GestureDetector(
-                                  key: const ValueKey('complete_set_button'),
-                                  onTap: _adjusting
-                                      ? null
-                                      : isCompletedSlot
-                                      ? _handleCompletedSlotPrimaryAction
-                                      : _completeSet,
-                                  onLongPress: _adjusting
-                                      ? null
-                                      : isCompletedSlot
-                                      ? () => _showFocusBanner('这个动作已完成，记录已保留。')
-                                      : _openEffortPicker,
-                                  child: AnimatedContainer(
-                                    duration: disableAnimations
-                                        ? Duration.zero
-                                        : AppMotion.short,
-                                    curve: Curves.easeOutCubic,
-                                    width: 84,
-                                    height: 84,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: isCompletedSlot
-                                          ? (_adjusting
-                                                ? c.accent.withValues(
-                                                    alpha: 0.4,
-                                                  )
-                                                : c.accent)
-                                          : (_adjusting
-                                                ? c.sage.withValues(alpha: 0.4)
-                                                : c.sage),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color:
-                                              (isCompletedSlot
-                                                      ? c.accent
-                                                      : c.sage)
-                                                  .withValues(alpha: 0.28),
-                                          blurRadius: 24,
-                                          offset: const Offset(0, 8),
-                                        ),
-                                      ],
-                                    ),
-                                    alignment: Alignment.center,
-                                    child: Icon(
-                                      _adjusting
-                                          ? Icons.hourglass_top_rounded
-                                          : isCompletedSlot
-                                          ? Icons.arrow_forward_rounded
-                                          : Icons.check_rounded,
-                                      size: 42,
-                                      color: isCompletedSlot
-                                          ? c.onAccent
-                                          : const Color(0xFF0E0D0C),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Semantics(
-                              liveRegion: _adjusting,
-                              child: Text(
-                                _adjusting
-                                    ? '正在重排剩余训练…'
-                                    : isCompletedSlot
-                                    ? completedActionLabel
-                                    : _isFinalSetOfWorkout
-                                    ? '完成最后一组'
-                                    : _setReaction ??
-                                          (_exercise.isCardio
-                                              ? '完成有氧 · 长按标记体感'
-                                              : '完成本组 · 长按标记体感'),
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: _adjusting
-                                      ? c.text
-                                      : isCompletedSlot
-                                      ? c.sage
-                                      : c.muted,
-                                  fontSize: 12.5,
-                                  fontWeight: isCompletedSlot
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+                      if (action != null) ...[
+                        const SizedBox(height: 20),
+                        action,
+                      ],
                     ],
                   ),
                 ),
@@ -3985,6 +3917,204 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildFocusBodyShell({
+    required BoxConstraints constraints,
+    required bool preferDock,
+    required double minDockedBodyHeight,
+    required Widget? Function(bool compact) primaryActionBuilder,
+    required Widget Function(
+      double minBodyHeight,
+      bool compact,
+      Widget? inlinePrimaryAction,
+    )
+    bodyBuilder,
+  }) {
+    final dockPrimaryAction =
+        preferDock && constraints.maxHeight >= minDockedBodyHeight;
+    final primaryAction = primaryActionBuilder(dockPrimaryAction);
+
+    if (dockPrimaryAction && primaryAction != null) {
+      return Column(
+        children: [
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, bodyConstraints) {
+                const topPad = 4.0;
+                const bottomPad = 6.0;
+                final minBodyHeight =
+                    (bodyConstraints.maxHeight - topPad - bottomPad).clamp(
+                      0.0,
+                      2000.0,
+                    );
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, topPad, 20, bottomPad),
+                  child: bodyBuilder(minBodyHeight, true, null),
+                );
+              },
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+            child: primaryAction,
+          ),
+        ],
+      );
+    }
+
+    const topPad = 8.0;
+    const bottomPad = 12.0;
+    final minBodyHeight = (constraints.maxHeight - topPad - bottomPad).clamp(
+      0.0,
+      2000.0,
+    );
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, topPad, 20, bottomPad),
+      child: bodyBuilder(minBodyHeight, false, primaryAction),
+    );
+  }
+
+  /// Primary action (check for active set, arrow for completed slot)
+  /// paired with its helper label.
+  Widget _buildPrimaryActionControl(
+    AppPalette c, {
+    required bool isCompletedSlot,
+    required String completedActionLabel,
+    required bool disableAnimations,
+    required bool compact,
+    required String? setValues,
+  }) {
+    final icon = Icon(
+      _adjusting
+          ? Icons.hourglass_top_rounded
+          : isCompletedSlot
+          ? Icons.arrow_forward_rounded
+          : Icons.check_rounded,
+      size: setValues != null
+          ? 26
+          : compact
+          ? 36
+          : 42,
+      color: isCompletedSlot ? c.onAccent : const Color(0xFF0E0D0C),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          button: true,
+          enabled: !_adjusting,
+          label: isCompletedSlot
+              ? completedActionLabel
+              : _isFinalSetOfWorkout
+              ? '完成最后一组'
+              : _exercise.isCardio
+              ? '完成有氧'
+              : '完成本组',
+          child: TactilePress(
+            haptic: false,
+            pressedScale: 0.92,
+            enabled: !_adjusting,
+            child: GestureDetector(
+              key: const ValueKey('complete_set_button'),
+              onTap: _adjusting
+                  ? null
+                  : isCompletedSlot
+                  ? _handleCompletedSlotPrimaryAction
+                  : _completeSet,
+              onLongPress: _adjusting
+                  ? null
+                  : isCompletedSlot
+                  ? () => _showFocusBanner('这个动作已完成，记录已保留。')
+                  : _openEffortPicker,
+              child: AnimatedContainer(
+                key: ValueKey(setValues != null),
+                duration: disableAnimations ? Duration.zero : AppMotion.short,
+                curve: Curves.easeOutCubic,
+                width: setValues != null
+                    ? null
+                    : compact
+                    ? 68
+                    : 84,
+                height: compact ? 68 : 84,
+                decoration: BoxDecoration(
+                  shape: setValues == null
+                      ? BoxShape.circle
+                      : BoxShape.rectangle,
+                  borderRadius: setValues == null
+                      ? null
+                      : BorderRadius.circular(34),
+                  color: isCompletedSlot
+                      ? (_adjusting
+                            ? c.accent.withValues(alpha: 0.4)
+                            : c.accent)
+                      : (_adjusting ? c.sage.withValues(alpha: 0.4) : c.sage),
+                  boxShadow: [
+                    BoxShadow(
+                      color: (isCompletedSlot ? c.accent : c.sage).withValues(
+                        alpha: 0.28,
+                      ),
+                      blurRadius: compact ? 16 : 24,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                alignment: Alignment.center,
+                child: setValues == null
+                    ? icon
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              icon,
+                              const SizedBox(width: 8),
+                              Text(
+                                setValues,
+                                key: const ValueKey('complete_set_values'),
+                                style: const TextStyle(
+                                  color: Color(0xFF0E0D0C),
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: AppTextStyles.tabular,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          ),
+        ),
+        SizedBox(height: compact ? 6 : 10),
+        Semantics(
+          liveRegion: _adjusting,
+          child: Text(
+            _adjusting
+                ? '正在重排剩余训练…'
+                : isCompletedSlot
+                ? completedActionLabel
+                : _isFinalSetOfWorkout
+                ? '完成最后一组'
+                : _setReaction ??
+                      (_exercise.isCardio ? '完成有氧 · 长按标记体感' : '完成本组 · 长按标记体感'),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: _adjusting
+                  ? c.text
+                  : isCompletedSlot
+                  ? c.sage
+                  : c.muted,
+              fontSize: 12.5,
+              fontWeight: isCompletedSlot ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -4535,17 +4665,33 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          _exercise.isTimed
-                              ? '$_exerciseDisplayName ${!_exercise.isCardio ? nextWeight : ''}$_timedLabel'
-                              : '$_exerciseDisplayName $nextWeight$_currentReps 次',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        DefaultTextStyle.merge(
                           style: TextStyle(
                             color: c.text,
                             fontSize: 14.5,
                             fontWeight: FontWeight.w700,
                             fontFeatures: AppTextStyles.tabular,
+                          ),
+                          child: Wrap(
+                            spacing: 5,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                _exerciseDisplayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  _exercise.isTimed
+                                      ? '${!_exercise.isCardio ? nextWeight : ''}$_timedLabel'
+                                      : '$nextWeight$_currentReps 次',
+                                  key: const Key('rest_next_metrics'),
+                                  maxLines: 1,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],

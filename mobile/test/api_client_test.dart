@@ -12,6 +12,20 @@ import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/credential_store.dart';
 import 'package:suilian_ai/services/health_connect_service.dart';
 import 'package:suilian_ai/services/local_store.dart';
+import 'package:suilian_ai/services/update_service.dart';
+
+class _SyncSendSpyClient extends http.BaseClient {
+  _SyncSendSpyClient(this._inner);
+
+  final http.Client _inner;
+  int syncSendCalls = 0;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    syncSendCalls++;
+    return _inner.send(request);
+  }
+}
 
 class _ToggleHealthService implements HealthConnectService {
   _ToggleHealthService({
@@ -1502,4 +1516,232 @@ void main() {
       expect(greets.last['health_context'], exerciseOnly);
     },
   );
+
+  group('loginWithApiKey app_version', () {
+    http.Response installOk(String token) => http.Response(
+      jsonEncode({'installation_id': 'ins_ver', 'access_token': token}),
+      201,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
+
+    test(
+      'sends trimmed version from appVersionReader and MethodChannelUpdatePlatform',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final sentVersions = <String?>[];
+        final client = MockClient((request) async {
+          expect(request.url.path, '/v1/installations');
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          sentVersions.add(body['app_version'] as String?);
+          return installOk('tok_ver_123456789012345678901234');
+        });
+
+        final customApi = ApiClient(
+          client: client,
+          baseUrl: 'https://api.test',
+          appVersionReader: () async => ' 1.0.37 ',
+        );
+        await customApi.loginWithApiKey('VERSION-KEY-1');
+        expect(sentVersions.last, '1.0.37');
+        expect(await customApi.authToken(), 'tok_ver_123456789012345678901234');
+
+        // Verify composition-root wiring via UpdateService.currentVersion().
+        const ch = MethodChannel('ai.suilian.suilian_ai/update');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          ch,
+          (call) async => call.method == 'getAppVersion'
+              ? <String, Object?>{
+                  'version_name': '1.0.37',
+                  'version_code': 2037,
+                }
+              : null,
+        );
+        addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+
+        final updateService = UpdateService(baseUrl: 'https://api.test');
+        final platformApi = ApiClient(
+          client: client,
+          baseUrl: 'https://api.test',
+          appVersionReader: () async =>
+              (await updateService.currentVersion())?.versionName,
+        );
+        await platformApi.loginWithApiKey('VERSION-KEY-2');
+        expect(sentVersions, ['1.0.37', '1.0.37']);
+      },
+    );
+
+    test(
+      'defaults to unknown without awaiting extra futures when appVersionReader is null',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        Map<String, dynamic>? sentBody;
+        final spyClient = _SyncSendSpyClient(
+          MockClient((request) async {
+            sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+            return installOk('tok_noreader_12345678901234567890');
+          }),
+        );
+        final api = ApiClient(client: spyClient, baseUrl: 'https://api.test');
+
+        final loginFuture = api.loginWithApiKey('NO-READER-KEY');
+        // Must invoke the HTTP client synchronously with no intermediate await.
+        expect(spyClient.syncSendCalls, 1);
+
+        await loginFuture;
+        expect(sentBody?['app_version'], 'unknown');
+        expect(sentBody?['app_version'], isNot('0.3.0'));
+        expect(await api.authToken(), 'tok_noreader_12345678901234567890');
+      },
+    );
+
+    test(
+      'falls back to unknown when version lookup is missing, empty, throws, or times out',
+      () async {
+        final cases = <String, Future<String?> Function()>{
+          'null': () async => null,
+          'empty': () async => '',
+          'whitespace': () async => '  \t\n ',
+          'async error': () async => throw Exception('platform error'),
+          'sync error': () => throw StateError('sync failure'),
+          'timeout': () => Completer<String?>().future,
+        };
+
+        for (final entry in cases.entries) {
+          SharedPreferences.setMockInitialValues({});
+          Map<String, dynamic>? sentBody;
+          final token = 'tok_${entry.key.replaceAll(' ', '_')}_12345678901234';
+          final client = MockClient((request) async {
+            sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+            return installOk(token);
+          });
+          final api = ApiClient(
+            client: client,
+            baseUrl: 'https://api.test',
+            appVersionReader: entry.value,
+            appVersionTimeout: const Duration(milliseconds: 20),
+          );
+
+          await api.loginWithApiKey('FALLBACK-KEY');
+          expect(sentBody?['app_version'], 'unknown', reason: entry.key);
+          expect(await api.authToken(), token, reason: entry.key);
+        }
+      },
+    );
+
+    test(
+      'aborts login with 409 before network send when invalidated while awaiting appVersionReader',
+      () async {
+        // 1. clearLocalCredentials invalidates login while awaiting version read.
+        SharedPreferences.setMockInitialValues({});
+        final versionStarted = Completer<void>();
+        final versionGate = Completer<String?>();
+        var networkCalls = 0;
+        final client = MockClient((_) async {
+          networkCalls++;
+          return installOk('should_not_be_saved_12345678901234');
+        });
+        final api = ApiClient(
+          client: client,
+          baseUrl: 'https://api.test',
+          appVersionReader: () {
+            if (!versionStarted.isCompleted) versionStarted.complete();
+            return versionGate.future;
+          },
+        );
+
+        final loginFuture = api.loginWithApiKey('RACE-KEY');
+        await versionStarted.future;
+        expect(networkCalls, 0);
+
+        await api.clearLocalCredentials();
+        versionGate.complete('1.0.37');
+
+        await expectLater(
+          loginFuture,
+          throwsA(
+            isA<ApiException>().having((e) => e.statusCode, 'statusCode', 409),
+          ),
+        );
+        expect(networkCalls, 0);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getString(CredentialStore.prefKeyTokenRef), isNull);
+        expect(prefs.getBool('local_session_active'), isFalse);
+
+        // 2. A newer login supersedes an older login still awaiting version read.
+        SharedPreferences.setMockInitialValues({});
+        final firstStarted = Completer<void>();
+        final firstGate = Completer<String?>();
+        final sentRequests = <Map<String, dynamic>>[];
+        var readCount = 0;
+        final raceClient = MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          sentRequests.add(body);
+          return installOk('tok_${body['invite_code']}_12345678901234567890');
+        });
+        final raceApi = ApiClient(
+          client: raceClient,
+          baseUrl: 'https://api.test',
+          appVersionReader: () {
+            final call = ++readCount;
+            if (call == 1) {
+              firstStarted.complete();
+              return firstGate.future;
+            }
+            return Future<String?>.value('1.0.37');
+          },
+        );
+
+        final firstLogin = raceApi.loginWithApiKey('FIRST-KEY');
+        await firstStarted.future;
+
+        await raceApi.loginWithApiKey('SECOND-KEY');
+        firstGate.complete('1.0.36');
+
+        await expectLater(
+          firstLogin,
+          throwsA(
+            isA<ApiException>().having((e) => e.statusCode, 'statusCode', 409),
+          ),
+        );
+        expect(sentRequests.length, 1);
+        expect(sentRequests.single['invite_code'], 'SECOND-KEY');
+        expect(sentRequests.single['app_version'], '1.0.37');
+        expect(
+          await raceApi.authToken(),
+          'tok_SECOND-KEY_12345678901234567890',
+        );
+
+        // 3. Invalidated hung version lookup also aborts with 409 after timeout.
+        SharedPreferences.setMockInitialValues({});
+        final hangStarted = Completer<void>();
+        var hangNetworkCalls = 0;
+        final hangApi = ApiClient(
+          client: MockClient((_) async {
+            hangNetworkCalls++;
+            return installOk('should_not_be_saved_hang_1234567890');
+          }),
+          baseUrl: 'https://api.test',
+          appVersionTimeout: const Duration(milliseconds: 80),
+          appVersionReader: () {
+            if (!hangStarted.isCompleted) hangStarted.complete();
+            return Completer<String?>().future;
+          },
+        );
+
+        final hangLogin = hangApi.loginWithApiKey('HANG-KEY');
+        final hangExpectation = expectLater(
+          hangLogin,
+          throwsA(
+            isA<ApiException>().having((e) => e.statusCode, 'statusCode', 409),
+          ),
+        );
+        await hangStarted.future;
+        await hangApi.clearLocalCredentials();
+        await hangExpectation;
+        expect(hangNetworkCalls, 0);
+      },
+    );
+  });
 }
