@@ -93,6 +93,18 @@ abstract final class AppColors {
   static const sky = sage;
   static const violet = indigo;
   static const orange = amber;
+
+  /// Returns [obsidian] or [Colors.white], whichever yields higher WCAG contrast
+  /// against [background].
+  static Color contrastingOn(Color background) {
+    final bgLum = background.computeLuminance();
+    final darkLum = obsidian.computeLuminance();
+    final darkRatio =
+        ((bgLum > darkLum ? bgLum : darkLum) + 0.05) /
+        ((bgLum > darkLum ? darkLum : bgLum) + 0.05);
+    final lightRatio = 1.05 / (bgLum + 0.05);
+    return darkRatio >= lightRatio ? obsidian : Colors.white;
+  }
 }
 
 abstract final class AppShadows {
@@ -179,6 +191,8 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final bool isDark;
 
   Color get onText => isDark ? background : Colors.white;
+  /// High-contrast foreground for solid orange [accent] surfaces (>= 4.5:1 AA).
+  Color get onAccent => AppColors.obsidian;
   Color get barShadowColor =>
       isDark ? const Color(0x66000000) : const Color(0x140F172A);
 
@@ -400,7 +414,7 @@ abstract final class AppTheme {
           primary: p.text,
           onPrimary: p.onText,
           secondary: p.accent,
-          onSecondary: Colors.white,
+          onSecondary: p.onAccent,
           surface: p.panel,
           onSurface: p.text,
           surfaceContainerHighest: p.panelSoft,
@@ -550,9 +564,9 @@ abstract final class AppTheme {
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
             backgroundColor: p.accent,
-            foregroundColor: Colors.white,
+            foregroundColor: p.onAccent,
             disabledBackgroundColor: p.accent.withValues(alpha: 0.38),
-            disabledForegroundColor: Colors.white.withValues(alpha: 0.72),
+            disabledForegroundColor: p.text.withValues(alpha: 0.55),
             elevation: 0,
             minimumSize: const Size.fromHeight(54),
             shape: RoundedRectangleBorder(

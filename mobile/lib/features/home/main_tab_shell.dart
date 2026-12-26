@@ -59,6 +59,11 @@ class _MainTabShellState extends State<MainTabShell> {
   }
 
   Future<void> _restoreMinimizedWorkout(ActiveWorkoutSession session) async {
+    if (session.plan.exercises.isEmpty) {
+      ActiveWorkoutCoordinator.instance.clearWorkout();
+      unawaited(widget.store.clearActiveSession());
+      return;
+    }
     AppHaptics.selection();
     await Navigator.of(context).push<void>(
       PageRouteBuilder<void>(
@@ -89,7 +94,11 @@ class _MainTabShellState extends State<MainTabShell> {
 
   @override
   Widget build(BuildContext context) {
-    final minimized = ActiveWorkoutCoordinator.instance.minimizedSession;
+    final rawMinimized = ActiveWorkoutCoordinator.instance.minimizedSession;
+    final minimized =
+        rawMinimized != null && rawMinimized.plan.exercises.isNotEmpty
+        ? rawMinimized
+        : null;
 
     return CircularRevealTabScaffold(
       controller: _tabController,
@@ -118,7 +127,10 @@ class _MainTabShellState extends State<MainTabShell> {
           label: '课程',
           icon: Icons.layers_outlined,
           activeIcon: Icons.layers_rounded,
-          builder: (_) => CoursePacksScreen(store: widget.store),
+          builder: (_) => CoursePacksScreen(
+            store: widget.store,
+            apiClient: widget.apiClient,
+          ),
         ),
         CircularRevealTabItem(
           label: '记录',
@@ -183,6 +195,7 @@ class _PersistentWorkoutMiniBarState extends State<_PersistentWorkoutMiniBar> {
   Widget build(BuildContext context) {
     final c = context.colors;
     final s = widget.session;
+    if (s.plan.exercises.isEmpty) return const SizedBox.shrink();
     final idx = s.currentExerciseIndex.clamp(0, s.plan.exercises.length - 1);
     final exercise = s.plan.exercises[idx];
     final currentSet = s.perExerciseSetIndex[idx] ?? 1;

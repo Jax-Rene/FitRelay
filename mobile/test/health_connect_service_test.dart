@@ -124,7 +124,10 @@ void main() {
     expect(context['steps_today'], 8420);
     expect(context['active_calories_today'], 390);
     expect(context['resting_heart_rate_bpm'], 58);
-    expect((context['latest_workout'] as Map)['title'], '跑步');
+    final latestWorkoutCtx = context['latest_workout'] as Map;
+    expect(latestWorkoutCtx.containsKey('title'), isFalse);
+    expect(latestWorkoutCtx['duration_minutes'], 35);
+    expect(latestWorkoutCtx['hours_ago'], 12);
   });
 
   test('recoveryHint adapts to short sleep and recent workout', () {

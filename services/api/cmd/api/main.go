@@ -392,6 +392,37 @@ func (s *server) install(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"installation_id": id, "access_token": token})
 }
 
+// Older clients may include Health Connect readings without having asked
+// for online coaching consent. Never relay those readings to an AI provider.
+// Keep only numeric summaries, excluding user-defined workout titles.
+func healthForAI(r *http.Request, input map[string]any) map[string]any {
+	if r.Header.Get("X-FitRelay-Health-AI") != "1" || len(input) == 0 {
+		return nil
+	}
+	out := make(map[string]any)
+	for _, key := range []string{
+		"sleep_minutes", "deep_sleep_minutes", "rem_sleep_minutes",
+		"workouts_last_7_days_count", "workouts_last_7_days_minutes",
+		"steps_today", "active_calories_today", "resting_heart_rate_bpm",
+	} {
+		if v, ok := input[key].(float64); ok {
+			out[key] = v
+		}
+	}
+	if workout, ok := input["latest_workout"].(map[string]any); ok {
+		latest := make(map[string]any)
+		for _, key := range []string{"duration_minutes", "hours_ago"} {
+			if v, ok := workout[key].(float64); ok {
+				latest[key] = v
+			}
+		}
+		if len(latest) != 0 {
+			out["latest_workout"] = latest
+		}
+	}
+	return out
+}
+
 func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 	var request planRequest
 	if !decodeJSON(w, r, &request) {
@@ -414,7 +445,9 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 	if s.ai != nil && len(request.AvailableExerciseSlugs) > 0 {
 		started := time.Now()
 		var aiPlan workoutPlan
-		err := s.ai.completeJSON(r.Context(), "generate_workout_plan", request, &aiPlan)
+		aiInput := request
+		aiInput.HealthContext = healthForAI(r, request.HealthContext)
+		err := s.ai.completeJSON(r.Context(), "generate_workout_plan", aiInput, &aiPlan)
 		allowed := make(map[string]bool, len(request.AvailableExerciseSlugs))
 		for _, slug := range request.AvailableExerciseSlugs {
 			if slug != "" && !dislikedSet[slug] {
@@ -692,7 +725,9 @@ func (s *server) coachGreeting(w http.ResponseWriter, r *http.Request) {
 	if s.ai != nil && request.RequestID != "" {
 		started := time.Now()
 		var generated aiGreeting
-		err := s.ai.completeJSON(r.Context(), "coach_greeting", request, &generated)
+		aiInput := request
+		aiInput.HealthContext = healthForAI(r, request.HealthContext)
+		err := s.ai.completeJSON(r.Context(), "coach_greeting", aiInput, &generated)
 		if err == nil && strings.TrimSpace(generated.Greeting) != "" {
 			mood := normalizeGreetingMood(generated.Mood)
 			tag := strings.TrimSpace(generated.Tag)

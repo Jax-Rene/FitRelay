@@ -8,6 +8,7 @@ import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
@@ -494,9 +495,10 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
 }
 
 class CoursePacksScreen extends StatefulWidget {
-  const CoursePacksScreen({super.key, this.store});
+  const CoursePacksScreen({super.key, this.store, this.apiClient});
 
   final FitRelayStore? store;
+  final ApiClient? apiClient;
 
   @override
   State<CoursePacksScreen> createState() => _CoursePacksScreenState();
@@ -571,15 +573,30 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
       presets: _presets,
       capabilities: _capabilities,
     );
-    if (!pack.isBuiltIn) {
+    if (startImmediately && plan.exercises.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('该课程包暂无动作，无法开始训练')),
+      );
+      return;
+    }
+    if (!pack.isBuiltIn && plan.exercises.isNotEmpty) {
       unawaited(_store.recordCoursePackUsed(pack.id));
     }
     if (!mounted) return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => startImmediately
-            ? WorkoutScreen(plan: plan, store: _store)
-            : PlanScreen(plan: plan, store: _store),
+            ? WorkoutScreen(
+                plan: plan,
+                store: _store,
+                apiClient: widget.apiClient,
+              )
+            : PlanScreen(
+                plan: plan,
+                store: _store,
+                apiClient: widget.apiClient,
+              ),
       ),
     );
     await _load();
@@ -638,13 +655,16 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
               ),
               const SizedBox(height: 12),
               ListTile(
+                enabled: pack.exercises.isNotEmpty,
                 leading: Icon(Icons.bolt_rounded, color: context.colors.accent),
                 title: const Text('直接开练'),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  unawaited(_launchPack(pack, startImmediately: true));
-                },
+                onTap: pack.exercises.isEmpty
+                    ? null
+                    : () {
+                        Navigator.pop(sheetContext);
+                        unawaited(_launchPack(pack, startImmediately: true));
+                      },
               ),
               ListTile(
                 leading: Icon(Icons.tune_rounded, color: context.colors.text),
@@ -846,8 +866,12 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                         pack: _packs[i],
                         onTap: () =>
                             _launchPack(_packs[i], startImmediately: false),
-                        onStart: () =>
-                            _launchPack(_packs[i], startImmediately: true),
+                        onStart: _packs[i].exercises.isEmpty
+                            ? null
+                            : () => _launchPack(
+                                _packs[i],
+                                startImmediately: true,
+                              ),
                         onMore: () => _showPackMenu(_packs[i]),
                       ),
                     ],
@@ -875,10 +899,12 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                         _starterPacks[i],
                         startImmediately: false,
                       ),
-                      onStart: () => _launchPack(
-                        _starterPacks[i],
-                        startImmediately: true,
-                      ),
+                      onStart: _starterPacks[i].exercises.isEmpty
+                          ? null
+                          : () => _launchPack(
+                              _starterPacks[i],
+                              startImmediately: true,
+                            ),
                       onMore: () => _showPackMenu(_starterPacks[i]),
                     ),
                   ],
@@ -904,7 +930,7 @@ class _CoursePackRow extends StatelessWidget {
 
   final WorkoutCoursePack pack;
   final VoidCallback onTap;
-  final VoidCallback onStart;
+  final VoidCallback? onStart;
   final VoidCallback onMore;
 
   @override

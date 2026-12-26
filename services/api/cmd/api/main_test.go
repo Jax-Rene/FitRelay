@@ -948,22 +948,51 @@ func (c *captureAIClient) completeJSON(_ context.Context, _ string, input any, _
 	return errors.New("force fallback after capture")
 }
 
-func TestPlanAcceptsHealthContext(t *testing.T) {
+func TestHealthContextRequiresExplicitAIConsent(t *testing.T) {
 	s, handler := testServer(t)
-	cap := &captureAIClient{}
-	s.ai = cap
+	capture := &captureAIClient{}
+	s.ai = capture
 	token := installForTest(t, handler)
-	body := `{"request_id":"req_hc_1","checkin":{"raw_text":"今天40分钟","available_minutes":40,"energy_level":3,"days_since_last_workout":2},"health_context":{"sleep_minutes":330,"steps_today":6400},"available_exercise_slugs":["leg_press"]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", bytes.NewBufferString(body))
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d body=%s", resp.Code, resp.Body.String())
-	}
-	pr, ok := cap.lastInput.(planRequest)
-	if !ok || pr.HealthContext == nil || pr.HealthContext["sleep_minutes"] != float64(330) {
-		t.Fatalf("health_context not forwarded to AI client: %#v", cap.lastInput)
+	for _, endpoint := range []string{"plans", "greeting"} {
+		for _, consent := range []string{"", "0", "1"} {
+			t.Run(endpoint+"/consent="+consent, func(t *testing.T) {
+				body := `{"request_id":"req_hc_1","local_hour":9,"checkin":{"available_minutes":40},
+					"health_context":{"sleep_minutes":330,"steps_today":6400,"note":"private",
+					"latest_workout":{"title":"private","duration_minutes":12}},
+					"available_exercise_slugs":["leg_press"]}`
+				req := httptest.NewRequest(http.MethodPost, "/v1/coach/"+endpoint, strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+token)
+				if consent != "" {
+					req.Header.Set("X-FitRelay-Health-AI", consent)
+				}
+				capture.lastInput = nil
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, req)
+				if resp.Code != http.StatusOK {
+					t.Fatalf("expected 200, got %d: %s", resp.Code, resp.Body.String())
+				}
+				var health map[string]any
+				switch p := capture.lastInput.(type) {
+				case planRequest:
+					health = p.HealthContext
+				case greetingRequest:
+					health = p.HealthContext
+				default:
+					t.Fatal("expected AI call")
+				}
+				if consent != "1" {
+					if health != nil {
+						t.Fatal("health data reached the AI provider without consent")
+					}
+					return
+				}
+				encoded, _ := json.Marshal(health)
+				if health["sleep_minutes"] != float64(330) || health["steps_today"] != float64(6400) ||
+					!bytes.Contains(encoded, []byte("duration_minutes")) || bytes.Contains(encoded, []byte("private")) {
+					t.Fatalf("unexpected health fields: %s", encoded)
+				}
+			})
+		}
 	}
 }
 

@@ -5,8 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/auth/login_screen.dart';
+import 'package:suilian_ai/features/home/home_screen.dart';
 import 'package:suilian_ai/features/onboarding/onboarding_screen.dart';
+import 'package:suilian_ai/features/plan/plan_screen.dart';
+import 'package:suilian_ai/features/workout/workout_screen.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
+import 'package:suilian_ai/services/api_client.dart';
+import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
 double _wcagContrastRatio(Color a, Color b) {
@@ -22,9 +27,15 @@ void _expectFilledButtonMeetsAaContrast(
   Finder finder, {
   Set<WidgetState> states = const <WidgetState>{},
 }) {
+  final element = tester.element(finder);
   final button = tester.widget<FilledButton>(finder);
-  final bg = button.style?.backgroundColor?.resolve(states);
-  final fg = button.style?.foregroundColor?.resolve(states);
+  final themeStyle = Theme.of(element).filledButtonTheme.style;
+  final bg =
+      button.style?.backgroundColor?.resolve(states) ??
+      themeStyle?.backgroundColor?.resolve(states);
+  final fg =
+      button.style?.foregroundColor?.resolve(states) ??
+      themeStyle?.foregroundColor?.resolve(states);
   expect(bg, isNotNull);
   expect(fg, isNotNull);
   expect(
@@ -103,7 +114,7 @@ void main() {
   });
 
   testWidgets(
-    'LoginScreen normalizes invalid key error, clears on typing, and ignores stale failure',
+    'LoginScreen clears invalid key errors on edit and locks the submitted key until the result',
     (tester) async {
       final firstAttempt = Completer<void>();
       var attempt = 0;
@@ -136,17 +147,16 @@ void main() {
       await tester.pump();
       expect(find.text('访问密钥无效'), findsNothing);
 
-      // Trigger a slow login and edit input before it fails; stale error is ignored.
       await tester.tap(find.byKey(const Key('login_submit')));
       await tester.pump();
-      await tester.enterText(
-        find.byKey(const Key('api_key_input')),
-        'EDITED-KEY',
-      );
-      await tester.pump();
-
+      final input = find.byKey(const Key('api_key_input'));
+      expect(tester.widget<TextField>(input).readOnly, isTrue);
       firstAttempt.completeError(Exception('API Key 已失效'));
       await tester.pumpAndSettle();
+      expect(find.text('访问密钥已失效'), findsOneWidget);
+      expect(tester.widget<TextField>(input).readOnly, isFalse);
+      await tester.enterText(input, 'EDITED-KEY');
+      await tester.pump();
       expect(find.text('访问密钥已失效'), findsNothing);
     },
   );
@@ -212,6 +222,240 @@ void main() {
           find.widgetWithText(FilledButton, '保存并进入  →'),
         );
       }
+    },
+  );
+
+  testWidgets(
+    'AppTheme, HomeScreen, PlanScreen, and WorkoutScreen orange surfaces meet WCAG AA contrast',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(411, 915));
+      addTearDown(() {
+        ActiveWorkoutCoordinator.instance.resetForTest();
+        tester.binding.setSurfaceSize(null);
+      });
+
+      for (final theme in [AppTheme.dark, AppTheme.light]) {
+        ActiveWorkoutCoordinator.instance.resetForTest();
+        SharedPreferences.setMockInitialValues({});
+        final themeBg = theme.filledButtonTheme.style?.backgroundColor?.resolve(
+          const <WidgetState>{},
+        );
+        final themeFg = theme.filledButtonTheme.style?.foregroundColor?.resolve(
+          const <WidgetState>{},
+        );
+        expect(themeBg, isNotNull);
+        expect(themeFg, isNotNull);
+        expect(
+          _wcagContrastRatio(themeBg!, themeFg!),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: HomeScreen(
+              date: DateTime(2026, 12, 26, 10),
+              store: FitRelayStore(),
+              autoCheckUpdate: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final orbContainer = tester.widget<Container>(
+          find.descendant(
+            of: find.byKey(const ValueKey('home_voice_orb')),
+            matching: find.byType(Container),
+          ),
+        );
+        final orbBg = (orbContainer.decoration as BoxDecoration?)?.color;
+        final orbIcon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byKey(const ValueKey('home_voice_orb')),
+            matching: find.byType(Icon),
+          ),
+        );
+        expect(orbBg, isNotNull);
+        expect(orbIcon.color, isNotNull);
+        expect(
+          _wcagContrastRatio(orbBg!, orbIcon.color!),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: PlanScreen(plan: fallbackPlan(40), store: FitRelayStore()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final slideTrack = tester.widget<Container>(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('plan_slide_start_button')),
+                matching: find.byType(Container),
+              )
+              .first,
+        );
+        final slideBg = (slideTrack.decoration as BoxDecoration?)?.color;
+        final slideLabel = tester.widget<Text>(find.text('开始训练  →'));
+        expect(slideBg, isNotNull);
+        expect(slideLabel.style?.color, isNotNull);
+        expect(
+          _wcagContrastRatio(slideBg!, slideLabel.style!.color!),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: WorkoutScreen(plan: fallbackPlan(40), store: FitRelayStore()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('rest_collapse_button')));
+        await tester.pumpAndSettle();
+        _expectFilledButtonMeetsAaContrast(
+          tester,
+          find.descendant(
+            of: find.byKey(const ValueKey('collapsed_rest_bar')),
+            matching: find.byType(FilledButton),
+          ),
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      }
+    },
+  );
+
+  testWidgets(
+    'HomeScreen 常用训练 shows two complete tiles on 411dp & 360dp@1.3x, scrolls, and separates tap actions',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() {
+        ActiveWorkoutCoordinator.instance.resetForTest();
+        tester.binding.setSurfaceSize(null);
+      });
+
+      final viewports = <({Size size, double textScale, bool expectTwoUp})>[
+        (size: const Size(411, 915), textScale: 1.0, expectTwoUp: true),
+        (size: const Size(360, 800), textScale: 1.3, expectTwoUp: true),
+        (size: const Size(320, 640), textScale: 1.0, expectTwoUp: false),
+        (size: const Size(360, 800), textScale: 1.6, expectTwoUp: false),
+      ];
+
+      for (final vp in viewports) {
+        await tester.binding.setSurfaceSize(vp.size);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('home_packs_${vp.size.width}_${vp.textScale}'),
+            theme: AppTheme.dark,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(vp.textScale),
+              ),
+              child: child!,
+            ),
+            home: HomeScreen(
+              date: DateTime(2026, 12, 26, 10),
+              store: FitRelayStore(),
+              autoCheckUpdate: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final listFinder = find.byKey(const ValueKey('home_pack_list'));
+        await tester.scrollUntilVisible(
+          listFinder,
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(listFinder);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final listRect = tester.getRect(listFinder);
+        final tile0Rect = tester.getRect(
+          find.byKey(const ValueKey('home_pack_tile_0')),
+        );
+        final open0Rect = tester.getRect(
+          find.byKey(const ValueKey('home_pack_open_0')),
+        );
+        final start0Rect = tester.getRect(
+          find.byKey(const ValueKey('home_pack_start_0')),
+        );
+
+        expect(tile0Rect.left, greaterThanOrEqualTo(listRect.left - 0.5));
+        expect(tile0Rect.width, lessThanOrEqualTo(listRect.width + 0.5));
+        expect(start0Rect.height, greaterThanOrEqualTo(44.0));
+        expect(open0Rect.bottom, lessThanOrEqualTo(start0Rect.top));
+
+        if (vp.expectTwoUp) {
+          final tile1Rect = tester.getRect(
+            find.byKey(const ValueKey('home_pack_tile_1')),
+          );
+          final start1Rect = tester.getRect(
+            find.byKey(const ValueKey('home_pack_start_1')),
+          );
+          expect(tile1Rect.right, lessThanOrEqualTo(listRect.right + 0.5));
+          expect(start1Rect.right, lessThanOrEqualTo(listRect.right + 0.5));
+          expect(start1Rect.height, greaterThanOrEqualTo(44.0));
+        }
+
+        // Horizontal scroll still reveals the 3rd starter pack tile.
+        await tester.drag(listFinder, const Offset(-260, 0));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('home_pack_tile_2')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      // Open-card and 直接开练 actions navigate to PlanScreen and WorkoutScreen without colliding.
+      await tester.binding.setSurfaceSize(const Size(411, 915));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: HomeScreen(
+            date: DateTime(2026, 12, 26, 10),
+            store: FitRelayStore(),
+            autoCheckUpdate: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final listFinder = find.byKey(const ValueKey('home_pack_list'));
+      await tester.scrollUntilVisible(
+        listFinder,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(listFinder);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('home_pack_open_0')));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlanScreen), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('home_pack_start_0')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home_pack_start_0')));
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutScreen), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     },
   );
 }

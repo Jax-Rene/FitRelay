@@ -32,6 +32,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     FitRelayStore? store,
     WorkoutPlanner? localPlanner,
     CredentialStore? credentialStore,
+    this._healthService,
   }) : _client = client ?? http.Client(),
        baseUrl =
            baseUrl ??
@@ -56,7 +57,103 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   final FitRelayStore _store;
   final WorkoutPlanner _localPlanner;
   final CredentialStore credentialStore;
+  final HealthConnectService? _healthService;
   int _authEpoch = 0;
+
+  static const Map<String, String> _healthNumericFieldPermissions = {
+    'sleep_minutes': HealthConnectStatus.readSleep,
+    'deep_sleep_minutes': HealthConnectStatus.readSleep,
+    'rem_sleep_minutes': HealthConnectStatus.readSleep,
+    'workouts_last_7_days_count': HealthConnectStatus.readExercise,
+    'workouts_last_7_days_minutes': HealthConnectStatus.readExercise,
+    'steps_today': HealthConnectStatus.readSteps,
+    'active_calories_today': HealthConnectStatus.readActiveCaloriesBurned,
+    'resting_heart_rate_bpm': HealthConnectStatus.readRestingHeartRate,
+  };
+
+  /// Evaluates current-account Health Connect access immediately before use.
+  /// Cloud sharing requires active session, per-account opt-in, valid consent,
+  /// live OS grant, and per-metric permission authorization; raw workout titles
+  /// are always stripped.
+  Future<({bool localSleep, Map<String, dynamic>? Function()? cloud})>
+  _resolveHealthForRequest(
+    Map<String, dynamic>? rawContext, {
+    HealthConnectService? healthService,
+  }) async {
+    final epoch = AccountPreferences.currentEpoch;
+    if (rawContext == null || rawContext.isEmpty) {
+      return (localSleep: false, cloud: null);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final acct = await AccountPreferences.resolve(prefs);
+    const consentKey = MethodChannelHealthConnectService.consentKey;
+    if (acct.isSignedOut ||
+        !acct.isStillActive(prefs) ||
+        (acct.isScoped && acct.getBool(consentKey) != true)) {
+      return (localSleep: false, cloud: null);
+    }
+    final service = healthService ?? _healthService;
+    HealthConnectStatus? liveStatus;
+    if (service != null) {
+      try {
+        liveStatus = await service.getStatus();
+      } catch (_) {
+        liveStatus = HealthConnectStatus.unavailable;
+      }
+    } else {
+      liveStatus = await MethodChannelHealthConnectService.checkLiveStatus(
+        prefs: prefs,
+        accountPrefs: acct,
+      );
+    }
+    final live = liveStatus == null
+        ? null
+        : (liveStatus.isAvailable && liveStatus.granted);
+    final consent = acct.getBool(consentKey) == true;
+    final localOk =
+        (live ?? (!acct.isScoped || consent)) &&
+        acct.isStillActive(prefs) &&
+        (!acct.isScoped || consent) &&
+        epoch == AccountPreferences.currentEpoch;
+    if (!localOk) return (localSleep: false, cloud: null);
+    final localSleep =
+        liveStatus == null ||
+        liveStatus.allowsPermission(HealthConnectStatus.readSleep);
+    bool mayShare() =>
+        live == true &&
+        acct.isScoped &&
+        acct.isStillActive(prefs) &&
+        epoch == AccountPreferences.currentEpoch &&
+        acct.getBool(consentKey) == true &&
+        acct.getBool(FitRelayStore.healthCloudSharingEnabledKey) == true;
+    if (!mayShare() || liveStatus == null) {
+      return (localSleep: localSleep, cloud: null);
+    }
+
+    // Restrict outbound shape and enforce per-permission grants even for a
+    // caller-provided greeting context; unknown partial sets fail closed.
+    final summary = <String, dynamic>{
+      for (final entry in _healthNumericFieldPermissions.entries)
+        if (liveStatus.allowsPermission(entry.value) &&
+            rawContext[entry.key] is num)
+          entry.key: rawContext[entry.key],
+    };
+    if (liveStatus.allowsPermission(HealthConnectStatus.readExercise)) {
+      final workout = rawContext['latest_workout'];
+      if (workout is Map) {
+        final latest = <String, dynamic>{
+          for (final key in const ['duration_minutes', 'hours_ago'])
+            if (workout[key] is num) key: workout[key],
+        };
+        if (latest.isNotEmpty) summary['latest_workout'] = latest;
+      }
+    }
+    // Recheck after the async credential lookup, right before encoding.
+    return (
+      localSleep: localSleep,
+      cloud: summary.isEmpty ? null : () => mayShare() ? summary : null,
+    );
+  }
 
   static String _normalizeOrigin(String url) =>
       CredentialStore.normalizeOrigin(url);
@@ -188,6 +285,15 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     if (loginEpoch != _authEpoch) {
       throw const ApiException('登录状态已变更，请重试', 409);
     }
+    // Preserve provably owned legacy upgrade data under its rightful owner
+    // namespace before clearing legacy session markers or saving the new token.
+    await AccountPreferences.attributeProvablyOwnedLegacyData(
+      preferences,
+      expectedOrigin: baseUrl,
+    );
+    if (loginEpoch != _authEpoch) {
+      throw const ApiException('登录状态已变更，请重试', 409);
+    }
     await preferences.setBool(_keyLocalSessionActive, false);
     final String? savedRef;
     try {
@@ -305,6 +411,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     List<String>? avoidedFocus,
     List<String>? painAreas,
     HealthSnapshot? healthSnapshot,
+    HealthConnectService? healthService,
   }) async {
     final parsed = CheckInParser.parse(
       rawText,
@@ -352,7 +459,15 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       maxCount: 50,
     );
 
+    final healthGate = await _resolveHealthForRequest(
+      healthSnapshot != null && healthSnapshot.hasAnyData
+          ? healthSnapshot.toApiContext()
+          : null,
+      healthService: healthService,
+    );
+
     final hasLowSleep =
+        healthGate.localSleep &&
         healthSnapshot?.sleep != null &&
         healthSnapshot!.sleep!.totalMinutes > 0 &&
         healthSnapshot.sleep!.totalMinutes < 360;
@@ -376,13 +491,15 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
     var serverResponded = false;
     try {
-      final response = await _sendAuthed(
-        (token) => _client
+      final response = await _sendAuthed((token) {
+        final health = healthGate.cloud?.call();
+        return _client
             .post(
               Uri.parse('$baseUrl/v1/coach/plans'),
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $token',
+                if (health != null) 'X-FitRelay-Health-AI': '1',
               },
               body: jsonEncode({
                 'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
@@ -399,8 +516,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                   exercisePresets,
                   now,
                 ),
-                if (healthSnapshot != null && healthSnapshot.hasAnyData)
-                  'health_context': healthSnapshot.toApiContext(),
+                'health_context': ?health,
                 if (exercisePrefs.frequentSlugsOrdered.isNotEmpty)
                   'frequent_exercise_slugs': exercisePrefs.frequentSlugsOrdered
                       .take(30)
@@ -414,8 +530,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                 'available_exercise_slugs': candidateSlugs,
               }),
             )
-            .timeout(const Duration(seconds: 35)),
-      );
+            .timeout(const Duration(seconds: 35));
+      });
       serverResponded = true;
 
       if (response.statusCode == 401) {
@@ -585,25 +701,34 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     String? weather,
     Map<String, dynamic>? healthContext,
     Map<String, dynamic>? lastWorkout,
+    HealthConnectService? healthService,
   }) async {
+    final healthGate = await _resolveHealthForRequest(
+      healthContext,
+      healthService: healthService,
+    );
     final fallback = buildLocalCoachGreeting(
       localHour: localHour,
       hasTodayWorkout: hasTodayWorkout,
       daysSinceLastWorkout: daysSinceLastWorkout,
       weather: weather,
-      sleepMinutes: (healthContext?['sleep_minutes'] as num?)?.toInt(),
+      sleepMinutes: healthGate.localSleep
+          ? (healthContext?['sleep_minutes'] as num?)?.toInt()
+          : null,
       lastSelfNote: lastWorkout?['self_note'] as String?,
       topExercise: lastWorkout?['top_exercise'] as String?,
       topLoadKg: (lastWorkout?['top_load_kg'] as num?)?.toDouble(),
     );
     try {
-      final response = await _sendAuthed(
-        (token) => _client
+      final response = await _sendAuthed((token) {
+        final health = healthGate.cloud?.call();
+        return _client
             .post(
               Uri.parse('$baseUrl/v1/coach/greeting'),
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': 'Bearer $token',
+                if (health != null) 'X-FitRelay-Health-AI': '1',
               },
               body: jsonEncode({
                 'request_id': 'greet_${DateTime.now().microsecondsSinceEpoch}',
@@ -611,12 +736,12 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                 'has_today_workout': hasTodayWorkout,
                 'days_since_last_workout': ?daysSinceLastWorkout,
                 if (weather != null && weather.isNotEmpty) 'weather': weather,
-                'health_context': ?healthContext,
+                'health_context': ?health,
                 'last_workout': ?lastWorkout,
               }),
             )
-            .timeout(const Duration(seconds: 8)),
-      );
+            .timeout(const Duration(seconds: 8));
+      });
       if (response.statusCode == 401) {
         throw const ApiException('登录凭证已失效，请重新登录', 401);
       }

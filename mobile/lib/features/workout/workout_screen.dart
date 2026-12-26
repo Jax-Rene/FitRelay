@@ -82,6 +82,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   bool _minimizing = false;
   bool _adjusting = false;
   bool _allowPop = false;
+  bool _hasWorkoutSession = false;
   String? _prBannerText;
   Timer? _prBannerTimer;
   String? _setReaction;
@@ -146,9 +147,6 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       duration: const Duration(milliseconds: 280),
     );
     WidgetsBinding.instance.addObserver(this);
-    unawaited(DeviceService.setWakelock(true));
-    ActiveWorkoutCoordinator.instance.markWorkoutOpened();
-    unawaited(ActiveWorkoutCoordinator.instance.requestNotificationPermission());
 
     final resume = widget.resumeSession;
     if (resume != null && resume.plan.exercises.isNotEmpty) {
@@ -190,6 +188,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _skippedIndices = {};
       _startedAt = DateTime.now();
     }
+
+    if (_exercises.isEmpty) {
+      _allowPop = true;
+      return;
+    }
+
+    _hasWorkoutSession = true;
+    unawaited(DeviceService.setWakelock(true));
+    ActiveWorkoutCoordinator.instance.markWorkoutOpened();
+    unawaited(ActiveWorkoutCoordinator.instance.requestNotificationPermission());
 
     _weightStep = _currentLoad >= 20 ? 5.0 : 2.5;
     _elapsedSeconds = DateTime.now().difference(_startedAt).inSeconds.clamp(
@@ -313,9 +321,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     _restTimer?.cancel();
     _prBannerTimer?.cancel();
     _arcController.dispose();
-    unawaited(DeviceService.setWakelock(false));
-    if (!_finishing && !_minimizing) {
-      ActiveWorkoutCoordinator.instance.clearWorkout();
+    if (_hasWorkoutSession) {
+      unawaited(DeviceService.setWakelock(false));
+      if (!_finishing && !_minimizing) {
+        ActiveWorkoutCoordinator.instance.clearWorkout();
+      }
     }
     super.dispose();
   }
@@ -919,7 +929,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           },
                           style: FilledButton.styleFrom(
                             backgroundColor: selected ? c.accent : c.panelSoft,
-                            foregroundColor: selected ? Colors.white : c.text,
+                            foregroundColor: selected ? c.onAccent : c.text,
                             minimumSize: const Size(0, 48),
                           ),
                           child: Text(effort.label),
@@ -1596,17 +1606,40 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       title: _planTitle,
       exercises: _exercises,
     );
-    final adjusted = await _apiClient.adjustPlan(
-      currentPlan,
-      type: type,
-      remainingMinutes: remainingMinutes,
-      avoidArea: avoidArea,
-      targetItemId: _exercise.itemId,
-      rawText: rawText,
-      completedItemIds: completedItemIds,
-      completedExerciseIndices: completedIndices,
-    );
+    WorkoutPlan adjusted;
+    try {
+      adjusted = await _apiClient.adjustPlan(
+        currentPlan,
+        type: type,
+        remainingMinutes: remainingMinutes,
+        avoidArea: avoidArea,
+        targetItemId: _exercise.itemId,
+        rawText: rawText,
+        completedItemIds: completedItemIds,
+        completedExerciseIndices: completedIndices,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _adjusting = false);
+      final message = error is ApiException && error.statusCode == 401
+          ? error.message
+          : '调整失败，请稍后重试';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+      return;
+    }
     if (!mounted) return;
+    if (adjusted.exercises.isEmpty) {
+      setState(() => _adjusting = false);
+      final message = adjusted.coachMessage.trim().isNotEmpty
+          ? adjusted.coachMessage
+          : '当前条件下暂无可替换的安全动作，建议结束本次训练。';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+      return;
+    }
     setState(() {
       _planTitle = adjusted.title;
       _exercises = [...adjusted.exercises];
@@ -1645,6 +1678,49 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+
+    if (_exercises.isEmpty) {
+      return Scaffold(
+        backgroundColor: c.focusBackground,
+        appBar: AppBar(backgroundColor: c.focusBackground),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '当前计划暂无可执行动作',
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '请返回调整训练偏好或时间后再开始训练。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: c.textSecondary,
+                      fontSize: 13.5,
+                      height: 1.5,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  FilledButton(
+                    key: const ValueKey('workout_empty_back_button'),
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    child: const Text('返回'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return PopScope(
       canPop: _allowPop,

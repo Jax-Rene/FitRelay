@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/app.dart';
+import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/credential_store.dart';
@@ -480,6 +481,340 @@ void main() {
       expect(
         (await FitRelayStore().loadProfile()).spokenIntroduction,
         'ProtectedUserA',
+      );
+    },
+  );
+
+  test(
+    'in-process original account re-login after transient failure preserves provably owned legacy history',
+    () async {
+      final legacyRecord = WorkoutRecord(
+        id: 'legacy_transient_a',
+        completedAt: DateTime(2026, 7, 24, 18),
+        durationSeconds: 1800,
+        completedSets: 6,
+        completedSetsByExercise: const {'leg_press': 6},
+        selfNote: '原账号训练记录',
+      );
+      for (final mode in ['write_throws', 'read_throws']) {
+        SharedPreferences.setMockInitialValues({
+          'local_session_active': true,
+          'access_token': 'legacy_tok_a',
+          'access_token_origin': testOrigin,
+          'saved_api_key': 'LEGACY-ORIG-A',
+          'onboarding_completed': true,
+          'profile_note': 'OriginalOwnerA',
+          'workout_records_v1': [jsonEncode(legacyRecord.toJson())],
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final fakeStorage = _FakeSecureStorage(
+          failWrite: mode == 'write_throws',
+          failRead: mode == 'read_throws',
+        );
+        final credStore = CredentialStore(storage: fakeStorage);
+
+        final first = await AccountPreferences.restoreSession(
+          prefs,
+          expectedOrigin: testOrigin,
+          credentialStore: credStore,
+        );
+        expect(first.isSignedOut, isTrue, reason: mode);
+        expect(prefs.getString('profile_note'), 'OriginalOwnerA', reason: mode);
+
+        // Secure storage recovers in the same process and original user logs in.
+        fakeStorage.failWrite = false;
+        fakeStorage.failRead = false;
+        final api = ApiClient(
+          baseUrl: testOrigin,
+          credentialStore: credStore,
+          client: MockClient(
+            (_) async => http.Response(
+              jsonEncode({
+                'installation_id': 'ins_orig_a',
+                'access_token': 'fresh_tok_a',
+              }),
+              201,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            ),
+          ),
+        );
+        await api.loginWithApiKey('LEGACY-ORIG-A');
+
+        final resolved = await AccountPreferences.resolve(prefs);
+        final store = FitRelayStore();
+        expect(resolved.isScoped, isTrue, reason: mode);
+        expect(resolved.getBool('onboarding_completed'), isTrue, reason: mode);
+        expect(
+          (await store.loadProfile()).spokenIntroduction,
+          'OriginalOwnerA',
+          reason: mode,
+        );
+        expect(
+          (await store.loadRecords()).single.id,
+          'legacy_transient_a',
+          reason: mode,
+        );
+        expect(prefs.getString('saved_api_key'), isNull, reason: mode);
+        expect(prefs.getString('access_token'), isNull, reason: mode);
+        expect(
+          prefs.getBool(AccountIdentity.legacyUnownedArchivedPrefKey),
+          isNull,
+          reason: mode,
+        );
+        expect(
+          prefs.containsKey(AccountIdentity.legacyUnownedKey('profile_note')),
+          isFalse,
+          reason: mode,
+        );
+      }
+    },
+  );
+
+  test(
+    'in-process different account login after transient failure isolates A and lets A recover later',
+    () async {
+      final legacyRecord = WorkoutRecord(
+        id: 'legacy_owned_a',
+        completedAt: DateTime(2026, 7, 24, 19),
+        durationSeconds: 1500,
+        completedSets: 4,
+        completedSetsByExercise: const {'leg_press': 4},
+        selfNote: 'A的历史记录',
+      );
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        'access_token': 'legacy_tok_a',
+        'access_token_origin': testOrigin,
+        'saved_api_key': 'LEGACY-USER-A',
+        'onboarding_completed': true,
+        'profile_note': 'OwnerProfileA',
+        'workout_records_v1': [jsonEncode(legacyRecord.toJson())],
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final fakeStorage = _FakeSecureStorage(failWrite: true);
+      final credStore = CredentialStore(storage: fakeStorage);
+
+      final first = await AccountPreferences.restoreSession(
+        prefs,
+        expectedOrigin: testOrigin,
+        credentialStore: credStore,
+      );
+      expect(first.isSignedOut, isTrue);
+
+      fakeStorage.failWrite = false;
+      final api = ApiClient(
+        baseUrl: testOrigin,
+        credentialStore: credStore,
+        client: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final code = body['invite_code'] as String;
+          return http.Response(
+            jsonEncode({
+              'installation_id': 'ins_$code',
+              'access_token': 'tok_$code',
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+
+      // Different user B logs in during the same process: must NOT see A's data.
+      await api.loginWithApiKey('DIFFERENT-USER-B');
+      final store = FitRelayStore();
+      final scopedB = await AccountPreferences.resolve(prefs);
+      expect(scopedB.isScoped, isTrue);
+      expect(scopedB.getBool('onboarding_completed') ?? false, isFalse);
+      expect((await store.loadProfile()).spokenIntroduction, isNull);
+      expect(await store.loadRecords(), isEmpty);
+      expect(prefs.getString('saved_api_key'), isNull);
+      expect(prefs.getString('access_token'), isNull);
+
+      // When B logs out and original user A logs in, A recovers all legacy data.
+      await api.clearLocalCredentials();
+      await api.loginWithApiKey('LEGACY-USER-A');
+      final scopedA = await AccountPreferences.resolve(prefs);
+      expect(scopedA.isScoped, isTrue);
+      expect(scopedA.accountId, isNot(equals(scopedB.accountId)));
+      expect(scopedA.getBool('onboarding_completed'), isTrue);
+      expect((await store.loadProfile()).spokenIntroduction, 'OwnerProfileA');
+      expect((await store.loadRecords()).single.id, 'legacy_owned_a');
+    },
+  );
+
+  test(
+    'unknown-ownership legacy data after transient failure remains quarantined on login',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        'access_token': 'legacy_tok_no_key',
+        'access_token_origin': testOrigin,
+        'onboarding_completed': true,
+        'profile_note': 'UnknownLegacyOwner',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final fakeStorage = _FakeSecureStorage(failWrite: true);
+      final credStore = CredentialStore(storage: fakeStorage);
+
+      final first = await AccountPreferences.restoreSession(
+        prefs,
+        expectedOrigin: testOrigin,
+        credentialStore: credStore,
+      );
+      expect(first.isSignedOut, isTrue);
+
+      fakeStorage.failWrite = false;
+      final api = ApiClient(
+        baseUrl: testOrigin,
+        credentialStore: credStore,
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'installation_id': 'ins_any',
+              'access_token': 'fresh_tok_any',
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+      );
+      await api.loginWithApiKey('ANY-USER-KEY');
+
+      final store = FitRelayStore();
+      expect((await store.loadProfile()).spokenIntroduction, isNull);
+      expect(prefs.getBool(AccountIdentity.legacyUnownedArchivedPrefKey), isTrue);
+      expect(
+        prefs.getString(AccountIdentity.legacyUnownedKey('profile_note')),
+        'UnknownLegacyOwner',
+      );
+    },
+  );
+
+  test(
+    'restoreSession enforces normalized expectedOrigin and fails closed on mismatch or missing origin',
+    () async {
+      // 1. Mismatched origin must not activate, show, or leak legacy data.
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        'access_token': 'tok_other_origin',
+        'access_token_origin': 'https://other.api.test',
+        'saved_api_key': 'KEY-SHARED',
+        'onboarding_completed': true,
+        'profile_note': 'OtherOriginUser',
+      });
+      final mismatchPrefs = await SharedPreferences.getInstance();
+      final mismatchStore = CredentialStore(storage: _FakeSecureStorage());
+      final mismatch = await AccountPreferences.restoreSession(
+        mismatchPrefs,
+        expectedOrigin: testOrigin,
+        credentialStore: mismatchStore,
+      );
+      expect(mismatch.isSignedOut, isTrue);
+      expect(mismatch.isScoped, isFalse);
+      expect(mismatch.accountId, isNull);
+      expect(mismatchPrefs.getBool('local_session_active'), isFalse);
+      expect(mismatchPrefs.getString('saved_api_key'), isNull);
+      expect(mismatchPrefs.getString('access_token'), isNull);
+      expect((await FitRelayStore().loadProfile()).spokenIntroduction, isNull);
+
+      // 2. Missing origin fails closed rather than falling back to another origin.
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        'access_token': 'tok_no_origin',
+        'saved_api_key': 'KEY-NO-ORIGIN',
+        'profile_note': 'NoOriginUser',
+      });
+      final missingOriginPrefs = await SharedPreferences.getInstance();
+      final missingOrigin = await AccountPreferences.restoreSession(
+        missingOriginPrefs,
+        expectedOrigin: testOrigin,
+        credentialStore: CredentialStore(storage: _FakeSecureStorage()),
+      );
+      expect(missingOrigin.isSignedOut, isTrue);
+      expect((await FitRelayStore().loadProfile()).spokenIntroduction, isNull);
+
+      // 3. Equivalent normalized origin preserves safe legacy upgrades.
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        'access_token': 'tok_norm_origin',
+        'access_token_origin': 'HTTPS://API.TEST:443/',
+        'saved_api_key': 'KEY-NORM',
+        'onboarding_completed': true,
+        'profile_note': 'NormalizedOriginUser',
+      });
+      final normPrefs = await SharedPreferences.getInstance();
+      final normRestored = await AccountPreferences.restoreSession(
+        normPrefs,
+        expectedOrigin: testOrigin,
+        credentialStore: CredentialStore(storage: _FakeSecureStorage()),
+      );
+      expect(normRestored.isScoped, isTrue);
+      expect(
+        normRestored.accountId,
+        AccountIdentity.deriveId(origin: testOrigin, apiKey: 'KEY-NORM'),
+      );
+      expect(
+        (await FitRelayStore().loadProfile()).spokenIntroduction,
+        'NormalizedOriginUser',
+      );
+      expect(normPrefs.getString('saved_api_key'), isNull);
+      expect(normPrefs.getString('access_token'), isNull);
+    },
+  );
+
+  testWidgets(
+    'SuilianApp refuses to activate or send requests for a mismatched origin session',
+    (tester) async {
+      final otherOrigin = 'https://other.api.test';
+      final otherAccountId = AccountIdentity.deriveId(
+        origin: otherOrigin,
+        apiKey: 'KEY-OTHER',
+      );
+      final fakeStorage = _FakeSecureStorage();
+      final credStore = CredentialStore(storage: fakeStorage);
+      SharedPreferences.setMockInitialValues({
+        'local_session_active': true,
+        AccountIdentity.activeAccountIdPrefKey: otherAccountId,
+        AccountIdentity.sessionStatePrefKey: 'active',
+        AccountIdentity.scopedKey(otherAccountId, 'onboarding_completed'): true,
+        AccountIdentity.scopedKey(otherAccountId, 'profile_note'):
+            'OtherOriginAccount',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await credStore.saveToken(
+        prefs,
+        token: 'tok_other_origin',
+        origin: otherOrigin,
+      );
+
+      var networkCalls = 0;
+      final api = ApiClient(
+        baseUrl: testOrigin,
+        credentialStore: credStore,
+        client: MockClient((_) async {
+          networkCalls++;
+          return http.Response('{}', 200);
+        }),
+      );
+
+      await tester.pumpWidget(
+        SuilianApp(
+          key: const ValueKey('boot_mismatched_origin'),
+          apiClient: api,
+          autoCheckUpdate: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byKey(const Key('api_key_input')), findsOneWidget);
+      expect(networkCalls, 0);
+      expect((await FitRelayStore().loadProfile()).spokenIntroduction, isNull);
+      await expectLater(
+        api.authToken(),
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'statusCode', 401),
+        ),
       );
     },
   );

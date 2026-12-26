@@ -117,7 +117,10 @@ class _CompletionFeedbackButtonState extends State<CompletionFeedbackButton>
         ? (widget.backgroundColor ?? c.accent)
         : c.lineStrong;
     final doneColor = widget.completedColor ?? c.sage;
-    final fgColor = enabled ? (widget.foregroundColor ?? Colors.white) : c.muted;
+    final fgColor = enabled
+        ? (widget.foregroundColor ?? AppColors.contrastingOn(baseColor))
+        : c.muted;
+    final checkColor = AppColors.contrastingOn(doneColor);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -246,7 +249,7 @@ class _CompletionFeedbackButtonState extends State<CompletionFeedbackButton>
                                       child: CustomPaint(
                                         painter: _SingleStrokeCheckPainter(
                                           progress: checkT,
-                                          color: Colors.white,
+                                          color: checkColor,
                                           strokeWidth: 3.2,
                                         ),
                                       ),

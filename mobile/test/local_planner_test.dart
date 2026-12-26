@@ -374,4 +374,277 @@ void main() {
       expect(result.coachMessage, isNot(contains('已完成')));
     },
   );
+
+  test(
+    'LocalWorkoutPlanner adjust keeps completed identity after dropping earlier blocked exercise and recalculates totals',
+    () async {
+      final allSlugs = {
+        ...exerciseNames.keys,
+        ...exerciseCatalog.map((e) => e.slug),
+      };
+      // Dislike every non-knee exercise except the two safe moves in the plan so
+      // the blocked knee exercise at index 0 must be dropped rather than replaced.
+      final disliked = allSlugs
+          .where(
+            (s) =>
+                !riskTagsForSlug(s).contains('knee_stress') &&
+                s != 'machine_chest_press' &&
+                s != 'lat_pulldown',
+          )
+          .toSet();
+      const plan = WorkoutPlan(
+        id: 'p_shift_done',
+        title: '全身',
+        goalSummary: '测试',
+        coachMessage: '稳定',
+        estimatedMinutes: 35,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            itemId: 'i1',
+            slug: 'ex_lever_seated_leg_curl',
+            name: '坐姿腿弯举',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 75,
+            loadKg: 25,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'i2',
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'i3',
+            slug: 'lat_pulldown',
+            name: '高位下拉',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 35,
+            cue: '',
+          ),
+        ],
+      );
+
+      final adjusted = await planner.adjust(
+        plan,
+        const WorkoutAdjustmentRequest(type: 'shorten', remainingMinutes: 8),
+        completedExerciseIndices: const {1},
+        constraints: const {'膝盖'},
+        dislikedSlugs: disliked,
+      );
+
+      expect(adjusted.exercises.length, 2);
+      expect(
+        adjusted.exercises.any(
+          (ex) => isExerciseBlocked(ex, blockedTags: const {'knee_stress'}),
+        ),
+        isFalse,
+      );
+      // Completed chest press shifted from index 1 to 0 and must stay intact.
+      expect(adjusted.exercises[0].slug, 'machine_chest_press');
+      expect(adjusted.exercises[0].sets, 4);
+      expect(adjusted.exercises[0].loadKg, 40);
+      // Uncompleted lat pulldown shifted to index 1 and must NOT inherit completed status.
+      expect(adjusted.exercises[1].slug, 'lat_pulldown');
+      expect(adjusted.exercises[1].sets, lessThan(4));
+      final remainingMins = estimatePlanMinutes([adjusted.exercises[1]]);
+      expect(remainingMins, lessThanOrEqualTo(8));
+      expect(adjusted.estimatedMinutes, estimatePlanMinutes(adjusted.exercises));
+      expect(adjusted.coachMessage, contains('已完成'));
+      expect(adjusted.coachMessage, contains('$remainingMins 分钟'));
+    },
+  );
+
+  test(
+    'LocalWorkoutPlanner adjust preserves duplicate move identity without shifting completed flag',
+    () async {
+      final allSlugs = {
+        ...exerciseNames.keys,
+        ...exerciseCatalog.map((e) => e.slug),
+      };
+      final disliked = allSlugs
+          .where(
+            (s) =>
+                !riskTagsForSlug(s).contains('knee_stress') &&
+                s != 'machine_chest_press',
+          )
+          .toSet();
+      const duplicatePlan = WorkoutPlan(
+        id: 'p_dup_done',
+        title: '推胸日',
+        goalSummary: '测试',
+        coachMessage: '稳定',
+        estimatedMinutes: 30,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            slug: 'ex_lever_seated_leg_curl',
+            name: '坐姿腿弯举',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 75,
+            loadKg: 25,
+            cue: '',
+          ),
+          WorkoutExercise(
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '',
+          ),
+          WorkoutExercise(
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '',
+          ),
+        ],
+      );
+
+      final reduced = await planner.adjust(
+        duplicatePlan,
+        const WorkoutAdjustmentRequest(type: 'reduce_intensity'),
+        completedExerciseIndices: const {1},
+        constraints: const {'膝盖'},
+        dislikedSlugs: disliked,
+      );
+
+      expect(reduced.exercises.length, 2);
+      expect(reduced.exercises[0].slug, 'machine_chest_press');
+      expect(reduced.exercises[0].sets, 4);
+      expect(reduced.exercises[0].loadKg, 40);
+      expect(reduced.exercises[1].slug, 'machine_chest_press');
+      expect(reduced.exercises[1].sets, 3);
+      expect(reduced.exercises[1].loadKg, 35);
+      expect(reduced.estimatedMinutes, estimatePlanMinutes(reduced.exercises));
+
+      // Duplicate moves with null itemId: replace_exercise must target the uncompleted slot.
+      const dupReplacePlan = WorkoutPlan(
+        id: 'p_dup_replace',
+        title: '推胸日',
+        goalSummary: '测试',
+        coachMessage: '稳定',
+        estimatedMinutes: 22,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '',
+          ),
+          WorkoutExercise(
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '',
+          ),
+        ],
+      );
+      final replaced = await planner.adjust(
+        dupReplacePlan,
+        const WorkoutAdjustmentRequest(type: 'replace_exercise'),
+        completedExerciseIndices: const {0},
+        constraints: const {'膝盖'},
+      );
+      expect(replaced.exercises.length, 2);
+      expect(replaced.exercises[0].slug, 'machine_chest_press');
+      expect(replaced.exercises[0].sets, 4);
+      expect(replaced.exercises[1].slug, isNot('machine_chest_press'));
+      expect(
+        isExerciseBlocked(
+          replaced.exercises[1],
+          blockedTags: const {'knee_stress'},
+        ),
+        isFalse,
+      );
+      expect(
+        replaced.estimatedMinutes,
+        estimatePlanMinutes(replaced.exercises),
+      );
+    },
+  );
+
+  test(
+    'LocalWorkoutPlanner adjust keeps single completed exercise when only uncompleted blocked item is dropped',
+    () async {
+      final nonKneeSlugs = {
+        ...exerciseNames.keys,
+        ...exerciseCatalog.map((e) => e.slug),
+      }.where((s) => !riskTagsForSlug(s).contains('knee_stress')).toSet();
+      const plan = WorkoutPlan(
+        id: 'p_only_done_left',
+        title: '全身',
+        goalSummary: '测试',
+        coachMessage: '稳定',
+        estimatedMinutes: 20,
+        source: 'local_fallback',
+        exercises: [
+          WorkoutExercise(
+            itemId: 'i1',
+            slug: 'ex_lever_seated_leg_curl',
+            name: '坐姿腿弯举',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 75,
+            loadKg: 25,
+            cue: '',
+          ),
+          WorkoutExercise(
+            itemId: 'i2',
+            slug: 'machine_chest_press',
+            name: '器械推胸',
+            sets: 4,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '',
+          ),
+        ],
+      );
+
+      final result = await planner.adjust(
+        plan,
+        const WorkoutAdjustmentRequest(type: 'shorten', remainingMinutes: 10),
+        completedExerciseIndices: const {1},
+        constraints: const {'膝盖'},
+        dislikedSlugs: nonKneeSlugs,
+      );
+      expect(result.exercises.length, 1);
+      expect(result.exercises.single.slug, 'machine_chest_press');
+      expect(result.exercises.single.sets, 4);
+      expect(result.estimatedMinutes, estimatePlanMinutes(result.exercises));
+      expect(result.coachMessage, contains('已完成'));
+    },
+  );
 }

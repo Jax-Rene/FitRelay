@@ -1,14 +1,45 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
+import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/credential_store.dart';
+import 'package:suilian_ai/services/health_connect_service.dart';
 import 'package:suilian_ai/services/local_store.dart';
+
+class _ToggleHealthService implements HealthConnectService {
+  _ToggleHealthService({
+    this.granted = true,
+    this.grantedAll,
+    this.grantedPermissions,
+  });
+  bool granted;
+  bool? grantedAll;
+  Set<String>? grantedPermissions;
+
+  @override
+  Future<HealthConnectStatus> getStatus() async => HealthConnectStatus(
+    availability: HealthConnectAvailability.available,
+    granted: granted,
+    grantedAll: granted && (grantedAll ?? grantedPermissions == null),
+    grantedPermissions: granted ? grantedPermissions : null,
+  );
+
+  @override
+  Future<bool> requestPermissions() async => granted;
+  @override
+  Future<HealthSnapshot?> readRecentSummary() async => null;
+  @override
+  Future<HealthSnapshot?> cachedSummary() async => null;
+  @override
+  Future<void> openSettings() async {}
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -207,53 +238,59 @@ void main() {
     },
   );
 
-  test('returns StopGuidanceResult for high-risk input without calling network', () async {
-    SharedPreferences.setMockInitialValues({});
-    var networkCalled = false;
-    final client = MockClient((_) async {
-      networkCalled = true;
-      return http.Response('{}', 500);
-    });
+  test(
+    'returns StopGuidanceResult for high-risk input without calling network',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      var networkCalled = false;
+      final client = MockClient((_) async {
+        networkCalled = true;
+        return http.Response('{}', 500);
+      });
 
-    final result = await ApiClient(
-      client: client,
-      baseUrl: 'https://api.test',
-    ).generatePlanResult('今天胸痛还有点眩晕，想练30分钟');
+      final result = await ApiClient(
+        client: client,
+        baseUrl: 'https://api.test',
+      ).generatePlanResult('今天胸痛还有点眩晕，想练30分钟');
 
-    expect(networkCalled, isFalse);
-    expect(result, isA<StopGuidanceResult>());
-  });
+      expect(networkCalled, isFalse);
+      expect(result, isA<StopGuidanceResult>());
+    },
+  );
 
-  test('sends rich candidate pool and parses stop_and_seek_help from server', () async {
-    SharedPreferences.setMockInitialValues({
-      'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
-      'access_token_origin': 'https://api.test',
-    });
-    Map<String, dynamic>? sentBody;
-    final client = MockClient((request) async {
-      sentBody = jsonDecode(request.body) as Map<String, dynamic>;
-      return http.Response(
-        jsonEncode({
-          'result_type': 'stop_and_seek_help',
-          'request_id': 'req_stop',
-          'reason_code': 'severe_pain_signal',
-          'message': '建议先休息并咨询医生。',
-        }),
-        200,
-        headers: {'content-type': 'application/json; charset=utf-8'},
-      );
-    });
+  test(
+    'sends rich candidate pool and parses stop_and_seek_help from server',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
+        'access_token_origin': 'https://api.test',
+      });
+      Map<String, dynamic>? sentBody;
+      final client = MockClient((request) async {
+        sentBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({
+            'result_type': 'stop_and_seek_help',
+            'request_id': 'req_stop',
+            'reason_code': 'severe_pain_signal',
+            'message': '建议先休息并咨询医生。',
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
 
-    final result = await ApiClient(
-      client: client,
-      baseUrl: 'https://api.test',
-    ).generatePlanResult('今天 40 分钟，想练全身');
+      final result = await ApiClient(
+        client: client,
+        baseUrl: 'https://api.test',
+      ).generatePlanResult('今天 40 分钟，想练全身');
 
-    final slugs = sentBody?['available_exercise_slugs'] as List<dynamic>;
-    expect(slugs.length, greaterThanOrEqualTo(20));
-    expect(result, isA<StopGuidanceResult>());
-    expect((result as StopGuidanceResult).reasonCode, 'severe_pain_signal');
-  });
+      final slugs = sentBody?['available_exercise_slugs'] as List<dynamic>;
+      expect(slugs.length, greaterThanOrEqualTo(20));
+      expect(result, isA<StopGuidanceResult>());
+      expect((result as StopGuidanceResult).reasonCode, 'severe_pain_signal');
+    },
+  );
 
   test('loginWithApiKey saves token and surfaces server errors', () async {
     SharedPreferences.setMockInitialValues({});
@@ -552,16 +589,19 @@ void main() {
     },
   );
 
-  test('liveTranscribeWebSocketUri omits token and passes Bearer in headers', () {
-    final api = ApiClient(baseUrl: 'https://api.test:8443');
-    final uri = api.liveTranscribeWebSocketUri();
-    expect(uri.toString(), 'wss://api.test:8443/v1/coach/transcribe/live');
-    expect(uri.hasQuery, isFalse);
-    expect(uri.queryParameters, isEmpty);
-    expect(api.liveTranscribeWebSocketHeaders('tok_secret'), {
-      'Authorization': 'Bearer tok_secret',
-    });
-  });
+  test(
+    'liveTranscribeWebSocketUri omits token and passes Bearer in headers',
+    () {
+      final api = ApiClient(baseUrl: 'https://api.test:8443');
+      final uri = api.liveTranscribeWebSocketUri();
+      expect(uri.toString(), 'wss://api.test:8443/v1/coach/transcribe/live');
+      expect(uri.hasQuery, isFalse);
+      expect(uri.queryParameters, isEmpty);
+      expect(api.liveTranscribeWebSocketHeaders('tok_secret'), {
+        'Authorization': 'Bearer tok_secret',
+      });
+    },
+  );
 
   test(
     'reports truthful local-rule notice when server plan includes disliked movement',
@@ -640,7 +680,9 @@ void main() {
       expect(connPlan.fallbackNotice, isNot(contains('SocketException')));
       expect(connPlan.fallbackNotice, isNot(contains('Connection refused')));
 
-      final serviceClient = MockClient((_) async => http.Response('error', 503));
+      final serviceClient = MockClient(
+        (_) async => http.Response('error', 503),
+      );
       final servicePlan = await ApiClient(
         client: serviceClient,
         baseUrl: 'https://api.test',
@@ -780,6 +822,311 @@ void main() {
       expect(adjusted.fallbackNotice, contains('本地规则'));
       expect(adjusted.fallbackNotice, isNot(contains('网络')));
       expect(adjusted.fallbackNotice, isNot(contains('离线')));
+    },
+  );
+
+  test(
+    'gates cloud health_context on per-account opt-in, HC consent, revocation, and account switch while preserving local fallback and stripping raw titles',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final planBodies = <Map<String, dynamic>>[];
+      final greetBodies = <Map<String, dynamic>>[];
+      var failRequests = false;
+      final healthService = _ToggleHealthService(
+        granted: true,
+        grantedAll: true,
+      );
+      final client = MockClient((req) async {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        expect(
+          req.headers['X-FitRelay-Health-AI'],
+          body.containsKey('health_context') ? '1' : null,
+        );
+        const headers = {'content-type': 'application/json; charset=utf-8'};
+        if (req.url.path == '/v1/installations') {
+          return http.Response(
+            jsonEncode({
+              'installation_id': 'ins_${body['invite_code']}',
+              'access_token': 'tok_${body['invite_code']}_12345678901234567890',
+            }),
+            201,
+            headers: headers,
+          );
+        }
+        if (req.url.path == '/v1/coach/plans') {
+          planBodies.add(body);
+          if (failRequests) return http.Response('err', 503);
+          return http.Response(
+            jsonEncode({
+              'result_type': 'workout_plan',
+              'request_id': 'req_h',
+              'source': 'ai',
+              'plan': {
+                'plan_id': 'p_h',
+                'title': '今日全身训练',
+                'goal_summary': '稳步',
+                'coach_message': '控制节奏',
+                'estimated_minutes': 35,
+                'exercises': [
+                  {
+                    'exercise_slug': 'leg_press',
+                    'sets': 3,
+                    'reps_min': 10,
+                    'reps_max': 12,
+                    'rest_seconds': 90,
+                    'cue': '稳定',
+                  },
+                ],
+              },
+            }),
+            200,
+            headers: headers,
+          );
+        }
+        if (req.url.path == '/v1/coach/greeting') {
+          greetBodies.add(body);
+          if (failRequests) return http.Response('err', 503);
+          return http.Response(
+            jsonEncode({
+              'greeting': '云端问候',
+              'mood': 'wave',
+              'tag': '陪练中',
+              'source': 'ai',
+            }),
+            200,
+            headers: headers,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final store = FitRelayStore();
+      final api = ApiClient(
+        client: client,
+        baseUrl: 'https://api.test',
+        store: store,
+        healthService: healthService,
+      );
+      const snap = HealthSnapshot(
+        sleep: HealthSleepSummary(totalMinutes: 300),
+        latestWorkout: HealthWorkoutSummary(
+          title: '私人康复训练',
+          durationMinutes: 40,
+          hoursAgo: 5,
+        ),
+        workoutsLast7DaysCount: 2,
+        workoutsLast7DaysMinutes: 80,
+        stepsToday: 7300,
+        updatedAtMs: 1000,
+      );
+      final rawGreetCtx = {
+        ...snap.toApiContext(),
+        'private_note': '本地备注',
+        'active_calories_today': 'invalid',
+        'latest_workout': {
+          'title': '私人康复训练',
+          'duration_minutes': 40,
+          'hours_ago': 5,
+        },
+      };
+
+      await api.loginWithApiKey('HEALTH-KEY-A');
+      final acctA = await AccountPreferences.resolve(
+        await SharedPreferences.getInstance(),
+      );
+
+      // Opt-in ON without HC consent still omits health_context.
+      await store.saveHealthCloudSharingEnabled(true);
+      await api.generatePlanResult('今天 35 分钟', healthSnapshot: snap);
+      expect(planBodies.last.containsKey('health_context'), isFalse);
+
+      // HC consent ON + cloud opt-in OFF: omits cloud health_context, preserves local fallback.
+      await acctA.setBool(MethodChannelHealthConnectService.consentKey, true);
+      await store.saveHealthCloudSharingEnabled(false);
+      await api.generatePlanResult('今天 35 分钟', healthSnapshot: snap);
+      await api.fetchCoachGreeting(
+        localHour: 14,
+        hasTodayWorkout: false,
+        healthContext: rawGreetCtx,
+      );
+      expect(planBodies.last.containsKey('health_context'), isFalse);
+      expect(greetBodies.last.containsKey('health_context'), isFalse);
+
+      failRequests = true;
+      final localGreet = await api.fetchCoachGreeting(
+        localHour: 14,
+        hasTodayWorkout: false,
+        healthContext: snap.toApiContext(),
+      );
+      expect(localGreet.source, 'local');
+      expect(localGreet.greeting, contains('5.0 小时'));
+      failRequests = false;
+
+      // Opt-in ON + HC consent: sends health_context without raw workout title.
+      await store.saveHealthCloudSharingEnabled(true);
+      await api.generatePlanResult('今天 35 分钟', healthSnapshot: snap);
+      await api.fetchCoachGreeting(
+        localHour: 14,
+        hasTodayWorkout: false,
+        healthContext: rawGreetCtx,
+      );
+      for (final body in [planBodies.last, greetBodies.last]) {
+        final ctx = body['health_context'] as Map<String, dynamic>;
+        expect(ctx['sleep_minutes'], 300);
+        expect(ctx['steps_today'], 7300);
+        expect(ctx.containsKey('private_note'), isFalse);
+        expect(ctx.containsKey('active_calories_today'), isFalse);
+        final lw = ctx['latest_workout'] as Map<String, dynamic>;
+        expect(lw.containsKey('title'), isFalse);
+        expect(lw['duration_minutes'], 40);
+      }
+
+      // Toggle OFF or OS permission revoke stops next send immediately.
+      await store.saveHealthCloudSharingEnabled(false);
+      await api.generatePlanResult('今天 35 分钟', healthSnapshot: snap);
+      expect(planBodies.last.containsKey('health_context'), isFalse);
+      await store.saveHealthCloudSharingEnabled(true);
+      healthService.granted = false;
+      await api.generatePlanResult('今天 35 分钟', healthSnapshot: snap);
+      expect(planBodies.last.containsKey('health_context'), isFalse);
+
+      // Cross-account switch resets opt-in/consent and blocks stale snapshot from Account A.
+      healthService.granted = true;
+      await api.clearLocalCredentials();
+      await api.loginWithApiKey('HEALTH-KEY-B');
+      expect(await store.loadHealthCloudSharingEnabled(), isFalse);
+      await api.generatePlanResult('今天 35 分钟', healthSnapshot: snap);
+      expect(planBodies.last.containsKey('health_context'), isFalse);
+    },
+  );
+
+  test(
+    'enforces per-permission health allowlist, omits empty context/header, and ignores revoked sleep',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final plans = <Map<String, dynamic>>[];
+      final greets = <Map<String, dynamic>>[];
+      final hc = _ToggleHealthService(
+        grantedPermissions: {'android.permission.health.READ_EXERCISE'},
+      );
+      final client = MockClient((req) async {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        expect(
+          req.headers['X-FitRelay-Health-AI'],
+          body.containsKey('health_context') ? '1' : null,
+        );
+        if (req.url.path == '/v1/installations') {
+          return http.Response(
+            jsonEncode({
+              'installation_id': 'ins_p',
+              'access_token': 'tok_perm_123456789012345678901234',
+            }),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (req.url.path == '/v1/coach/plans') plans.add(body);
+        if (req.url.path == '/v1/coach/greeting') greets.add(body);
+        return http.Response('err', 503);
+      });
+      final store = FitRelayStore();
+      final api = ApiClient(
+        client: client,
+        baseUrl: 'https://api.test',
+        store: store,
+        healthService: hc,
+      );
+      const snap = HealthSnapshot(
+        sleep: HealthSleepSummary(
+          totalMinutes: 300,
+          deepMinutes: 60,
+          remMinutes: 70,
+        ),
+        latestWorkout: HealthWorkoutSummary(
+          title: '私密记录',
+          durationMinutes: 40,
+          hoursAgo: 5,
+        ),
+        workoutsLast7DaysCount: 2,
+        workoutsLast7DaysMinutes: 80,
+        stepsToday: 7300,
+        activeCaloriesToday: 420,
+        updatedAtMs: 1000,
+      );
+      const exerciseOnly = {
+        'workouts_last_7_days_count': 2,
+        'workouts_last_7_days_minutes': 80,
+        'latest_workout': {'duration_minutes': 40, 'hours_ago': 5},
+      };
+      await api.loginWithApiKey('HEALTH-PERM-A');
+      final acct = await AccountPreferences.resolve(
+        await SharedPreferences.getInstance(),
+      );
+      await acct.setBool(MethodChannelHealthConnectService.consentKey, true);
+      await store.saveHealthCloudSharingEnabled(true);
+
+      Future<CoachGreetingResult> sendBoth(ApiClient t) async {
+        await t.generatePlanResult('今天 35 分钟', healthSnapshot: snap);
+        return t.fetchCoachGreeting(
+          localHour: 14,
+          hasTodayWorkout: false,
+          healthContext: snap.toApiContext(),
+        );
+      }
+
+      // Narrowed to EXERCISE only: strips sleep/steps/calories and ignores sleep locally.
+      expect((await sendBoth(api)).greeting, isNot(contains('5.0 小时')));
+      expect(plans.last['health_context'], exerciseOnly);
+      expect(greets.last['health_context'], exerciseOnly);
+
+      // Short form keeps steps only; unmatched grant and unknown partial set omit context & header.
+      hc.grantedPermissions = {'READ_STEPS'};
+      await api.generatePlanResult('今天 35 分钟', healthSnapshot: snap);
+      expect(plans.last['health_context'], {'steps_today': 7300});
+
+      hc.grantedPermissions = {'READ_RESTING_HEART_RATE'};
+      await sendBoth(api);
+      expect(plans.last.containsKey('health_context'), isFalse);
+      expect(greets.last.containsKey('health_context'), isFalse);
+
+      hc
+        ..grantedAll = false
+        ..grantedPermissions = null;
+      expect((await sendBoth(api)).greeting, isNot(contains('5.0 小时')));
+      expect(plans.last.containsKey('health_context'), isFalse);
+      expect(greets.last.containsKey('health_context'), isFalse);
+
+      // Native MethodChannel exposes grantedPermissions via getStatus and checkLiveStatus.
+      const ch = MethodChannel('ai.suilian.suilian_ai/health_connect');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        ch,
+        (c) async => c.method == 'getStatus'
+            ? <String, Object?>{
+                'status': 'available',
+                'granted': true,
+                'granted_all': false,
+                'granted_permissions': [
+                  'android.permission.health.READ_EXERCISE',
+                ],
+              }
+            : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+      expect(
+        (await const MethodChannelHealthConnectService().getStatus())
+            .grantedPermissions,
+        {'android.permission.health.READ_EXERCISE'},
+      );
+      expect(
+        (await sendBoth(
+          ApiClient(client: client, baseUrl: 'https://api.test', store: store),
+        )).greeting,
+        isNot(contains('5.0 小时')),
+      );
+      expect(plans.last['health_context'], exerciseOnly);
+      expect(greets.last['health_context'], exerciseOnly);
     },
   );
 }

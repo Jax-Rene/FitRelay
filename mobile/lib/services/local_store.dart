@@ -42,6 +42,7 @@ class FitRelayStore {
   static const _deletedMemoriesKey = 'deleted_coach_memories_v1';
   static const _todayCachedPlanKey = 'today_cached_plan_v1';
   static const _weatherSyncEnabledKey = 'weather_sync_enabled_v1';
+  static const healthCloudSharingEnabledKey = 'health_cloud_sharing_enabled_v1';
   static const _promptedUpdateCodeKey = 'prompted_update_version_code_v1';
 
   final WorkoutHistoryStore _historyStore = WorkoutHistoryStore();
@@ -286,9 +287,7 @@ class FitRelayStore {
   ) async {
     if (incoming.isEmpty || !prefs.canWrite || !prefs.isStillActive()) return;
     final current = _loadChatMessagesFrom(prefs);
-    final byId = <String, CoachChatMessage>{
-      for (final m in current) m.id: m,
-    };
+    final byId = <String, CoachChatMessage>{for (final m in current) m.id: m};
     for (final m in incoming) {
       byId[m.id] = m;
     }
@@ -317,10 +316,8 @@ class FitRelayStore {
     }
   }
 
-  static String _normMemContent(String raw) => raw
-      .toLowerCase()
-      .replaceAll(RegExp(r'[\s，。！？、；：,.!?;:]+'), '')
-      .trim();
+  static String _normMemContent(String raw) =>
+      raw.toLowerCase().replaceAll(RegExp(r'[\s，。！？、；：,.!?;:]+'), '').trim();
 
   Future<void> _mergeMemoriesFromServerInto(
     AccountPreferences prefs,
@@ -345,7 +342,8 @@ class FitRelayStore {
       if (deleted.contains(m.id)) continue;
       if (!dirty.contains(m.id) && byId.containsKey(m.id)) continue;
       final key = _normMemContent(m.content);
-      if (dirty.contains(m.id) || (key.isNotEmpty && !seenContents.contains(key))) {
+      if (dirty.contains(m.id) ||
+          (key.isNotEmpty && !seenContents.contains(key))) {
         byId[m.id] = m;
         if (key.isNotEmpty) seenContents.add(key);
       }
@@ -564,6 +562,44 @@ class FitRelayStore {
     revision.value++;
   }
 
+  Future<bool> loadHealthCloudSharingEnabled() async {
+    final prefs = await AccountPreferences.resolve();
+    return prefs.getBool(healthCloudSharingEnabledKey) == true;
+  }
+
+  Future<bool> saveHealthCloudSharingEnabled(
+    bool enabled, {
+    int? expectedEpoch,
+  }) async {
+    final startEpoch = expectedEpoch ?? AccountPreferences.currentEpoch;
+    bool stale() => startEpoch != AccountPreferences.currentEpoch;
+    if (stale()) return false;
+    try {
+      final rawPrefs = await SharedPreferences.getInstance();
+      if (stale()) return false;
+      final prefs = await AccountPreferences.resolve(rawPrefs);
+      if (stale() || !prefs.canWrite || !prefs.isStillActive(rawPrefs)) {
+        return false;
+      }
+      // SharedPreferences changes its in-memory copy before native storage
+      // confirms the write. Roll back a failed opt-in even for this process.
+      var saved = false;
+      try {
+        saved = await prefs.setBool(healthCloudSharingEnabledKey, enabled);
+      } finally {
+        if (!saved) await rawPrefs.reload();
+      }
+      if (!saved || stale() || !prefs.isStillActive(rawPrefs)) return false;
+      try {
+        await prefs.remove(_coachGreetingCacheKey);
+      } catch (_) {}
+      revision.value++;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<int?> loadPromptedUpdateCode() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getInt(_promptedUpdateCodeKey);
@@ -604,9 +640,7 @@ class FitRelayStore {
     revision.value++;
   }
 
-  Future<Map<String, dynamic>?> loadCachedCoachGreeting(
-    String cacheKey,
-  ) async {
+  Future<Map<String, dynamic>?> loadCachedCoachGreeting(String cacheKey) async {
     final prefs = await AccountPreferences.resolve();
     final raw = prefs.getString(_coachGreetingCacheKey);
     if (raw == null || raw.isEmpty) return null;
@@ -753,7 +787,9 @@ class FitRelayStore {
 
     final double? nextLoadKg = clearLoadKg
         ? null
-        : (loadKg != null ? loadKg.clamp(0.0, 500.0).toDouble() : existing?.loadKg);
+        : (loadKg != null
+              ? loadKg.clamp(0.0, 500.0).toDouble()
+              : existing?.loadKg);
     final int? nextSets = clearSets
         ? null
         : (sets != null ? sets.clamp(1, 8) : existing?.sets);
@@ -843,8 +879,7 @@ class FitRelayStore {
 
   Future<void> flushPendingPresetSyncs() async {
     final pendingEntries = <String, AccountPreferences?>{
-      for (final slug in _presetSyncTimers.keys)
-        slug: _presetSyncScopes[slug],
+      for (final slug in _presetSyncTimers.keys) slug: _presetSyncScopes[slug],
     };
     cancelPendingSyncTimers();
     for (final entry in pendingEntries.entries) {
@@ -1418,7 +1453,10 @@ class FitRelayStore {
       final easyCount = typicalEffort == SetEffort.easy
           ? (previous?.consecutiveEasyCount ?? 0) + 1
           : 0;
-      final confidence = ((previous?.confidence ?? 0.4) + 0.15).clamp(0.4, 0.95);
+      final confidence = ((previous?.confidence ?? 0.4) + 0.15).clamp(
+        0.4,
+        0.95,
+      );
       capabilities[slug] = ExerciseCapability(
         exerciseSlug: slug,
         lastLoadKg: bestLog.loadKg,
@@ -1487,7 +1525,10 @@ class FitRelayStore {
         final nextPrefs = currentPrefs.copyWith(
           unmarkedFrequentSlugs: nextUnmarked,
         );
-        await prefs.setString(_exercisePrefsKey, jsonEncode(nextPrefs.toJson()));
+        await prefs.setString(
+          _exercisePrefsKey,
+          jsonEncode(nextPrefs.toJson()),
+        );
       }
     }
     revision.value++;
@@ -1541,15 +1582,19 @@ class FitRelayStore {
               ? a
               : (a.loadKg == b.loadKg && a.reps > b.reps ? a : b),
         );
-        final efforts =
-            logs.map((l) => l.effort).whereType<SetEffort>().toList();
+        final efforts = logs
+            .map((l) => l.effort)
+            .whereType<SetEffort>()
+            .toList();
         final typicalEffort = _dominantEffort(efforts);
         final previous = capabilities[slug];
         final easyCount = typicalEffort == SetEffort.easy
             ? (previous?.consecutiveEasyCount ?? 0) + 1
             : 0;
-        final confidence =
-            ((previous?.confidence ?? 0.4) + 0.15).clamp(0.4, 0.95);
+        final confidence = ((previous?.confidence ?? 0.4) + 0.15).clamp(
+          0.4,
+          0.95,
+        );
         capabilities[slug] = ExerciseCapability(
           exerciseSlug: slug,
           lastLoadKg: bestLog.loadKg,
@@ -1629,9 +1674,13 @@ class FitRelayStore {
       'profile': profile.toJson(),
       'memories': memories.map((m) => m.toJson()).toList(),
       'last_intent': lastIntent?.toJson(),
-      'exercise_capabilities': capabilities.map((k, v) => MapEntry(k, v.toJson())),
+      'exercise_capabilities': capabilities.map(
+        (k, v) => MapEntry(k, v.toJson()),
+      ),
       'exercise_preferences': exercisePrefs.toJson(),
-      'exercise_presets': exercisePresets.map((k, v) => MapEntry(k, v.toJson())),
+      'exercise_presets': exercisePresets.map(
+        (k, v) => MapEntry(k, v.toJson()),
+      ),
       'course_packs': coursePacks.map((p) => p.toJson()).toList(),
       'muscle_states': muscleStates.map((s) => s.toJson()).toList(),
       'workout_records': records.map((r) => r.toJson()).toList(),

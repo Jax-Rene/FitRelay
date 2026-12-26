@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,13 +14,49 @@ class HealthConnectStatus {
     required this.availability,
     required this.granted,
     this.grantedAll = false,
+    this.needsAccountConsent = false,
+    this.grantedPermissions,
   });
+
+  static const readSleep = 'android.permission.health.READ_SLEEP';
+  static const readExercise = 'android.permission.health.READ_EXERCISE';
+  static const readSteps = 'android.permission.health.READ_STEPS';
+  static const readActiveCaloriesBurned =
+      'android.permission.health.READ_ACTIVE_CALORIES_BURNED';
+  static const readRestingHeartRate =
+      'android.permission.health.READ_RESTING_HEART_RATE';
+
+  static String _permissionName(String permission) {
+    const prefix = 'android.permission.health.';
+    return permission.startsWith(prefix)
+        ? permission.substring(prefix.length)
+        : permission;
+  }
 
   final HealthConnectAvailability availability;
   final bool granted;
   final bool grantedAll;
 
+  /// True when Health Connect is available and Android already holds at least
+  /// one device-level permission, but the current account has not explicitly
+  /// consented to read device health data yet.
+  final bool needsAccountConsent;
+
+  /// Effective OS-granted permission identifiers when known; null when
+  /// unavailable, ungranted, or omitted by the platform/test double.
+  final Set<String>? grantedPermissions;
+
   bool get isAvailable => availability == HealthConnectAvailability.available;
+
+  /// Whether [permission] is authorized; unknown partial sets fail closed.
+  bool allowsPermission(String permission) {
+    if (!isAvailable || !granted) return false;
+    if (grantedAll) return true;
+    final perms = grantedPermissions;
+    if (perms == null || perms.isEmpty) return false;
+    final target = _permissionName(permission);
+    return perms.any((p) => _permissionName(p) == target);
+  }
 
   static const unavailable = HealthConnectStatus(
     availability: HealthConnectAvailability.unavailable,
@@ -171,7 +209,6 @@ class HealthSnapshot {
     'workouts_last_7_days_minutes': workoutsLast7DaysMinutes,
     if (latestWorkout != null)
       'latest_workout': {
-        'title': latestWorkout!.title,
         'duration_minutes': latestWorkout!.durationMinutes,
         'hours_ago': latestWorkout!.hoursAgo,
       },
@@ -227,6 +264,155 @@ abstract interface class HealthConnectService {
   Future<void> openSettings();
 }
 
+/// Optional capability for [HealthConnectService] implementations that isolate
+/// per-account consent from Android's device-level Health Connect grants.
+abstract interface class AccountHealthConsentService
+    implements HealthConnectService {
+  /// Grants current-account consent for existing OS-granted permissions only,
+  /// without issuing an Android permission prompt or elevating permissions.
+  Future<bool> confirmCurrentAccountConsent();
+}
+
+/// Shows an explicit per-account confirmation dialog when Android already holds
+/// device-level Health Connect grants but the active account has not consented.
+Future<bool?> showHealthConnectConsentDialog(BuildContext context) {
+  return showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      final scheme = Theme.of(dialogContext).colorScheme;
+      return AlertDialog(
+        title: const Text('允许当前账号读取健康数据？'),
+        content: const SingleChildScrollView(
+          child: Text(
+            '本机已开启健康权限。数据默认仅保留在设备本地供当前账号使用；如需让在线教练参考，可在“健康数据同步”中单独开启。',
+          ),
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+        actionsOverflowButtonSpacing: 8,
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(76, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: scheme.primary,
+              foregroundColor: scheme.onPrimary,
+              minimumSize: const Size(96, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              textStyle: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            child: const Text('允许读取'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+void _showHealthPermissionDeniedSnackBar(
+  BuildContext context,
+  HealthConnectService healthService,
+) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: const Text('尚未开启健康数据读取权限'),
+      action: SnackBarAction(
+        label: '去授权',
+        onPressed: () => unawaited(healthService.openSettings()),
+      ),
+    ),
+  );
+}
+
+/// Shared intentional authorization flow for both Home and Account screens.
+///
+/// - When Android already grants at least one permission but the active account
+///   has not consented, shows an explicit confirmation dialog and never issues
+///   an OS permission prompt. Confirming grants current-account consent for
+///   existing OS permissions only (no elevation).
+/// - When Android holds zero grants (or the active account is already consented
+///   and requesting additional permissions), invokes [HealthConnectService.requestPermissions].
+/// - Guards against logout and account switches across every async suspension.
+Future<bool> authorizeHealthConnectWithConsent({
+  required BuildContext context,
+  required HealthConnectService healthService,
+  required Future<void> Function() onRefresh,
+  HealthConnectStatus? Function()? getCurrentStatus,
+  bool Function()? isStale,
+}) async {
+  final startEpoch = AccountPreferences.currentEpoch;
+  final startScope = await AccountPreferences.resolve();
+
+  bool isScopeInvalid() =>
+      startEpoch != AccountPreferences.currentEpoch ||
+      !startScope.isStillActive() ||
+      (isStale?.call() ?? false);
+
+  if (!context.mounted || isScopeInvalid()) return false;
+
+  HealthConnectStatus status;
+  try {
+    status = await healthService.getStatus();
+  } catch (_) {
+    status = HealthConnectStatus.unavailable;
+  }
+  if (!context.mounted || isScopeInvalid()) return false;
+
+  if (!status.isAvailable) {
+    await onRefresh();
+    return false;
+  }
+
+  if (status.needsAccountConsent) {
+    final confirmed = await showHealthConnectConsentDialog(context);
+    if (!context.mounted || isScopeInvalid() || confirmed != true) {
+      return false;
+    }
+
+    final consented = healthService is AccountHealthConsentService
+        ? await healthService.confirmCurrentAccountConsent()
+        : false;
+    if (!context.mounted || isScopeInvalid()) return false;
+
+    await onRefresh();
+    if (!context.mounted || isScopeInvalid()) return false;
+
+    if (!consented) {
+      final latest = getCurrentStatus?.call();
+      if (latest != null &&
+          latest.isAvailable &&
+          !latest.granted &&
+          !latest.needsAccountConsent) {
+        _showHealthPermissionDeniedSnackBar(context, healthService);
+      }
+    }
+    return consented;
+  }
+
+  final granted = await healthService.requestPermissions();
+  if (!context.mounted || isScopeInvalid()) return false;
+
+  await onRefresh();
+  if (!context.mounted || isScopeInvalid()) return false;
+
+  final latest = getCurrentStatus?.call();
+  if (!granted &&
+      latest?.granted != true &&
+      latest?.needsAccountConsent != true) {
+    _showHealthPermissionDeniedSnackBar(context, healthService);
+  }
+  return granted || latest?.granted == true;
+}
+
 class _NativeStatusResult {
   const _NativeStatusResult({
     this.status,
@@ -243,13 +429,48 @@ class _NativeStatusResult {
   bool get hasResponse => status != null;
 }
 
-class MethodChannelHealthConnectService implements HealthConnectService {
+class MethodChannelHealthConnectService implements AccountHealthConsentService {
   const MethodChannelHealthConnectService();
 
   static const _channel = MethodChannel('ai.suilian.suilian_ai/health_connect');
   static const _cacheKey = 'health_connect_summary_v1';
   static const _consentKey = 'health_connect_consent_v1';
+  static const String consentKey = _consentKey;
   static const _cacheGrantScopeField = '_cache_grant_scope';
+
+  /// Checks live OS Health Connect status; returns null if plugin absent.
+  static Future<HealthConnectStatus?> checkLiveStatus({
+    required SharedPreferences prefs,
+    required AccountPreferences accountPrefs,
+  }) async {
+    const svc = MethodChannelHealthConnectService();
+    final res = await svc._queryNativeStatus();
+    if (!accountPrefs.isStillActive(prefs)) {
+      return HealthConnectStatus.unavailable;
+    }
+    if (!res.hasResponse) {
+      if (res.hadPlatformError) await accountPrefs.remove(_cacheKey);
+      return res.hadPlatformError ? HealthConnectStatus.unavailable : null;
+    }
+    final status = res.status!;
+    if (status.isAvailable && status.granted) {
+      if (!accountPrefs.isScoped || svc._hasConsent(accountPrefs)) {
+        await svc._invalidateCacheIfNarrowed(accountPrefs, res);
+        if (!accountPrefs.isStillActive(prefs)) {
+          return HealthConnectStatus.unavailable;
+        }
+      }
+      return status;
+    }
+    await accountPrefs.remove(_cacheKey);
+    if (accountPrefs.isScoped && status.isAvailable) {
+      await accountPrefs.remove(_consentKey);
+    }
+    return HealthConnectStatus(
+      availability: status.availability,
+      granted: false,
+    );
+  }
 
   bool _hasConsent(AccountPreferences accountPrefs) =>
       accountPrefs.getBool(_consentKey) == true;
@@ -276,7 +497,10 @@ class MethodChannelHealthConnectService implements HealthConnectService {
       Set<String>? grantedPermissions;
       final rawPermissions = result['granted_permissions'];
       if (rawPermissions is List) {
-        grantedPermissions = rawPermissions.map((e) => e.toString()).toSet();
+        grantedPermissions = rawPermissions
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toSet();
       }
 
       final String? grantScope;
@@ -294,6 +518,9 @@ class MethodChannelHealthConnectService implements HealthConnectService {
           availability: availability,
           granted: granted,
           grantedAll: grantedAll,
+          grantedPermissions: granted && grantedPermissions != null
+              ? Set<String>.unmodifiable(grantedPermissions)
+              : null,
         ),
         grantScope: grantScope,
         grantedPermissions: grantedPermissions,
@@ -376,14 +603,6 @@ class MethodChannelHealthConnectService implements HealthConnectService {
         );
       }
 
-      if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) {
-        return HealthConnectStatus(
-          availability: nativeStatus.availability,
-          granted: false,
-          grantedAll: false,
-        );
-      }
-
       if (!nativeStatus.isAvailable || !nativeStatus.granted) {
         await accountPrefs.remove(_cacheKey);
         if (accountPrefs.isScoped &&
@@ -398,7 +617,23 @@ class MethodChannelHealthConnectService implements HealthConnectService {
         );
       }
 
+      if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) {
+        return HealthConnectStatus(
+          availability: nativeStatus.availability,
+          granted: false,
+          grantedAll: false,
+          needsAccountConsent: true,
+        );
+      }
+
       await _invalidateCacheIfNarrowed(accountPrefs, statusResult);
+      if (!accountPrefs.isStillActive(prefs)) {
+        return HealthConnectStatus(
+          availability: nativeStatus.availability,
+          granted: false,
+          grantedAll: false,
+        );
+      }
       return nativeStatus;
     } on MissingPluginException {
       return HealthConnectStatus.unavailable;
@@ -408,30 +643,126 @@ class MethodChannelHealthConnectService implements HealthConnectService {
   }
 
   @override
+  Future<bool> confirmCurrentAccountConsent() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final accountPrefs = await AccountPreferences.resolve(prefs);
+      if (!accountPrefs.canWrite || !accountPrefs.isStillActive(prefs)) {
+        return false;
+      }
+
+      final statusResult = await _queryNativeStatus();
+      if (!accountPrefs.isStillActive(prefs)) return false;
+
+      if (!statusResult.hasResponse) {
+        if (statusResult.hadPlatformError) {
+          await accountPrefs.remove(_cacheKey);
+        }
+        return false;
+      }
+
+      final nativeStatus = statusResult.status!;
+      if (!nativeStatus.isAvailable || !nativeStatus.granted) {
+        await accountPrefs.remove(_cacheKey);
+        if (accountPrefs.isScoped &&
+            nativeStatus.isAvailable &&
+            !nativeStatus.granted) {
+          await accountPrefs.remove(_consentKey);
+        }
+        return false;
+      }
+
+      await accountPrefs.remove(_cacheKey);
+      if (!accountPrefs.isStillActive(prefs)) return false;
+
+      if (accountPrefs.isScoped) {
+        return await accountPrefs.setBool(_consentKey, true);
+      }
+      return true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
   Future<bool> requestPermissions() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final accountPrefs = await AccountPreferences.resolve(prefs);
-      if (!accountPrefs.canWrite) return false;
+      if (!accountPrefs.canWrite || !accountPrefs.isStillActive(prefs)) {
+        return false;
+      }
+
+      final beforeStatus = await _queryNativeStatus();
+      if (!accountPrefs.isStillActive(prefs)) return false;
+      if (beforeStatus.hadPlatformError) {
+        await accountPrefs.remove(_cacheKey);
+        return false;
+      }
+
+      final alreadyConsented =
+          !accountPrefs.isScoped || _hasConsent(accountPrefs);
+      final beforeHasOsGrant =
+          beforeStatus.hasResponse &&
+          beforeStatus.status!.isAvailable &&
+          beforeStatus.status!.granted;
+
+      // Never issue an OS permission prompt or inherit pre-existing device
+      // grants for an unconsented account; use confirmCurrentAccountConsent()
+      // after explicit confirmation instead.
+      if (accountPrefs.isScoped && !alreadyConsented && beforeHasOsGrant) {
+        return false;
+      }
+
+      final beforePermissions =
+          beforeStatus.grantedPermissions ?? const <String>{};
 
       final result = await _channel.invokeMapMethod<String, dynamic>(
         'requestPermissions',
       );
-      final granted = result?['granted'] == true;
       if (!accountPrefs.isStillActive(prefs)) return false;
+
+      final nativeGranted = result?['granted'] == true;
+      final rawAfterPermissions = result?['granted_permissions'];
+      final Set<String>? afterPermissions = rawAfterPermissions is List
+          ? rawAfterPermissions
+                .map((e) => e.toString())
+                .where((e) => e.isNotEmpty)
+                .toSet()
+          : null;
 
       // Clear prior cached summary so revoked, narrowed, or pre-consent data
       // cannot be returned before a fresh read succeeds.
       await accountPrefs.remove(_cacheKey);
+      if (!accountPrefs.isStillActive(prefs)) return false;
 
-      if (accountPrefs.isScoped) {
-        if (granted) {
-          await accountPrefs.setBool(_consentKey, true);
-        } else {
-          await accountPrefs.remove(_consentKey);
-        }
+      if (!accountPrefs.isScoped) {
+        return nativeGranted;
       }
-      return granted;
+
+      if (alreadyConsented) {
+        if (nativeGranted) {
+          return await accountPrefs.setBool(_consentKey, true);
+        }
+        await accountPrefs.remove(_consentKey);
+        return false;
+      }
+
+      // Starting from zero OS grants for an unconsented account requires a real
+      // newly granted permission before recording account consent.
+      final gainedNewPermission =
+          nativeGranted &&
+          (afterPermissions == null
+              ? !beforeHasOsGrant
+              : afterPermissions.difference(beforePermissions).isNotEmpty);
+
+      if (gainedNewPermission) {
+        return await accountPrefs.setBool(_consentKey, true);
+      }
+      await accountPrefs.remove(_consentKey);
+      return false;
     } on MissingPluginException {
       return false;
     } on PlatformException {
