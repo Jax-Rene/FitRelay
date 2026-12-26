@@ -9,7 +9,8 @@ on:
 
 concurrency:
   group: fitrelay-${{ github.ref }}
-  cancel-in-progress: true
+  # Never interrupt an in-flight upload or API activation for a newer push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -176,6 +177,7 @@ jobs:
           # Read the release, the rolling ref and main together. An API failure,
           # a draft, a missing half of the pair or an annotated tag must fail closed.
           rolling_base() {
+            local stage="$1"
             gh api graphql -f owner="${REPOSITORY%/*}" -f repo="${REPOSITORY#*/}" -f query='
               query($owner:String!, $repo:String!) {
                 repository(owner:$owner, name:$repo) {
@@ -183,9 +185,10 @@ jobs:
                   tag:ref(qualifiedName:"refs/tags/latest-dev") { target { __typename oid } }
                   release(tagName:"latest-dev") { tagName isDraft isPrerelease }
                 }
-              }' | jq -er --arg head "$GITHUB_SHA" '
+              }' | jq -er --arg head "$GITHUB_SHA" --arg stage "$stage" '
                 if .errors then error("Cannot read release state") else .data.repository end
-                | if .main.target.oid != $head then error("main has advanced")
+                | if .main.target.oid == null then error("Missing main")
+                elif $stage == "before" and .main.target.oid != $head then error("main has advanced")
                   elif has("tag") and has("release") and .tag == null and .release == null then "new"
                   elif .release.tagName == "latest-dev" and .release.isDraft == false
                     and .release.isPrerelease == true and .tag.target.__typename == "Commit"
@@ -193,10 +196,23 @@ jobs:
                   else error("Unexpected latest-dev release or tag") end'
           }
 
-          base="$(rolling_base)"
+          verify_assets() {
+            local assets_json file name digest
+            assets_json="$(gh api "repos/$REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.assets')"
+            for file in "${assets[@]}"; do
+              name="${file##*/}"
+              digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+              jq -e --arg file "$name" --arg digest "$digest" '
+                any(.[]; .name == $file and .state == "uploaded" and .digest == $digest)
+              ' <<<"$assets_json" >/dev/null || { echo "Digest mismatch: $name" >&2; return 1; }
+            done
+          }
+
+          base="$(rolling_base before)"
           if [[ "$base" != new && "$base" != "$GITHUB_SHA" ]]; then
             gh api "repos/$REPOSITORY/compare/$base...$GITHUB_SHA?per_page=1" |
-              jq -e --arg base "$base" '.status == "ahead" and .behind_by == 0 and .merge_base_commit.sha == $base' >/dev/null
+              jq -e --arg base "$base" '.status == "ahead" and .behind_by == 0 and .merge_base_commit.sha == $base' >/dev/null ||
+              { echo "Not a fast-forward from $base to $GITHUB_SHA" >&2; exit 1; }
           fi
 
           release_notes="$(
@@ -218,21 +234,25 @@ jobs:
           if [[ "$base" == new ]]; then
             gh release create "$RELEASE_TAG" --repo "$REPOSITORY" --target "$GITHUB_SHA" \
               --title "FitRelay Android · Latest" --prerelease --notes "$release_notes" "${assets[@]}"
+            verify_assets
           else
-            # Upload first. Recheck main and the old tag before advancing the source archive.
+            # Once upload starts, finish this version even if a newer run is queued.
+            # Recheck the release and tag before advancing the source archive.
             gh release upload "$RELEASE_TAG" --repo "$REPOSITORY" "${assets[@]}" --clobber
-            current="$(rolling_base)"
+            verify_assets
+            current="$(rolling_base after)"
             [[ "$current" == "$base" ]] || { echo "latest-dev changed during upload" >&2; exit 1; }
             if [[ "$base" != "$GITHUB_SHA" ]]; then
               gh api --method PATCH "repos/$REPOSITORY/git/refs/tags/$RELEASE_TAG" \
                 -f "sha=$GITHUB_SHA" -F "force=false" --silent
             fi
-            gh release edit "$RELEASE_TAG" --repo "$REPOSITORY" \
+            gh release edit "$RELEASE_TAG" --repo "$REPOSITORY" --target "$GITHUB_SHA" \
               --title "FitRelay Android · Latest" --prerelease --notes "$release_notes"
           fi
 
           gh api "repos/$REPOSITORY/git/ref/tags/$RELEASE_TAG" |
-            jq -e --arg head "$GITHUB_SHA" '.ref == "refs/tags/latest-dev" and .object.type == "commit" and .object.sha == $head' >/dev/null
+            jq -e --arg head "$GITHUB_SHA" '.ref == "refs/tags/latest-dev" and .object.type == "commit" and .object.sha == $head' >/dev/null ||
+            { echo "latest-dev does not point to $GITHUB_SHA" >&2; exit 1; }
           echo "Verified latest-dev at $GITHUB_SHA"
 
   deploy:
