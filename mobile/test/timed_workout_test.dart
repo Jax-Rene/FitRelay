@@ -9,11 +9,13 @@ import 'package:suilian_ai/features/summary/summary_screen.dart';
 import 'package:suilian_ai/features/workout/workout_screen.dart';
 import 'package:suilian_ai/models/set_timer.dart';
 import 'package:suilian_ai/models/course_pack.dart';
+import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
+import 'package:suilian_ai/services/local_planner.dart';
 import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
@@ -126,6 +128,67 @@ void main() {
     await t.ensureVisible(target);
     await t.tap(target);
     await t.pump();
+  }
+
+  test('quick swap badges agree with machine labels in the library', () {
+    const pool = {'ex_stationary_bike_walk', 'ex_run_equipment'};
+    final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
+      current: WorkoutExercise.fromJson({
+        'exercise_slug': 'ex_stationary_bike_run_v_3',
+        'block_type': 'cardio',
+      }),
+      excludeSlugs: {
+        for (final entry in exerciseCatalog)
+          if (!pool.contains(entry.slug)) entry.slug,
+      },
+    );
+    expect(candidates.map((c) => c.entry.slug), unorderedEquals(pool));
+    expect(candidates.first.badge, '最贴合');
+    expect(candidates.last.badge, '有氧器械');
+  });
+
+  for (final inWorkout in [false, true]) {
+    testWidgets(
+      'quick swap labels a treadmill as cardio equipment (workout: $inWorkout)',
+      (t) async {
+        await store.toggleFrequentExercise('ex_run_equipment');
+        if (inWorkout) {
+          await open(t);
+          await tap(t, find.text('换动作'));
+        } else {
+          final plan = WorkoutPlan.fromJson({
+            'title': '有氧训练',
+            'exercises': [
+              {
+                'exercise_slug': 'ex_stationary_bike_run_v_3',
+                'block_type': 'cardio',
+                'sets': 1,
+              },
+            ],
+          });
+          await t.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.light,
+              home: PlanScreen(plan: plan, store: store),
+            ),
+          );
+          await t.pumpAndSettle();
+          await tap(t, find.byIcon(Icons.more_horiz_rounded));
+          await t.pumpAndSettle();
+          await tap(t, find.text('替换动作'));
+        }
+        await t.pumpAndSettle();
+        final treadmill = find
+            .ancestor(of: find.text('跑步机跑步'), matching: find.byType(Column))
+            .first;
+        expect(
+          find.descendant(of: treadmill, matching: find.text('有氧器械 · 有氧')),
+          findsOneWidget,
+        );
+        await t.pumpWidget(const SizedBox());
+        await t.pumpAndSettle();
+      },
+    );
   }
 
   testWidgets(

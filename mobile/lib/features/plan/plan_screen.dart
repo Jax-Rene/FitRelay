@@ -568,7 +568,7 @@ class _PlanScreenState extends State<PlanScreen> {
                                     ),
                                   ),
                                   Text(
-                                    '${cand.entry.equipment.label} · ${cand.entry.muscle}',
+                                    '${cand.entry.libraryEquipment.label} · ${cand.entry.muscle}',
                                     style: TextStyle(
                                       color: c.muted,
                                       fontSize: 12,

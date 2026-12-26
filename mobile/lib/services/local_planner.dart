@@ -1265,7 +1265,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               ? '常做'
               : i == 0
               ? '最贴合'
-              : top[i].equipment.label,
+              : top[i].libraryEquipment.label,
         ),
     ];
   }
