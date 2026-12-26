@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/models/coach_memory.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/models/user_profile.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
@@ -22,6 +23,16 @@ http.Response _jsonResponse(Map<String, dynamic> body, [int status = 200]) =>
 WorkoutPlan _cacheRoundtrip(WorkoutPlan plan) => WorkoutPlan.fromJson(
   jsonDecode(jsonEncode(plan.toJson())) as Map<String, dynamic>,
 );
+
+class _FakeMemoryStore extends FitRelayStore {
+  _FakeMemoryStore(this._memories);
+
+  final List<CoachMemory> _memories;
+
+  @override
+  Future<List<CoachMemory>> confirmedMemories() async =>
+      List<CoachMemory>.unmodifiable(_memories);
+}
 
 WorkoutPlan _sampleThreeExercisePlan({int? sessionMaxMinutes}) => WorkoutPlan(
   id: 'p_phrase_33m',
@@ -82,6 +93,9 @@ void main() {
           '帮我压缩15分钟': 15,
           '再少练十分钟': 10,
           '减少5分钟': 5,
+          '缩短两刻钟': 30,
+          '缩短二刻钟': 30,
+          '缩短2刻钟': 30,
         };
         for (final entry in relativeCases.entries) {
           expect(
@@ -103,6 +117,8 @@ void main() {
           '休息完只剩15分钟': 15,
           '缩短到一刻钟': 15,
           '只剩三刻钟': 45,
+          '只剩两刻钟': 30,
+          '只剩二刻钟': 30,
           '只剩2刻钟': 30,
           '减少到10分钟': 10,
           '赶时间练15分钟': 15,
@@ -123,6 +139,10 @@ void main() {
         }
 
         expect(CheckInParser.parseExplicitMinutes('只练一刻钟'), 15);
+        expect(CheckInParser.parseExplicitMinutes('今天练两刻钟'), 30);
+        expect(CheckInParser.parseExplicitMinutes('今天练二刻钟'), 30);
+        expect(CheckInParser.parseExplicitMinutes('今天练2刻钟'), 30);
+        expect(CheckInParser.parse('今天练两刻钟').availableMinutes, 30);
         expect(CheckInParser.parseExplicitMinutes('睡了一刻钟，今天练45分钟'), 45);
         const ignoredSubItemCases = <String>[
           '组间休息只剩两分钟',
@@ -859,6 +879,347 @@ void main() {
         expect(freshPlan.source, 'ai');
         expect(freshPlan.sessionAvoidRunning, isFalse);
         expect(freshPlan.exercises.single.slug, 'ex_run');
+      },
+    );
+  });
+
+  group('Same-day avoid-cardio preference and explicit cardio override', () {
+    test(
+      'parses 不喜欢有氧 as avoided cardio without contradicting wanted_focus while preserving 有氧不要做太久 and 不喜欢跑步',
+      () {
+        final dislikeCardio = CheckInParser.parse('今天 40 分钟，不喜欢有氧');
+        expect(dislikeCardio.availableMinutes, 40);
+        expect(dislikeCardio.avoidedFocus, unorderedEquals(['cardio']));
+        expect(dislikeCardio.wantedFocus, unorderedEquals(['full_body']));
+        expect(dislikeCardio.toSummaryText(), '约 40 分钟 · 全身 · 避开有氧');
+        final checkInJson = dislikeCardio.toCheckInJson(null);
+        expect(checkInJson['wanted_focus'], ['full_body']);
+        expect(checkInJson['avoided_focus'], ['cardio']);
+
+        final dislikeCardioChest = CheckInParser.parse('今天 40 分钟，不喜欢有氧，想练胸');
+        expect(dislikeCardioChest.avoidedFocus, unorderedEquals(['cardio']));
+        expect(dislikeCardioChest.wantedFocus, unorderedEquals(['chest']));
+
+        final shortCardio = CheckInParser.parse('今天 40 分钟，有氧不要做太久');
+        expect(shortCardio.avoidedFocus, isEmpty);
+        expect(shortCardio.wantedFocus, unorderedEquals(['cardio']));
+
+        final dislikeRun = CheckInParser.parse('今天 40 分钟，不喜欢跑步');
+        expect(dislikeRun.avoidedFocus, isEmpty);
+        expect(dislikeRun.wantedFocus, unorderedEquals(['full_body']));
+        expect(isAvoidRunningPreference(dislikeRun.rawText), isTrue);
+        expect(isAvoidCardioPreference(dislikeRun.rawText), isFalse);
+      },
+    );
+
+    test(
+      'LocalWorkoutPlanner.generate and adjust exclude cardio for 不喜欢有氧 and keep cardio for 有氧不要做太久',
+      () async {
+        final noCardioPlan =
+            (await planner.generate(
+                      WorkoutPlanningContext(
+                        profile: UserProfile(),
+                        parsedCheckIn: CheckInParser.parse('今天 50 分钟，不喜欢有氧'),
+                        memories: const [],
+                        capabilities: const {},
+                        muscleStates: const [],
+                      ),
+                    )
+                    as WorkoutPlanResult)
+                .plan;
+        expect(noCardioPlan.exercises.any((e) => e.isCardio), isFalse);
+        expect(noCardioPlan.sessionAvoidedFocus, contains('cardio'));
+        expect(jsonEncode(noCardioPlan.toJson()), isNot(contains('不喜欢有氧')));
+        expect(
+          noCardioPlan.toJson(includeLocal: false).containsKey('local_context'),
+          isFalse,
+        );
+
+        final shortCardioPlan =
+            (await planner.generate(
+                      WorkoutPlanningContext(
+                        profile: UserProfile(),
+                        parsedCheckIn: CheckInParser.parse('今天 40 分钟，有氧不要做太久'),
+                        memories: const [],
+                        capabilities: const {},
+                        muscleStates: const [],
+                      ),
+                    )
+                    as WorkoutPlanResult)
+                .plan;
+        expect(shortCardioPlan.exercises.any((e) => e.isCardio), isTrue);
+        expect(shortCardioPlan.sessionAvoidedFocus, isEmpty);
+
+        const planWithCardio = WorkoutPlan(
+          id: 'p_dislike_cardio_adj',
+          title: '力量 + 有氧训练',
+          goalSummary: '全身',
+          coachMessage: '稳定',
+          estimatedMinutes: 35,
+          source: 'ai',
+          exercises: [
+            WorkoutExercise(
+              itemId: 'item_1',
+              slug: 'lat_pulldown',
+              name: '高位下拉',
+              sets: 4,
+              repsMin: 10,
+              repsMax: 12,
+              restSeconds: 90,
+              loadKg: 35,
+              cue: '稳定',
+            ),
+            WorkoutExercise(
+              itemId: 'item_2',
+              slug: 'incline_treadmill_walk',
+              name: '跑步机快走',
+              blockType: 'cardio',
+              sets: 1,
+              repsMin: 15,
+              repsMax: 15,
+              targetDurationSeconds: 900,
+              restSeconds: 0,
+              loadKg: 0,
+              cue: '快走',
+            ),
+          ],
+        );
+
+        final adjustedNoCardio = await planner.adjust(
+          planWithCardio,
+          const WorkoutAdjustmentRequest(type: 'free_text', rawText: '不喜欢有氧'),
+        );
+        expect(adjustedNoCardio.sessionAvoidedFocus, contains('cardio'));
+        expect(adjustedNoCardio.exercises.any((e) => e.isCardio), isFalse);
+        expect(jsonEncode(adjustedNoCardio.toJson()), isNot(contains('不喜欢有氧')));
+
+        final adjustedShortCardio = await planner.adjust(
+          planWithCardio,
+          const WorkoutAdjustmentRequest(type: 'free_text', rawText: '有氧不要做太久'),
+        );
+        expect(adjustedShortCardio.sessionAvoidedFocus, isEmpty);
+        expect(adjustedShortCardio.exercises.any((e) => e.isCardio), isTrue);
+      },
+    );
+
+    test(
+      'ApiClient scopes 不喜欢有氧 to current session, keeps memory avoid_cardio intact, and strips all avoid-cardio preferences on explicit cardio request',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final baseStore = FitRelayStore();
+        final requests = <Map<String, dynamic>>[];
+        var returnedExercises = <Map<String, dynamic>>[];
+
+        MockClient buildClient() => MockClient((request) async {
+          if (request.url.path == '/v1/installations') {
+            return _jsonResponse({
+              'installation_id': 'inst_avoid_cardio',
+              'access_token': 'token_avoid_cardio_12345678901234',
+            }, 201);
+          }
+          requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return _jsonResponse({
+            'result_type': 'workout_plan',
+            'request_id': 'req_avoid_cardio',
+            'source': 'ai',
+            'plan': {
+              'plan_id': 'plan_avoid_cardio',
+              'title': '今日训练',
+              'goal_summary': '全身',
+              'coach_message': '稳定',
+              'estimated_minutes': 30,
+              'exercises': returnedExercises,
+            },
+          });
+        });
+
+        final api = ApiClient(
+          store: baseStore,
+          baseUrl: 'https://fit.test',
+          client: buildClient(),
+        );
+        await api.loginWithApiKey('ACCOUNT-AVOID-CARDIO');
+        await baseStore.toggleFrequentExercise('incline_treadmill_walk');
+
+        // 1. Single-day "不喜欢有氧" excludes cardio across request, validation,
+        // local fallback, and follow-up adjustments without persisting memories.
+        returnedExercises = [
+          {
+            'item_id': 'item_1',
+            'exercise_slug': 'lat_pulldown',
+            'name': '高位下拉',
+            'sets': 3,
+            'reps_min': 10,
+            'reps_max': 12,
+            'rest_seconds': 90,
+          },
+          {
+            'item_id': 'item_2',
+            'exercise_slug': 'incline_treadmill_walk',
+            'name': '跑步机快走',
+            'block_type': 'cardio',
+            'sets': 1,
+            'reps_min': 10,
+            'reps_max': 10,
+            'target_duration_seconds': 600,
+            'rest_seconds': 0,
+          },
+        ];
+        final rejected = await api.generatePlan('今天 40 分钟，不喜欢有氧');
+        final genReq = requests.last;
+        final genCheckIn = genReq['checkin'] as Map<String, dynamic>;
+        final genCandidates =
+            (genReq['available_exercise_slugs'] as List<dynamic>)
+                .cast<String>();
+        final genFrequent =
+            ((genReq['frequent_exercise_slugs'] as List<dynamic>?) ?? const [])
+                .cast<String>();
+        expect(genCheckIn['wanted_focus'], ['full_body']);
+        expect(genCheckIn['avoided_focus'], ['cardio']);
+        expect(genCandidates.where(isCardioExercise), isEmpty);
+        expect(genFrequent.where(isCardioExercise), isEmpty);
+        expect(rejected.source, 'local_fallback');
+        expect(rejected.sessionAvoidedFocus, contains('cardio'));
+        expect(rejected.exercises.any((e) => e.isCardio), isFalse);
+        expect(jsonEncode(rejected.toJson()), isNot(contains('不喜欢有氧')));
+        expect(await baseStore.confirmedMemories(), isEmpty);
+
+        // Follow-up adjustment inherits sessionAvoidedFocus across cache.
+        final cached = _cacheRoundtrip(rejected);
+        final adjusted = await api.adjustPlan(
+          cached,
+          type: 'free_text',
+          rawText: '换个动作',
+        );
+        final adjReq = requests.last;
+        expect(
+          (adjReq['current_plan'] as Map<String, dynamic>).containsKey(
+            'local_context',
+          ),
+          isFalse,
+        );
+        expect(
+          (adjReq['available_exercise_slugs'] as List<dynamic>)
+              .cast<String>()
+              .where(isCardioExercise),
+          isEmpty,
+        );
+        expect(adjusted.source, 'local_fallback');
+        expect(adjusted.sessionAvoidedFocus, contains('cardio'));
+        expect(adjusted.exercises.any((e) => e.isCardio), isFalse);
+
+        // Fresh session does not inherit single-day avoid-cardio.
+        final nextSession = await api.generatePlan('今天 50 分钟');
+        expect(nextSession.source, 'ai');
+        expect(nextSession.sessionAvoidedFocus, isEmpty);
+        expect(nextSession.exercises.any((e) => e.isCardio), isTrue);
+
+        // 2. Confirmed "不要有氧" + synonymous token + unrelated preference:
+        // "不喜欢有氧" must not override memory; explicit cardio strips both raw
+        // rejection text and synonymous tokens while keeping unrelated prefs and
+        // leaving permanent memories intact.
+        final memStore = _FakeMemoryStore([
+          const CoachMemory(
+            id: 'mem_no_cardio',
+            type: MemoryType.preference,
+            content: '不要有氧',
+            source: 'chat',
+            confidence: 0.9,
+            status: 'confirmed',
+            createdAtMs: 1,
+            updatedAtMs: 1,
+          ),
+          const CoachMemory(
+            id: 'mem_no_cardio_syn',
+            type: MemoryType.preference,
+            content: 'no_cardio',
+            source: 'chat',
+            confidence: 0.9,
+            status: 'confirmed',
+            createdAtMs: 1,
+            updatedAtMs: 1,
+          ),
+          const CoachMemory(
+            id: 'mem_keep_pref',
+            type: MemoryType.preference,
+            content: '喜欢哑铃',
+            source: 'chat',
+            confidence: 0.9,
+            status: 'confirmed',
+            createdAtMs: 1,
+            updatedAtMs: 1,
+          ),
+        ]);
+        final memApi = ApiClient(
+          store: memStore,
+          baseUrl: 'https://fit.test',
+          client: buildClient(),
+        );
+
+        final stillBlocked = await memApi.generatePlan('今天 40 分钟，不喜欢有氧');
+        final blockedProfile = requests.last['profile'] as Map<String, dynamic>;
+        final blockedPrefs = (blockedProfile['preferences'] as List<dynamic>)
+            .cast<String>();
+        expect(blockedPrefs, containsAll(['不要有氧', 'avoid_cardio', '喜欢哑铃']));
+        expect(stillBlocked.source, 'local_fallback');
+        expect(stillBlocked.exercises.any((e) => e.isCardio), isFalse);
+
+        final overrideCardio = await memApi.generatePlan('今天 40 分钟，加点有氧');
+        final overrideProfile =
+            requests.last['profile'] as Map<String, dynamic>;
+        final overridePrefs = (overrideProfile['preferences'] as List<dynamic>)
+            .cast<String>();
+        expect(overridePrefs.any(isAvoidCardioPreference), isFalse);
+        expect(overridePrefs, isNot(contains('不要有氧')));
+        expect(overridePrefs, isNot(contains('no_cardio')));
+        expect(overridePrefs, isNot(contains('avoid_cardio')));
+        expect(overridePrefs, contains('喜欢哑铃'));
+        expect(
+          (requests.last['available_exercise_slugs'] as List<dynamic>)
+              .cast<String>()
+              .any(isCardioExercise),
+          isTrue,
+        );
+        expect(overrideCardio.source, 'ai');
+        expect(overrideCardio.exercises.any((e) => e.isCardio), isTrue);
+
+        // Permanent memory remains untouched and still applies on next session.
+        expect(
+          (await memStore.confirmedMemories()).map((m) => m.content),
+          containsAll(['不要有氧', 'no_cardio', '喜欢哑铃']),
+        );
+        final afterOverride = await memApi.generatePlan('今天 50 分钟');
+        final afterPrefs =
+            ((requests.last['profile'] as Map<String, dynamic>)['preferences']
+                    as List<dynamic>)
+                .cast<String>();
+        expect(afterPrefs, containsAll(['不要有氧', 'avoid_cardio', '喜欢哑铃']));
+        expect(afterOverride.source, 'local_fallback');
+        expect(afterOverride.exercises.any((e) => e.isCardio), isFalse);
+
+        // When only avoid-cardio memories exist, explicit override falls back
+        // to balanced_full_body cleanly.
+        final onlyAvoidStore = _FakeMemoryStore([
+          const CoachMemory(
+            id: 'mem_only_no_cardio',
+            type: MemoryType.preference,
+            content: '不要有氧',
+            source: 'chat',
+            confidence: 0.9,
+            status: 'confirmed',
+            createdAtMs: 1,
+            updatedAtMs: 1,
+          ),
+        ]);
+        await ApiClient(
+          store: onlyAvoidStore,
+          baseUrl: 'https://fit.test',
+          client: buildClient(),
+        ).generatePlan('今天 40 分钟，加点有氧');
+        expect(
+          (requests.last['profile'] as Map<String, dynamic>)['preferences'],
+          ['balanced_full_body'],
+        );
       },
     );
   });

@@ -6,6 +6,8 @@ import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import 'checkin_parser.dart';
 
+export 'checkin_parser.dart' show isAvoidCardioPreference;
+
 class WorkoutPlanningContext {
   const WorkoutPlanningContext({
     required this.profile,
@@ -54,26 +56,8 @@ class WorkoutAdjustmentRequest {
   final bool avoidCardio;
 }
 
-final _preferenceClauseSplitPattern = RegExp(r'[，。,.；;！？!?\n]');
-
 final _avoidRunningPreferencePattern = RegExp(
   r'(?:不太?喜欢|讨厌|不想(?:做|练|要)?|不要|(?<![特区个分告])别(?:(?:让我|叫我|给我|帮我)?(?:排|安排|加|做|练)?)?|跳过|避开|不(?:做|练|爱)?)\s*跑步|avoid[_\s-]*running|no[_\s-]*running|dislike[_\s-]*running',
-  caseSensitive: false,
-);
-
-const _cardioDegreeModifierLookahead =
-    r'(?:(?:得|的)?(?:太|过|很|那么|这么|挺|蛮|特别|非常|过于|更|重|久|长|累|猛|狠|难|强|快|高|深|酸|大重量|高强度|超过|多(?![练做]))'
-    r'|(?:\d+|[一二两三四五六七八九十半]+)\s*(?:分钟|分|小时|个小时|组|次|公里|km))';
-
-final _avoidCardioPreferencePattern = RegExp(
-  r'(?:(?:不喜欢|不太喜欢|不怎么(?:喜欢|爱|想)|讨厌|不爱|反感|排斥|拒绝|不想再?|不太想再?|不要再?|不能再?|不可以再?|不用|不需要|不再|不适合|不宜|禁止|(?<![特区个分告])别再?|请别再?|无|去掉|跳过|避开|不)(?:(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练|要))?\s*(?:任何)?有氧(?:运动|训练)?'
-  r'|有氧(?:运动|训练)?\s*(?:今天|平时|一般|暂时|先|都|也|就|实在|真的|完全|绝对|千万){0,3}\s*(?:'
-  r'(?:不喜欢|不太喜欢|讨厌|不爱|不想再?|不太想再?|不要再?|不能再?|不用|不需要|不再|(?<![特区个分告])别再?|不)(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练)'
-  '(?!\\s*$_cardioDegreeModifierLookahead)'
-  r'|(?:不喜欢|不太喜欢|讨厌|不爱|不想再?|不太想再?|不要再?|不能再?|不用|不需要|不再|(?<![特区个分告])别再?)'
-  '(?!\\s*(?:(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练)|$_cardioDegreeModifierLookahead))'
-  r'|(?:做|练)不了|跳过|避开)'
-  r'|avoid[_\s-]*cardio|no[_\s-]*cardio|dislike[_\s-]*cardio)',
   caseSensitive: false,
 );
 
@@ -85,19 +69,6 @@ bool isAvoidRunningPreference(String rawText) {
 
 bool hasAvoidRunningInPreferences(Iterable<String> preferences) =>
     preferences.any(isAvoidRunningPreference);
-
-bool isAvoidCardioPreference(String rawText) {
-  final text = rawText.trim();
-  if (text.isEmpty) return false;
-  for (final rawClause in text.split(_preferenceClauseSplitPattern)) {
-    final clause = rawClause.trim();
-    if (clause.isEmpty) continue;
-    if (_avoidCardioPreferencePattern.hasMatch(clause)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 bool hasAvoidCardioInPreferences(Iterable<String> preferences) =>
     preferences.any(isAvoidCardioPreference);
@@ -297,20 +268,22 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final sessionAvoidRunning = isAvoidRunningPreference(checkin.rawText);
     final avoidRunning =
         hasAvoidRunningInPreferences(preferences) || sessionAvoidRunning;
+    final sessionAvoidCardio =
+        checkin.avoidedFocus.contains('cardio') ||
+        isAvoidCardioPreference(checkin.rawText);
     final explicitCardio =
-        !checkin.avoidedFocus.contains('cardio') &&
-        checkin.wantedFocus.contains('cardio');
+        !sessionAvoidCardio && checkin.wantedFocus.contains('cardio');
     final profileAvoidsCardio =
         hasAvoidCardioInPreferences(preferences) ||
         constraints.any(isAvoidCardioPreference);
     final avoidCardio =
-        checkin.avoidedFocus.contains('cardio') ||
-        (profileAvoidsCardio && !explicitCardio);
+        sessionAvoidCardio || (profileAvoidsCardio && !explicitCardio);
     final wantsCardio = explicitCardio || (!avoidCardio && minutes >= 50);
 
-    final sessionAvoidedFocus = normalizeSessionAvoidedFocus(
-      checkin.avoidedFocus,
-    );
+    final sessionAvoidedFocus = normalizeSessionAvoidedFocus([
+      ...checkin.avoidedFocus,
+      if (sessionAvoidCardio) 'cardio',
+    ]);
     final sessionBlockedRiskTags = normalizeSessionBlockedRiskTags(
       checkin.painAreas,
     );
@@ -701,7 +674,6 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       if (avoidArea != null && avoidArea.trim().isNotEmpty)
         ...CheckInParser.parse('不练${avoidArea.trim()}').avoidedFocus,
       ...?parsedRaw?.avoidedFocus,
-      if (raw.isNotEmpty && isAvoidCardioPreference(raw)) 'cardio',
     ];
     final mergedSessionAvoidedFocus = normalizeSessionAvoidedFocus([
       ...current.sessionAvoidedFocus,

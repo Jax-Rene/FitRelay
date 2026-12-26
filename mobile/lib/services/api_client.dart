@@ -494,19 +494,21 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final effectiveAvoidCardio =
         parsed.avoidedFocus.contains('cardio') ||
         (profileAvoidsCardio && !explicitCardio);
+    final effectivePreferences = explicitCardio && profileAvoidsCardio
+        ? preferences.where((p) => !isAvoidCardioPreference(p)).toList()
+        : preferences;
     if (explicitCardio && profileAvoidsCardio) {
-      final adjustedPrefs = preferences
-          .where((p) => p != 'avoid_cardio')
-          .toList();
-      if (adjustedPrefs.isEmpty) {
-        adjustedPrefs.add('balanced_full_body');
-      }
-      profileContext['preferences'] = adjustedPrefs.take(30).toList();
+      profileContext['preferences'] =
+          (effectivePreferences.isEmpty
+                  ? ['balanced_full_body']
+                  : effectivePreferences)
+              .take(30)
+              .toList();
     }
     final candidatePreferences =
-        avoidRunning && !preferences.contains('avoid_running')
-        ? [...preferences, 'avoid_running']
-        : preferences;
+        avoidRunning && !effectivePreferences.contains('avoid_running')
+        ? [...effectivePreferences, 'avoid_running']
+        : effectivePreferences;
     final sessionAvoidedFocus = normalizeSessionAvoidedFocus(
       parsed.avoidedFocus,
     );
@@ -930,7 +932,6 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       if (avoidArea != null && avoidArea.trim().isNotEmpty)
         ...CheckInParser.parse('不练${avoidArea.trim()}').avoidedFocus,
       ...?parsedRaw?.avoidedFocus,
-      if (rawText != null && isAvoidCardioPreference(rawText)) 'cardio',
     ];
     final mergedSessionAvoidedFocus = normalizeSessionAvoidedFocus([
       ...current.sessionAvoidedFocus,
@@ -972,10 +973,13 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         'cardio',
     ];
     final avoidedMuscles = normalizeMusclesForAreas(effectiveAvoidedFocus);
-    final candidatePreferences =
-        avoidRunning && !preferences.contains('avoid_running')
-        ? [...preferences, 'avoid_running']
+    final effectivePreferences = explicitCardioInAdjust && profileAvoidsCardio
+        ? preferences.where((p) => !isAvoidCardioPreference(p)).toList()
         : preferences;
+    final candidatePreferences =
+        avoidRunning && !effectivePreferences.contains('avoid_running')
+        ? [...effectivePreferences, 'avoid_running']
+        : effectivePreferences;
     final effectiveCompletedIndices = <int>{
       for (final i in completedExerciseIndices)
         if (i >= 0 && i < current.exercises.length) i,

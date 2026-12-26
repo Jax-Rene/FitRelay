@@ -1,3 +1,34 @@
+final _avoidCardioClauseSplitPattern = RegExp(r'[，。,.；;！？!?\n]');
+
+const _avoidedDegreeModifierPattern =
+    r'(?:得|的)?(?:太|过|很|那么|这么|挺|蛮|特别|非常|过于|更|重|久|长|累|猛|狠|难|强|快|高|深|酸|大重量|高强度|超过|多(?![练做]))'
+    r'|(?:\d+|[一二两三四五六七八九十半]+)\s*(?:分钟|分|小时|个小时|组|次|公里|km)';
+
+final _avoidCardioPreferencePattern = RegExp(
+  r'(?:(?:不喜欢|不太喜欢|不怎么(?:喜欢|爱|想)|讨厌|不爱|反感|排斥|拒绝|不想再?|不太想再?|不要再?|不能再?|不可以再?|不用|不需要|不再|不适合|不宜|禁止|(?<![特区个分告])别再?|请别再?|无|去掉|跳过|避开|不)(?:(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练|要))?\s*(?:任何)?有氧(?:运动|训练)?'
+  r'|有氧(?:运动|训练)?\s*(?:今天|平时|一般|暂时|先|都|也|就|实在|真的|完全|绝对|千万){0,3}\s*(?:'
+  r'(?:不喜欢|不太喜欢|讨厌|不爱|不想再?|不太想再?|不要再?|不能再?|不用|不需要|不再|(?<![特区个分告])别再?|不)(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练)'
+  '(?!\\s*(?:$_avoidedDegreeModifierPattern))'
+  r'|(?:不喜欢|不太喜欢|讨厌|不爱|不想再?|不太想再?|不要再?|不能再?|不用|不需要|不再|(?<![特区个分告])别再?)'
+  '(?!\\s*(?:(?:让我|叫我|给我|帮我)?(?:再)?(?:去|继续)?(?:安排|排|加|做|练|训练)|(?:$_avoidedDegreeModifierPattern)))'
+  r'|(?:做|练)不了|跳过|避开)'
+  r'|avoid[_\s-]*cardio|no[_\s-]*cardio|dislike[_\s-]*cardio)',
+  caseSensitive: false,
+);
+
+bool isAvoidCardioPreference(String rawText) {
+  final text = rawText.trim();
+  if (text.isEmpty) return false;
+  for (final rawClause in text.split(_avoidCardioClauseSplitPattern)) {
+    final clause = rawClause.trim();
+    if (clause.isEmpty) continue;
+    if (_avoidCardioPreferencePattern.hasMatch(clause)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class ParsedCheckIn {
   const ParsedCheckIn({
     required this.rawText,
@@ -199,7 +230,7 @@ class CheckInParser {
     '核心': 'core',
     '腹': 'core',
   };
-  static final _avoidedClauseSplitPattern = RegExp(r'[，。,.；;！？!?\n]');
+  static final _avoidedClauseSplitPattern = _avoidCardioClauseSplitPattern;
   static const _focusTermPattern =
       r'(?:(?:大|小)?腿部?|胸部?|胸肌|背部?|背肌|肩膀|肩部?|手臂|核心|腹部?|腹肌|有氧(?:运动|训练)?|跑步)';
   static const _focusListPattern =
@@ -218,9 +249,6 @@ class CheckInParser {
     '|避开|跳过'
     ')\\s*($_focusListPattern)',
   );
-  static const _avoidedDegreeModifierPattern =
-      r'(?:得|的)?(?:太|过|很|那么|这么|挺|蛮|特别|非常|过于|更|重|久|长|累|猛|狠|难|强|快|高|深|酸|大重量|高强度|超过|多(?![练做]))'
-      r'|(?:\d+|[一二两三四五六七八九十半]+)\s*(?:分钟|分|小时|个小时|组|次|公里|km)';
   // Matches topic-first avoidance forms within a clause, e.g. "腿不能练",
   // "腿部今天不能练", "肩膀先不练", "腿部暂时不练", and "腿先别练", while
   // skipping intensity/duration degree modifiers like "腿不要练太重".
@@ -502,12 +530,11 @@ class CheckInParser {
     }
 
     for (final match in _quarterHoursPattern.allMatches(text)) {
-      final token = match.group(1)!;
-      addCandidate(
-        match.start,
-        match.end,
-        (_chineseDigits[token] ?? int.parse(token)) * 15,
-      );
+      final token = match.group(1) ?? '';
+      final quarters = _parseChineseHourNumber(token) ?? int.tryParse(token);
+      if (quarters != null && quarters > 0) {
+        addCandidate(match.start, match.end, quarters * 15);
+      }
     }
 
     for (final match in _arabicHoursPattern.allMatches(text)) {
@@ -684,7 +711,7 @@ class CheckInParser {
       for (final match in _suffixAvoidedFocusPattern.allMatches(clause)) {
         _collectAvoidedFocusCodes(match.group(1) ?? '', avoided);
       }
-      if (_cantRunPattern.hasMatch(clause)) {
+      if (_cantRunPattern.hasMatch(clause) || isAvoidCardioPreference(clause)) {
         avoided.add('cardio');
       }
     }
