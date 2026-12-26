@@ -859,20 +859,23 @@ class _AccountScreenState extends State<AccountScreen>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
+                                  // Wrap the status badge below the full title
+                                  // on narrow/large-text screens instead of
+                                  // truncating the product name.
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
                                     children: [
-                                      Flexible(
-                                        child: Text(
-                                          'Android Health Connect',
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w800,
-                                            color: context.colors.text,
-                                          ),
+                                      Text(
+                                        'Android Health Connect',
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w800,
+                                          color: context.colors.text,
                                         ),
                                       ),
-                                      const SizedBox(width: 8),
                                       Builder(
                                         builder: (context) {
                                           final badge = _healthBadge(context);
@@ -899,7 +902,7 @@ class _AccountScreenState extends State<AccountScreen>
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 4),
                                   Text(
                                     _healthSubtitle(),
                                     style: TextStyle(

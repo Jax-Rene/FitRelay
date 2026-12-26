@@ -166,23 +166,15 @@ bool _hasSequentialRemoteItemIds(List<WorkoutExercise> exercises) {
   return matchedCount > 0;
 }
 
-/// Reconciles per-slot workout state after a live adjustment by mapping each
-/// adjusted exercise back to its pre-adjustment slot via reference identity or
-/// unique stable itemId instead of positional indices.
-LiveAdjustmentState reconcileLiveAdjustment({
+/// Maps each adjusted exercise index to at most one pre-adjustment slot index
+/// in [sentExercises] via reference identity, stable itemId, or remote
+/// renumbering/omission fallback.
+List<int?> matchLiveAdjustmentSlots({
   required List<WorkoutExercise> sentExercises,
   required List<WorkoutExercise> adjustedExercises,
-  bool isLocalFallback = false,
-  required int oldExerciseIndex,
   required Set<int> oldCompletedIndices,
-  required Map<int, int> oldCompletedSetsBySlot,
-  required Map<int, int> oldSetIndexByExercise,
-  required Map<int, double> oldLoadByExercise,
-  required Map<int, int> oldRepsByExercise,
-  required Map<int, int> oldRestByExercise,
-  required Set<int> oldSkippedIndices,
+  bool isLocalFallback = false,
 }) {
-  assert(adjustedExercises.isNotEmpty);
   final newCount = adjustedExercises.length;
   final matchedOldIndex = List<int?>.filled(newCount, null);
   final usedOldIndices = <int>{};
@@ -282,6 +274,65 @@ LiveAdjustmentState reconcileLiveAdjustment({
       usedOldIndices.add(oldIdx);
     }
   }
+
+  return matchedOldIndex;
+}
+
+/// Returns adjusted exercise indices that exclusively preserve an already
+/// completed slot from [sentExercises] with the same exercise slug.
+Set<int> matchPreservedCompletedSlots({
+  required List<WorkoutExercise> sentExercises,
+  required List<WorkoutExercise> adjustedExercises,
+  required Set<int> oldCompletedIndices,
+  bool isLocalFallback = false,
+}) {
+  if (oldCompletedIndices.isEmpty ||
+      sentExercises.isEmpty ||
+      adjustedExercises.isEmpty) {
+    return const {};
+  }
+  final matchedOldIndex = matchLiveAdjustmentSlots(
+    sentExercises: sentExercises,
+    adjustedExercises: adjustedExercises,
+    oldCompletedIndices: oldCompletedIndices,
+    isLocalFallback: isLocalFallback,
+  );
+  final preserved = <int>{};
+  for (var newIdx = 0; newIdx < matchedOldIndex.length; newIdx++) {
+    final oldIdx = matchedOldIndex[newIdx];
+    if (oldIdx != null &&
+        oldCompletedIndices.contains(oldIdx) &&
+        sentExercises[oldIdx].slug == adjustedExercises[newIdx].slug) {
+      preserved.add(newIdx);
+    }
+  }
+  return preserved;
+}
+
+/// Reconciles per-slot workout state after a live adjustment by mapping each
+/// adjusted exercise back to its pre-adjustment slot via reference identity or
+/// unique stable itemId instead of positional indices.
+LiveAdjustmentState reconcileLiveAdjustment({
+  required List<WorkoutExercise> sentExercises,
+  required List<WorkoutExercise> adjustedExercises,
+  bool isLocalFallback = false,
+  required int oldExerciseIndex,
+  required Set<int> oldCompletedIndices,
+  required Map<int, int> oldCompletedSetsBySlot,
+  required Map<int, int> oldSetIndexByExercise,
+  required Map<int, double> oldLoadByExercise,
+  required Map<int, int> oldRepsByExercise,
+  required Map<int, int> oldRestByExercise,
+  required Set<int> oldSkippedIndices,
+}) {
+  assert(adjustedExercises.isNotEmpty);
+  final newCount = adjustedExercises.length;
+  final matchedOldIndex = matchLiveAdjustmentSlots(
+    sentExercises: sentExercises,
+    adjustedExercises: adjustedExercises,
+    oldCompletedIndices: oldCompletedIndices,
+    isLocalFallback: isLocalFallback,
+  );
 
   final nextExercises = <WorkoutExercise>[];
   final nextSetIndexByExercise = <int, int>{};

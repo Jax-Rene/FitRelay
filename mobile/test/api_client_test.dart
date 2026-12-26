@@ -941,6 +941,263 @@ void main() {
     },
   );
 
+  group('adjustPlan completed slots', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({
+        'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
+        'access_token_origin': 'https://api.test',
+      });
+    });
+
+    WorkoutPlan current(List<String> slugs) => WorkoutPlan(
+      id: 'plan_current',
+      title: '今日全身训练',
+      goalSummary: '稳步训练',
+      coachMessage: '控制节奏',
+      estimatedMinutes: 35,
+      source: 'ai',
+      exercises: [
+        for (final (i, slug) in slugs.indexed)
+          WorkoutExercise(
+            itemId: 'item_${i + 1}',
+            slug: slug,
+            name: slug,
+            sets: 3,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 90,
+            loadKg: 40,
+            cue: '保持稳定',
+          ),
+      ],
+    );
+
+    Map<String, dynamic> exJson(String slug, {String? itemId}) => {
+      'item_id': ?itemId,
+      'exercise_slug': slug,
+      'sets': 3,
+      'reps_min': 10,
+      'reps_max': 12,
+      'rest_seconds': 90,
+      'suggested_load_kg': 40,
+      'cue': '保持稳定',
+    };
+    http.Response aiAdjustResponse(List<Map<String, dynamic>> exercises) =>
+        http.Response(
+          jsonEncode({
+            'result_type': 'workout_plan',
+            'request_id': 'req_adj_reuse',
+            'source': 'ai',
+            'plan': {
+              'plan_id': 'plan_adj_remote',
+              'title': '远端调整训练',
+              'goal_summary': '调整剩余动作',
+              'coach_message': '已按要求调整',
+              'estimated_minutes': 30,
+              'exercises': exercises,
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+
+    Future<WorkoutPlan> adjust(
+      WorkoutPlan plan,
+      List<Map<String, dynamic>> response, {
+      required int done,
+      FitRelayStore? store,
+      bool idOnly = false,
+    }) =>
+        ApiClient(
+          client: MockClient((_) async => aiAdjustResponse(response)),
+          baseUrl: 'https://api.test',
+          store: store,
+        ).adjustPlan(
+          plan,
+          type: store == null ? 'avoid_area' : 'shorten',
+          avoidArea: store == null ? '膝' : null,
+          remainingMinutes: store == null ? null : 25,
+          completedItemIds: ['item_${done + 1}'],
+          completedExerciseIndices: idOnly ? const {} : {done},
+        );
+
+    test(
+      'rejects restricted or disliked exercises that reuse a completed item_id',
+      () async {
+        final currentPlan = current(['lat_pulldown', 'machine_chest_press']);
+
+        // Completed item_2 (chest_press) reused directly as restricted leg_press.
+        final reusedIdPlan = await adjust(currentPlan, [
+          exJson('lat_pulldown', itemId: 'item_1'),
+          exJson('leg_press', itemId: 'item_2'),
+        ], done: 1);
+        expect(reusedIdPlan.source, 'local_fallback');
+        expect(reusedIdPlan.fallbackNotice, contains('本地规则'));
+        expect(
+          reusedIdPlan.exercises.any((e) => e.slug == 'leg_press'),
+          isFalse,
+        );
+        expect(
+          reusedIdPlan.exercises.any((e) => e.slug == 'machine_chest_press'),
+          isTrue,
+        );
+
+        // Completed item_2 shifted to item_1 while item_2 is reused for restricted leg_press.
+        final renumberedReusePlan = await adjust(currentPlan, [
+          exJson('machine_chest_press', itemId: 'item_1'),
+          exJson('leg_press', itemId: 'item_2'),
+        ], done: 1);
+        expect(renumberedReusePlan.source, 'local_fallback');
+        expect(
+          renumberedReusePlan.exercises.any((e) => e.slug == 'leg_press'),
+          isFalse,
+        );
+
+        // Disliked leg_press reusing completed item_2 (completedItemIds-only caller).
+        final store = FitRelayStore();
+        await store.setDislikedExercise('leg_press', true);
+        final dislikedReusePlan = await adjust(
+          currentPlan,
+          [
+            exJson('lat_pulldown', itemId: 'item_1'),
+            exJson('leg_press', itemId: 'item_2'),
+          ],
+          done: 1,
+          store: store,
+          idOnly: true,
+        );
+        expect(dislikedReusePlan.source, 'local_fallback');
+        expect(dislikedReusePlan.fallbackNotice, contains('已屏蔽'));
+        expect(
+          dislikedReusePlan.exercises.any((e) => e.slug == 'leg_press'),
+          isFalse,
+        );
+      },
+    );
+
+    test('rejects duplicate blocked items and uncompleted same-slug slots', () async {
+      final oneDonePlan = current(['leg_press', 'machine_chest_press']);
+
+      // Duplicate completed item_id, extra duplicate with new item_id, and omitted-ID duplicates
+      // must all fail validation so only the single completed slot is exempt.
+      final duplicateResponses = <String, List<Map<String, dynamic>>>{
+        'duplicate completed item_id': [
+          exJson('leg_press', itemId: 'item_1'),
+          exJson('leg_press', itemId: 'item_1'),
+        ],
+        'extra duplicate with another item_id': [
+          exJson('leg_press', itemId: 'item_1'),
+          exJson('leg_press', itemId: 'item_2'),
+        ],
+        'duplicate omitted item_id': [exJson('leg_press'), exJson('leg_press')],
+      };
+      for (final entry in duplicateResponses.entries) {
+        final adjusted = await adjust(oneDonePlan, entry.value, done: 0);
+        expect(adjusted.source, 'local_fallback', reason: entry.key);
+        expect(
+          adjusted.exercises.where((e) => e.slug == 'leg_press').length,
+          1,
+          reason: entry.key,
+        );
+      }
+
+      // Same slug across two slots: slot 0 (item_1) completed, slot 1 (item_2) uncompleted.
+      final twoSlotPlan = current([
+        'leg_press',
+        'leg_press',
+        'machine_chest_press',
+      ]);
+
+      // Keeping uncompleted item_2 shifted into index 0 must NOT be exempted by old index + slug.
+      final shiftedUncompleted = await adjust(twoSlotPlan, [
+        exJson('leg_press', itemId: 'item_2'),
+        exJson('machine_chest_press', itemId: 'item_3'),
+      ], done: 0);
+      expect(shiftedUncompleted.source, 'local_fallback');
+
+      // Keeping both completed item_1 and uncompleted item_2 must also fail validation.
+      final keptBoth = await adjust(twoSlotPlan, [
+        exJson('leg_press', itemId: 'item_1'),
+        exJson('leg_press', itemId: 'item_2'),
+        exJson('machine_chest_press', itemId: 'item_3'),
+      ], done: 0);
+      expect(keptBoth.source, 'local_fallback');
+      expect(keptBoth.exercises.where((e) => e.slug == 'leg_press').length, 1);
+    });
+
+    test(
+      'exempts exclusively matched completed exercises across stable IDs, renumbering, omitted IDs, and duplicate-slug plans',
+      () async {
+        // 1. Exact stable item_id preserved while uncompleted blocked slot is replaced.
+        final stablePlan = current(['leg_press', 'machine_leg_curl']);
+        final stableResult = await adjust(stablePlan, [
+          exJson('leg_press', itemId: 'item_1'),
+          exJson('lat_pulldown', itemId: 'item_2'),
+        ], done: 0);
+        expect(stableResult.source, 'ai');
+        expect(stableResult.exercises.map((e) => e.slug).toList(), [
+          'leg_press',
+          'lat_pulldown',
+        ]);
+
+        // 2. Remote drops leading uncompleted blocked slot and renumbers completed leg_press item_2 -> item_1.
+        final renumberPlan = current([
+          'machine_leg_curl',
+          'leg_press',
+          'machine_chest_press',
+        ]);
+        final renumberedResult = await adjust(renumberPlan, [
+          exJson('leg_press', itemId: 'item_1'),
+          exJson('machine_chest_press', itemId: 'item_2'),
+        ], done: 1);
+        expect(renumberedResult.source, 'ai');
+        expect(renumberedResult.exercises.map((e) => e.slug).toList(), [
+          'leg_press',
+          'machine_chest_press',
+        ]);
+
+        // 3. Remote omits item_id on a single preserved completed disliked exercise.
+        final store = FitRelayStore();
+        await store.setDislikedExercise('leg_press', true);
+        final omittedIdPlan = current(['leg_press', 'machine_chest_press']);
+        final omittedResult = await adjust(
+          omittedIdPlan,
+          [exJson('leg_press'), exJson('machine_chest_press')],
+          done: 0,
+          store: store,
+        );
+        expect(omittedResult.source, 'ai');
+        expect(omittedResult.exercises.map((e) => e.slug).toList(), [
+          'leg_press',
+          'machine_chest_press',
+        ]);
+
+        // 4. Same slug across two slots: completed item_1 kept while uncompleted item_2 is replaced.
+        final twoSlotPlan = current([
+          'leg_press',
+          'leg_press',
+          'machine_chest_press',
+        ]);
+        final twoSlotResult = await adjust(
+          twoSlotPlan,
+          [
+            exJson('leg_press', itemId: 'item_1'),
+            exJson('lat_pulldown', itemId: 'item_2'),
+            exJson('machine_chest_press', itemId: 'item_3'),
+          ],
+          done: 0,
+          store: store,
+        );
+        expect(twoSlotResult.source, 'ai');
+        expect(twoSlotResult.exercises.map((e) => e.slug).toList(), [
+          'leg_press',
+          'lat_pulldown',
+          'machine_chest_press',
+        ]);
+      },
+    );
+  });
+
   test(
     'gates cloud health_context on per-account opt-in, HC consent, revocation, and account switch while preserving local fallback and stripping raw titles',
     () async {

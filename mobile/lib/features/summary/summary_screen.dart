@@ -507,6 +507,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
     return Scaffold(
       body: SafeArea(
+        bottom: false,
         child: Column(
           children: [
             Expanded(
@@ -990,7 +991,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
               ),
             ),
             Container(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              width: double.infinity,
               decoration: BoxDecoration(
                 color: context.colors.panel,
                 boxShadow: [
@@ -1001,67 +1002,139 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   ),
                 ],
               ),
-              child:
-                  (hasCompletedWork &&
-                      (widget.performedExercises.isNotEmpty ||
-                          widget.setLogs.isNotEmpty ||
-                          widget.completedSetsByExercise.isNotEmpty))
-                  ? Row(
-                      children: [
-                        Expanded(
-                          flex: 2,
-                          child: OutlinedButton(
-                            onPressed: _saveAsCoursePack,
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size.fromHeight(52),
-                            ),
-                            child: Text(
-                              _savedAsPack ? '已存课程包 ✓' : '存为课程包',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          flex: 3,
-                          child: TactilePress(
-                            haptic: true,
-                            child: FilledButton(
-                              onPressed: widget.reviewOnly
-                                  ? () => Navigator.pop(context)
-                                  : () => Navigator.of(
-                                      context,
-                                    ).popUntil((route) => route.isFirst),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: context.colors.accent,
-                                foregroundColor: context.colors.onAccent,
-                              ),
-                              child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
-                            ),
-                          ),
-                        ),
-                      ],
-                    )
-                  : TactilePress(
-                      haptic: true,
-                      child: FilledButton(
-                        onPressed: widget.reviewOnly
-                            ? () => Navigator.pop(context)
-                            : () => Navigator.of(
-                                context,
-                              ).popUntil((route) => route.isFirst),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: context.colors.accent,
-                          foregroundColor: context.colors.onAccent,
-                        ),
-                        child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
-                      ),
-                    ),
+              child: SafeArea(
+                top: false,
+                left: false,
+                right: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                  child: _buildFooterActions(
+                    context,
+                    hasCompletedWork &&
+                        (widget.performedExercises.isNotEmpty ||
+                            widget.setLogs.isNotEmpty ||
+                            widget.completedSetsByExercise.isNotEmpty),
+                  ),
+                ),
+              ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildFooterActions(BuildContext context, bool showSavePackAction) {
+    final primaryLabel = widget.reviewOnly ? '返回' : '完成，回到首页';
+    final onPrimaryPressed = widget.reviewOnly
+        ? () => Navigator.pop(context)
+        : () => Navigator.of(context).popUntil((route) => route.isFirst);
+
+    Widget buildPrimaryButton({required bool expandWidth}) => TactilePress(
+      haptic: true,
+      child: FilledButton(
+        onPressed: onPrimaryPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: context.colors.accent,
+          foregroundColor: context.colors.onAccent,
+          minimumSize: Size(expandWidth ? double.infinity : 0, 52),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        ),
+        child: Text(primaryLabel, textAlign: TextAlign.center),
+      ),
+    );
+
+    if (!showSavePackAction) {
+      return buildPrimaryButton(expandWidth: true);
+    }
+
+    final secondaryLabel = _savedAsPack ? '已存课程包 ✓' : '存为课程包';
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gap = 10.0;
+        const horizontalPadding = 14.0;
+        // Account for horizontal padding plus border and font-metric slack so
+        // both labels stay intact without ellipsis in single-row mode.
+        const chromeWidth = horizontalPadding * 2 + 8.0;
+        final theme = Theme.of(context);
+        final baseStyle = DefaultTextStyle.of(
+          context,
+        ).style.merge(theme.textTheme.labelLarge);
+        final secondaryStyle = baseStyle.merge(
+          theme.outlinedButtonTheme.style?.textStyle?.resolve(
+            const <WidgetState>{},
+          ),
+        );
+        final primaryStyle = baseStyle.merge(
+          theme.filledButtonTheme.style?.textStyle?.resolve(
+            const <WidgetState>{},
+          ),
+        );
+        final secondaryMin =
+            AppTextStyles.singleLineWidth(
+              context,
+              secondaryLabel,
+              secondaryStyle,
+            ).ceilToDouble() +
+            chromeWidth;
+        final primaryMin =
+            AppTextStyles.singleLineWidth(
+              context,
+              primaryLabel,
+              primaryStyle,
+            ).ceilToDouble() +
+            chromeWidth;
+        final availableWidth = constraints.maxWidth;
+        final fitsSingleRow =
+            !availableWidth.isFinite ||
+            secondaryMin + gap + primaryMin <= availableWidth;
+
+        Widget buildSecondaryButton({required bool expandWidth}) =>
+            OutlinedButton(
+              onPressed: _saveAsCoursePack,
+              style: OutlinedButton.styleFrom(
+                minimumSize: Size(expandWidth ? double.infinity : 0, 52),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: horizontalPadding,
+                  vertical: 12,
+                ),
+              ),
+              child: Text(secondaryLabel, textAlign: TextAlign.center),
+            );
+
+        if (!fitsSingleRow) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              buildPrimaryButton(expandWidth: true),
+              const SizedBox(height: 10),
+              buildSecondaryButton(expandWidth: true),
+            ],
+          );
+        }
+
+        final extra = availableWidth.isFinite
+            ? (availableWidth - gap - secondaryMin - primaryMin).clamp(
+                0.0,
+                double.infinity,
+              )
+            : 0.0;
+        final secondaryWidth = (secondaryMin + extra * 0.35).floorToDouble();
+
+        return Row(
+          children: [
+            SizedBox(
+              width: secondaryWidth,
+              child: buildSecondaryButton(expandWidth: availableWidth.isFinite),
+            ),
+            const SizedBox(width: gap),
+            Expanded(
+              child: buildPrimaryButton(expandWidth: availableWidth.isFinite),
+            ),
+          ],
+        );
+      },
     );
   }
 }
