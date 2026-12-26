@@ -464,169 +464,13 @@ class _AccountScreenState extends State<AccountScreen>
     if (_loggingOut) return;
     final epoch = _loadedAccountEpoch;
     final current = _profile ?? UserProfile();
-    var sex = current.sex;
-    var experience = current.experience;
-    var limitation = current.limitation;
-    var environment = current.defaultEnvironment;
-    final heightController = TextEditingController(text: '${current.heightCm}');
-    final weightController = TextEditingController(text: '${current.weightKg}');
-    final noteController = TextEditingController(
-      text: current.spokenIntroduction ?? '',
-    );
 
     final saved = await showModalBottomSheet<UserProfile>(
       context: context,
       isScrollControlled: true,
       backgroundColor: context.colors.panel,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) => Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
-          ),
-          child: SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(22, 12, 22, 22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '编辑基础资料',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 8,
-                    children: ['男', '女'].map((value) {
-                      return ChoiceChip(
-                        label: Text(value),
-                        selected: sex == value,
-                        onSelected: (_) => setSheetState(() => sex = value),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: heightController,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: '身高 (cm)',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: weightController,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: '体重 (kg)',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '训练经验',
-                    style: TextStyle(color: context.colors.muted, fontSize: 12),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    children: ['刚开始', '练过一阵', '比较熟悉'].map((value) {
-                      return ChoiceChip(
-                        label: Text(value),
-                        selected: experience == value,
-                        onSelected: (_) =>
-                            setSheetState(() => experience = value),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '训练环境',
-                    style: TextStyle(color: context.colors.muted, fontSize: 12),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    children: ['商业健身房', '居家训练', '其他'].map((value) {
-                      return ChoiceChip(
-                        label: Text(value),
-                        selected: environment == value,
-                        onSelected: (_) =>
-                            setSheetState(() => environment = value),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '需要避开的部位',
-                    style: TextStyle(color: context.colors.muted, fontSize: 12),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    children: ['暂无', '膝盖', '腰背', '肩颈'].map((value) {
-                      return ChoiceChip(
-                        label: Text(value),
-                        selected: limitation == value,
-                        onSelected: (_) =>
-                            setSheetState(() => limitation = value),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: noteController,
-                    maxLines: 2,
-                    decoration: const InputDecoration(labelText: '目标与偏好备注'),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    onPressed: () {
-                      final height =
-                          (int.tryParse(heightController.text) ??
-                                  current.heightCm)
-                              .clamp(120, 220);
-                      final weight =
-                          (int.tryParse(weightController.text) ??
-                                  current.weightKg)
-                              .clamp(35, 200);
-                      Navigator.pop(
-                        sheetContext,
-                        current.copyWith(
-                          sex: sex,
-                          heightCm: height,
-                          weightKg: weight,
-                          experience: experience,
-                          limitation: limitation,
-                          defaultEnvironment: environment,
-                          spokenIntroduction: noteController.text.trim().isEmpty
-                              ? null
-                              : noteController.text.trim(),
-                          clearSpokenIntroduction: noteController.text
-                              .trim()
-                              .isEmpty,
-                        ),
-                      );
-                    },
-                    child: const Text('保存资料'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+      builder: (_) => _ProfileEditorSheet(initialProfile: current),
     );
-    heightController.dispose();
-    weightController.dispose();
-    noteController.dispose();
     if (saved == null ||
         !mounted ||
         _loggingOut ||
@@ -1511,6 +1355,224 @@ class AccountProfileHeader extends StatelessWidget {
           children: [row, const SizedBox(height: 6), details],
         );
       },
+    );
+  }
+}
+
+// Owns its text controllers so they remain valid throughout keyboard dismissal
+// and the bottom-sheet pop transition until the route finishes unmounting.
+class _ProfileEditorSheet extends StatefulWidget {
+  const _ProfileEditorSheet({required this.initialProfile});
+
+  final UserProfile initialProfile;
+
+  @override
+  State<_ProfileEditorSheet> createState() => _ProfileEditorSheetState();
+}
+
+class _ProfileEditorSheetState extends State<_ProfileEditorSheet> {
+  late String _sex;
+  late String _experience;
+  late String _limitation;
+  late String _environment;
+  late final TextEditingController _heightController;
+  late final TextEditingController _weightController;
+  late final TextEditingController _noteController;
+
+  @override
+  void initState() {
+    super.initState();
+    final current = widget.initialProfile;
+    _sex = current.sex;
+    _experience = current.experience;
+    _limitation = current.limitation;
+    _environment = current.defaultEnvironment;
+    _heightController = TextEditingController(text: '${current.heightCm}');
+    _weightController = TextEditingController(text: '${current.weightKg}');
+    _noteController = TextEditingController(
+      text: current.spokenIntroduction ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _heightController.dispose();
+    _weightController.dispose();
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final current = widget.initialProfile;
+    final height = (int.tryParse(_heightController.text) ?? current.heightCm)
+        .clamp(120, 220);
+    final weight = (int.tryParse(_weightController.text) ?? current.weightKg)
+        .clamp(35, 200);
+    final note = _noteController.text.trim();
+    Navigator.pop(
+      context,
+      current.copyWith(
+        sex: _sex,
+        heightCm: height,
+        weightKg: weight,
+        experience: _experience,
+        limitation: _limitation,
+        defaultEnvironment: _environment,
+        spokenIntroduction: note.isEmpty ? null : note,
+        clearSpokenIntroduction: note.isEmpty,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(22, 12, 22, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '编辑基础资料',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                children: ['男', '女'].map((value) {
+                  return ChoiceChip(
+                    label: Text(value),
+                    selected: _sex == value,
+                    onSelected: (_) => setState(() => _sex = value),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _heightController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: '身高 (cm)'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _weightController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: '体重 (kg)'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '训练经验',
+                style: TextStyle(color: context.colors.muted, fontSize: 12),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: ['刚开始', '练过一阵', '比较熟悉'].map((value) {
+                  return ChoiceChip(
+                    label: Text(value),
+                    selected: _experience == value,
+                    onSelected: (_) => setState(() => _experience = value),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '训练环境',
+                style: TextStyle(color: context.colors.muted, fontSize: 12),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: ['商业健身房', '居家训练', '其他'].map((value) {
+                  return ChoiceChip(
+                    label: Text(value),
+                    selected: _environment == value,
+                    onSelected: (_) => setState(() => _environment = value),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '需要避开的部位',
+                style: TextStyle(color: context.colors.muted, fontSize: 12),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: UserProfile.limitationOptions.map((value) {
+                  return ChoiceChip(
+                    label: Text(value),
+                    selected: _limitation == value,
+                    onSelected: (_) => setState(() => _limitation = value),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 8),
+              // Show the actual tag-filtering effect and boundary for the selected limitation.
+              Container(
+                key: const ValueKey('profile_limitation_hint'),
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: context.colors.panelSoft,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  border: Border.all(color: context.colors.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${_limitation.trim().isEmpty ? '暂无' : _limitation.trim()} · ${UserProfile.limitationDescriptionFor(_limitation)}',
+                      style: TextStyle(
+                        color: context.colors.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      UserProfile.limitationScopeNotice,
+                      style: TextStyle(
+                        color: context.colors.muted,
+                        fontSize: 12,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _noteController,
+                maxLines: 2,
+                decoration: const InputDecoration(labelText: '目标与偏好备注'),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: _submit, child: const Text('保存资料')),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

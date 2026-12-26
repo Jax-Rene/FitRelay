@@ -213,16 +213,29 @@ func (s *server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-type appReleaseManifest struct {
+type appReleaseArtifact struct {
 	VersionCode  int    `json:"version_code"`
-	VersionName  string `json:"version_name"`
-	Commit       string `json:"commit,omitempty"`
-	PublishedAt  string `json:"published_at,omitempty"`
-	ReleaseNotes string `json:"release_notes"`
 	APKSizeBytes int64  `json:"apk_size_bytes"`
 	APKSHA256    string `json:"apk_sha256,omitempty"`
 	DownloadURL  string `json:"download_url"`
-	FallbackURL  string `json:"fallback_url"`
+}
+
+type appReleaseArtifacts struct {
+	ArmeabiV7a *appReleaseArtifact `json:"armeabi-v7a,omitempty"`
+	X8664      *appReleaseArtifact `json:"x86_64,omitempty"`
+}
+
+type appReleaseManifest struct {
+	VersionCode  int                  `json:"version_code"`
+	VersionName  string               `json:"version_name"`
+	Commit       string               `json:"commit,omitempty"`
+	PublishedAt  string               `json:"published_at,omitempty"`
+	ReleaseNotes string               `json:"release_notes"`
+	APKSizeBytes int64                `json:"apk_size_bytes"`
+	APKSHA256    string               `json:"apk_sha256,omitempty"`
+	DownloadURL  string               `json:"download_url"`
+	FallbackURL  string               `json:"fallback_url"`
+	Artifacts    *appReleaseArtifacts `json:"artifacts,omitempty"`
 }
 
 func defaultAppAPKPath() string {

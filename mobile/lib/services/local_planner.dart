@@ -111,9 +111,12 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final avoidRunning = preferences.any(
       (p) => p.contains('不喜欢跑步') || p.contains('avoid_running'),
     );
-    final wantsCardio =
+    final explicitCardio =
         !checkin.avoidedFocus.contains('cardio') &&
-        (minutes >= 50 || checkin.wantedFocus.contains('cardio'));
+        checkin.wantedFocus.contains('cardio');
+    final wantsCardio =
+        explicitCardio ||
+        (!checkin.avoidedFocus.contains('cardio') && minutes >= 50);
 
     final avoidedMuscles = normalizeMusclesForAreas(checkin.avoidedFocus);
     final wantedMuscles = normalizeMusclesForAreas(checkin.wantedFocus);
@@ -299,6 +302,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             e.sets > 2 &&
             context.exercisePresets[e.slug]?.sets == null,
       );
+      var trimmed = false;
       for (var i = chosen.length - 1; i >= 0 && estimated > minutes; i--) {
         final ex = chosen[i];
         if (ex.isCardio || ex.sets <= 2) continue;
@@ -308,15 +312,102 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         }
         chosen[i] = ex.copyWith(sets: ex.sets - 1);
         estimated = estimatePlanMinutes(chosen);
+        trimmed = true;
+      }
+      if (!trimmed) break;
+    }
+
+    // Continue reducing executable volume if the initial 2-set trim still
+    // exceeds available time, keeping remembered rest and load intact.
+    if (estimated > minutes && chosen.isNotEmpty) {
+      // Drop auto-added cardio first when the user did not explicitly request it.
+      if (!explicitCardio && chosen.any((e) => !e.isCardio)) {
+        for (var i = chosen.length - 1; i >= 0 && estimated > minutes; i--) {
+          if (chosen[i].isCardio && chosen.length > 1) {
+            chosen.removeAt(i);
+            estimated = estimatePlanMinutes(chosen);
+          }
+        }
+      }
+
+      // Drop lower-priority strength exercises from the back while keeping at
+      // least one strength exercise and preserving explicit cardio.
+      while (estimated > minutes &&
+          chosen.where((e) => !e.isCardio).length > 1) {
+        final removeIdx = chosen.lastIndexWhere((e) => !e.isCardio);
+        if (removeIdx < 0) break;
+        chosen.removeAt(removeIdx);
+        estimated = estimatePlanMinutes(chosen);
+      }
+
+      // Trim remaining strength exercises down to 1 set, still trimming
+      // exercises without user-remembered sets first.
+      while (estimated > minutes &&
+          chosen.any((e) => !e.isCardio && e.sets > 1)) {
+        final hasNonPresetTrimmable = chosen.any(
+          (e) =>
+              !e.isCardio &&
+              e.sets > 1 &&
+              context.exercisePresets[e.slug]?.sets == null,
+        );
+        var trimmed = false;
+        for (var i = chosen.length - 1; i >= 0 && estimated > minutes; i--) {
+          final ex = chosen[i];
+          if (ex.isCardio || ex.sets <= 1) continue;
+          if (hasNonPresetTrimmable &&
+              context.exercisePresets[ex.slug]?.sets != null) {
+            continue;
+          }
+          chosen[i] = ex.copyWith(sets: ex.sets - 1);
+          estimated = estimatePlanMinutes(chosen);
+          trimmed = true;
+        }
+        if (!trimmed) break;
+      }
+
+      // Shorten remaining cardio duration down to 5 minutes if still over.
+      for (var i = chosen.length - 1; i >= 0 && estimated > minutes; i--) {
+        final ex = chosen[i];
+        if (!ex.isCardio || ex.cardioMinutes <= 5) continue;
+        final nextMinutes = (ex.cardioMinutes - (estimated - minutes)).clamp(
+          5,
+          ex.cardioMinutes,
+        );
+        if (nextMinutes < ex.cardioMinutes) {
+          chosen[i] = ex.copyWith(
+            repsMin: nextMinutes,
+            repsMax: nextMinutes,
+            targetDurationSeconds: nextMinutes * 60,
+          );
+          estimated = estimatePlanMinutes(chosen);
+        }
+      }
+
+      // Last resort: drop remaining cardio if still over budget and >1 item.
+      for (
+        var i = chosen.length - 1;
+        i >= 0 && estimated > minutes && chosen.length > 1;
+        i--
+      ) {
+        if (chosen[i].isCardio) {
+          chosen.removeAt(i);
+          estimated = estimatePlanMinutes(chosen);
+        }
       }
     }
 
+    for (var i = 0; i < chosen.length; i++) {
+      chosen[i] = chosen[i].copyWith(itemId: 'item_${i + 1}');
+    }
+
+    final hasCardio = chosen.any((e) => e.isCardio);
+    final hasStrength = chosen.any((e) => !e.isCardio);
     final title = detrained
         ? '恢复型全身训练'
         : minutes <= 30
         ? '高效短时训练'
-        : wantsCardio
-        ? '力量 + 有氧训练'
+        : hasCardio
+        ? (hasStrength ? '力量 + 有氧训练' : '有氧训练')
         : '今日全身训练';
     final goalSummary = detrained
         ? '距上次训练已有一段时间，优先用保守重量找回动作节奏，不做补偿性加量。'
@@ -334,7 +425,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         sessionType: detrained ? 'recovery_full_body' : 'full_body',
         goalSummary: goalSummary,
         coachMessage: coachMessage,
-        estimatedMinutes: chosen.isEmpty ? 0 : estimated.clamp(10, minutes),
+        estimatedMinutes: chosen.isEmpty ? 0 : estimated,
         intensityGuidance: coachMessage,
         source: 'local_fallback',
         fallbackNotice: context.fallbackNotice,

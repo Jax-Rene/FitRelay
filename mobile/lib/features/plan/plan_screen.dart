@@ -455,7 +455,7 @@ class _PlanScreenState extends State<PlanScreen> {
       '${_plan.estimatedMinutes} 分钟',
       '${_plan.exercises.length} 个动作',
       if (strengthSets > 0) '$strengthSets 组',
-      if (_activeConstraint != null) '关注部位 · $_activeConstraint',
+      if (_activeConstraint != null) '训练限制 · $_activeConstraint',
       if (_plan.source == 'course_pack') '课程包',
       if (isLocalPlan) '本地规则',
     ];

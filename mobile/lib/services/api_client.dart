@@ -607,6 +607,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         ]),
         avoidedMuscles: normalizeMusclesForAreas(parsed.avoidedFocus),
         homeOnly: homeOnly,
+        maxMinutes: parsed.availableMinutes,
       );
       if (violation != null) {
         final notice = _localPlanNotice(violation);
@@ -996,6 +997,8 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
             blockedTags: blockedTags,
             avoidedMuscles: avoidedMuscles,
             homeOnly: homeOnly,
+            maxMinutes: type == 'shorten' ? remainingMinutes : null,
+            checkNominalMinutes: preservedCompletedSlots.isEmpty,
             skip: (i, _) => preservedCompletedSlots.contains(i),
           );
           if (violation == null) return hydrated;
@@ -1492,14 +1495,18 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     required Set<String> blockedTags,
     required Set<String> avoidedMuscles,
     bool homeOnly = false,
+    int? maxMinutes,
+    bool checkNominalMinutes = true,
     bool Function(int index, WorkoutExercise ex)? skip,
   }) {
     if (plan.exercises.isEmpty) return 'constraint';
     var hasBlocked = false;
     var hasEnvironmentMismatch = false;
+    final checkedExercises = <WorkoutExercise>[];
     for (var i = 0; i < plan.exercises.length; i++) {
       final ex = plan.exercises[i];
       if (skip != null && skip(i, ex)) continue;
+      checkedExercises.add(ex);
       if (dislikedSlugs.contains(ex.slug)) return 'disliked';
       if (isExerciseBlocked(
         ex,
@@ -1514,6 +1521,15 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     }
     if (hasBlocked) return 'constraint';
     if (hasEnvironmentMismatch) return 'environment';
+    if (maxMinutes != null && maxMinutes > 0) {
+      if (checkNominalMinutes && plan.estimatedMinutes > maxMinutes) {
+        return 'duration';
+      }
+      if (checkedExercises.isNotEmpty &&
+          estimatePlanMinutes(checkedExercises) > maxMinutes) {
+        return 'duration';
+      }
+    }
     return null;
   }
 
@@ -1527,6 +1543,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       'disliked' => '原方案包含你已屏蔽的动作，已按你的偏好改为本地规则重新安排。',
       'constraint' => '原方案包含与你的关注部位或偏好冲突的动作，已按本地规则重新安排。',
       'environment' => '已用本地规则重新安排，居家训练无需专用器械。',
+      'duration' =>
+        isAdjust
+            ? '原调整方案剩余用时超出本次目标时长，已按本地规则为你调整今日安排。'
+            : '原方案预计用时超出本次可用时长，已按本地规则重新安排。',
       _ => isAdjust ? '当前由本地规则按你的要求完成本次调整。' : '当前由本地规则结合你的训练记录与偏好生成今日安排。',
     };
   }

@@ -35,6 +35,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import androidx.lifecycle.Lifecycle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -43,16 +44,17 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +82,8 @@ class MainActivity : FlutterActivity() {
     private var pendingHealthPermissionResult: MethodChannel.Result? = null
     private var healthPermissionInitialGranted: Set<String> = emptySet()
     private var healthPermissionRequestStartedAtMs: Long = 0L
+    private var isInstallApkInProgress = false
+    private var lastInstallLaunchAtMs: Long = 0L
 
     private val healthPermissions: Set<String> = setOf(
         HealthPermission.getReadPermission(SleepSessionRecord::class),
@@ -300,16 +304,16 @@ class MainActivity : FlutterActivity() {
                                 "version_code" to versionCode,
                             ),
                         )
-                    } catch (error: Throwable) {
-                        result.error("VERSION_FAILED", error.message, null)
+                    } catch (_: Throwable) {
+                        result.error("VERSION_FAILED", "无法获取应用版本信息", null)
                     }
                 }
                 "getUpdateCacheDir" -> {
                     try {
                         val dir = File(cacheDir, "updates").apply { mkdirs() }
                         result.success(dir.absolutePath)
-                    } catch (error: Throwable) {
-                        result.error("CACHE_DIR_FAILED", error.message, null)
+                    } catch (_: Throwable) {
+                        result.error("CACHE_DIR_FAILED", "无法访问更新缓存目录", null)
                     }
                 }
                 "canInstallPackages" -> {
@@ -319,20 +323,12 @@ class MainActivity : FlutterActivity() {
                 }
                 "installApk" -> {
                     val path = call.argument<String>("path") ?: ""
-                    val expectedSha = call.argument<String>("expected_sha256")?.trim()?.lowercase() ?: ""
+                    val expectedSha = call.argument<String>("expected_sha256") ?: ""
                     handleInstallApk(path, expectedSha, result)
                 }
                 "openExternalUrl" -> {
                     val url = call.argument<String>("url") ?: ""
-                    try {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        startActivity(intent)
-                        result.success(true)
-                    } catch (error: Throwable) {
-                        result.error("OPEN_URL_FAILED", error.message, null)
-                    }
+                    handleOpenExternalUrl(url, result)
                 }
                 else -> result.notImplemented()
             }
@@ -891,59 +887,152 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private class SingleUseMethodResult(
+        private val delegate: MethodChannel.Result,
+    ) {
+        private val completed = AtomicBoolean(false)
+
+        fun success(value: Any?) {
+            if (completed.compareAndSet(false, true)) {
+                runCatching { delegate.success(value) }
+            }
+        }
+
+        fun error(code: String, message: String) {
+            if (completed.compareAndSet(false, true)) {
+                runCatching { delegate.error(code, message, null) }
+            }
+        }
+    }
+
+    private fun isActivityForegroundAndUsable(): Boolean =
+        !isFinishing &&
+            !isDestroyed &&
+            isInForeground &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    private fun handleOpenExternalUrl(
+        url: String,
+        result: MethodChannel.Result,
+    ) {
+        val safeResult = SingleUseMethodResult(result)
+        val safeUri = UpdateApkVerifier.parseSafeExternalHttpsUri(url)
+        if (safeUri == null) {
+            safeResult.error("INVALID_URL", "下载链接无效，仅支持安全的 HTTPS 地址")
+            return
+        }
+        if (!isActivityForegroundAndUsable()) {
+            safeResult.error("ACTIVITY_UNAVAILABLE", "应用当前不在前台，请返回应用后重试")
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, safeUri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            safeResult.success(true)
+        } catch (_: Throwable) {
+            safeResult.error("OPEN_URL_FAILED", "无法打开浏览器下载，请稍后重试")
+        }
+    }
+
     private fun handleInstallApk(
         path: String,
         expectedSha256: String,
         result: MethodChannel.Result,
     ) {
-        if (path.isBlank()) {
-            result.error("INVALID_APK", "安装包路径无效", null)
+        val safeResult = SingleUseMethodResult(result)
+        if (isInstallApkInProgress) {
+            safeResult.error("INSTALL_IN_PROGRESS", "正在校验并准备安装，请稍候")
             return
         }
-        try {
-            val updatesRoot = File(cacheDir, "updates").canonicalFile
-            val apkFile = File(path).canonicalFile
-            if (!apkFile.exists() || !apkFile.path.startsWith(updatesRoot.path + File.separator)) {
-                result.error("INVALID_APK", "找不到有效的安装包文件", null)
-                return
-            }
-            if (expectedSha256.isNotEmpty()) {
-                val digest = MessageDigest.getInstance("SHA-256")
-                apkFile.inputStream().use { input ->
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        digest.update(buffer, 0, read)
+        val elapsedSinceLastLaunch = SystemClock.elapsedRealtime() - lastInstallLaunchAtMs
+        if (lastInstallLaunchAtMs > 0L && elapsedSinceLastLaunch in 0L until INSTALL_LAUNCH_COOLDOWN_MS) {
+            safeResult.error("INSTALL_IN_PROGRESS", "正在打开安装流程，请勿重复点击")
+            return
+        }
+        if (!isActivityForegroundAndUsable()) {
+            safeResult.error("ACTIVITY_UNAVAILABLE", "应用当前不在前台，请返回应用后重试安装")
+            return
+        }
+
+        isInstallApkInProgress = true
+        val appContext = applicationContext
+        uiScope.launch {
+            try {
+                val verification = withContext(Dispatchers.IO) {
+                    UpdateApkVerifier.verifyCandidateApk(
+                        context = appContext,
+                        rawPath = path,
+                        expectedSha256 = expectedSha256,
+                    )
+                }
+
+                when (verification) {
+                    is UpdateApkVerifier.VerificationResult.Invalid -> {
+                        safeResult.error(verification.code, verification.message)
+                        return@launch
+                    }
+                    is UpdateApkVerifier.VerificationResult.Valid -> {
+                        // Do not pop up permission settings or installer after the Activity leaves foreground.
+                        if (!isActivityForegroundAndUsable()) {
+                            safeResult.error(
+                                "ACTIVITY_UNAVAILABLE",
+                                "应用已退到后台，请返回应用后重试安装",
+                            )
+                            return@launch
+                        }
+
+                        val apkFile = verification.apkFile
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName"),
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            try {
+                                startActivity(settingsIntent)
+                                lastInstallLaunchAtMs = SystemClock.elapsedRealtime()
+                                safeResult.success(mapOf("status" to "permission_required"))
+                            } catch (_: Throwable) {
+                                safeResult.error("INSTALL_FAILED", "无法打开安装权限设置，请改用浏览器下载")
+                            }
+                            return@launch
+                        }
+
+                        try {
+                            val uri = FileProvider.getUriForFile(
+                                this@MainActivity,
+                                "$packageName.fileprovider",
+                                apkFile,
+                            )
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_ACTIVITY_NEW_TASK,
+                                )
+                            }
+                            startActivity(installIntent)
+                            lastInstallLaunchAtMs = SystemClock.elapsedRealtime()
+                            safeResult.success(mapOf("status" to "launched"))
+                        } catch (_: Throwable) {
+                            safeResult.error("INSTALL_FAILED", "无法启动安装界面，请改用浏览器下载")
+                        }
                     }
                 }
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                if (actual != expectedSha256) {
-                    safeDelete(apkFile)
-                    result.error("CHECKSUM_MISMATCH", "安装包校验失败，请重新下载", null)
-                    return
-                }
+            } catch (cancelled: CancellationException) {
+                safeResult.error("INSTALL_CANCELLED", "安装校验已取消，请重试")
+                throw cancelled
+            } catch (_: Throwable) {
+                safeResult.error("INSTALL_FAILED", "安装包校验失败，请稍后重试")
+            } finally {
+                isInstallApkInProgress = false
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-                val settingsIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:$packageName"),
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(settingsIntent)
-                result.success(mapOf("status" to "permission_required"))
-                return
-            }
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(installIntent)
-            result.success(mapOf("status" to "launched"))
-        } catch (error: Throwable) {
-            result.error("INSTALL_FAILED", "无法启动安装界面，请改用浏览器下载", error.message)
         }
     }
 
@@ -1077,15 +1166,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun safeDelete(file: File) {
-        try {
-            if (file.exists()) {
-                file.delete()
-            }
-        } catch (_: Throwable) {
-        }
-    }
-
     private fun createTickTrack(
         frequencyHz: Double,
         durationMs: Int,
@@ -1174,6 +1254,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         isInForeground = true
+        lastInstallLaunchAtMs = 0L
     }
 
     override fun onPause() {
@@ -1211,6 +1292,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_HEALTH_CONNECT_SETTINGS = 4205
         private const val REQUEST_POST_NOTIFICATIONS = 4206
         private const val HEALTH_DIALOG_FAST_DISMISS_MS = 1200L
+        private const val INSTALL_LAUNCH_COOLDOWN_MS = 1200L
         private const val PREFS_WORKOUT_NOTIFICATION = "fitrelay_workout_notification_prefs"
         private const val KEY_POST_NOTIFICATIONS_ASKED = "post_notifications_asked_once"
     }

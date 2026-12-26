@@ -97,6 +97,56 @@ class CheckInParser {
     ('脱臼', 'severe_injury'),
   ];
 
+  static final _clauseBoundaryPattern = RegExp(r'[，。,.；;！？!?\n、]');
+  static final _compoundHourMinutesPattern = RegExp(
+    r'(?:(?<![\d.\-~～—])(\d{1,2})|(?<![零一二两三四五六七八九十百几\d])([一两三四五六七八九十]))\s*(?:个)?小时\s*(?:零\s*)?(?:(\d{1,2})\s*(?:分钟|分)|([二三四五]?十[一二三四五六七八九]?|[一二三四五六七八九])\s*分钟)',
+  );
+  static final _arabicHalfHourPattern = RegExp(
+    r'(?<![\d.\-~～—])(\d{1,2})\s*(?:个半小时|(?:个)?小时半)',
+  );
+  static final _chineseHalfHourPattern = RegExp(
+    r'(?<![零一二两三四五六七八九十百几\d])([一两三四五六七八九十])\s*(?:个半小时|(?:个)?小时半)',
+  );
+  static final _halfHourPattern = RegExp(r'(?<![零一二两三四五六七八九十百几个\d])半(?:个)?小时');
+  static final _arabicHoursPattern = RegExp(
+    r'(?<![\d.\-~～—])(\d{1,2}(?:\.\d)?)\s*(?:个)?小时',
+  );
+  static final _chineseHoursPattern = RegExp(
+    r'(?<![零一二两三四五六七八九十百几\d])([一两三四五六七八九十])\s*(?:个)?小时',
+  );
+  static final _arabicMinutesPattern = RegExp(
+    r'(?<![\d.\-~～—])(\d{1,3})\s*(?:分钟|分)',
+  );
+  static final _chineseMinutesPattern = RegExp(
+    r'(?<![零一二两三四五六七八九十百几\d])([二三四五六七八九]?十[一二三四五六七八九]?)\s*分钟',
+  );
+  // Matches durations directly tied to non-workout background contexts such as
+  // sleep, commuting, prolonged sitting/standing, or work/meetings.
+  static final _backgroundDurationPrefixPattern = RegExp(
+    r'(?:(?:睡觉|睡眠|午睡|小睡|补觉|睡|开会|加班|上班|工作|办公|值班|上课|通勤|开车|坐车|乘车|搭车|堵车|坐地铁|搭地铁|乘地铁|坐公交|坐高铁|坐火车|坐飞机|赶路|忙)(?:了|过|着)?|(?:久|连续|一直|连)(?:坐|站)(?:了|过|着)?|(?:坐|站)(?:了|着|过)|(?:开会|会议)(?:开了|持续了|长达)?|路上(?:花了|花|走了|堵了)?|(?:睡眠|通勤|会议|工作|加班)(?:时间)?(?:只有|仅|仅有|不足|不到|不够))\s*(?:大概|大约|差不多|将近|不到|不够|不足|超过|超|足足|整整|至少|一共|总共|快|近|约|满)?\s*$',
+  );
+  static final _backgroundSplitPrefixPattern = RegExp(
+    r'(?:开|加|上|坐|乘|搭|堵|补|睡)(?:了|过)?\s*(?:大概|大约|差不多|将近|不到|超过|超|足足|整整|快|近|约)?\s*$',
+  );
+  static final _backgroundSplitSuffixPattern = RegExp(
+    r'^\s*(?:的)?(?:会议|会|班|课|车|地铁|公交|高铁|火车|飞机|午觉|觉)',
+  );
+  static final _backgroundDurationSuffixPattern = RegExp(
+    r'^\s*(?:的(?:会|班|车|觉|午觉|通勤|会议|加班|工作|睡眠|午睡|车程|路程)|(?:会议|通勤|加班|睡眠|午睡|车程|路程))',
+  );
+  static final _workoutDurationPrefixPattern = RegExp(
+    r'(?:只有|最多|至多|顶多|不超过|也就|只能练|可以练|能练|想练|要练|练个|练了?|训练|运动|健身|锻炼|有时间|空余|空闲|抽出|腾出|留出)\s*(?:大概|大约|差不多|约|最多|至多|也就|不到)?\s*$',
+  );
+  static final _workoutDurationSuffixPattern = RegExp(
+    r'^\s*(?:的)?(?:训练|运动|健身|锻炼|练|左右(?:练|训练|运动))',
+  );
+  static final _avoidedFocusPattern = RegExp(
+    r'(?:(?:不需要|不用|不想|不要)(?:让我|叫我|给我|帮我)?(?:安排|加|排|做|练)?|(?<![特区个分告])别再?(?:(?:让我|叫我|给我|帮我)(?:安排|加|排|做|练)?|(?:安排|加|排|做|练)|(?=\s*(?:跑步|有氧)))|不(?:做|练|安排|加)|避开|跳过|不(?=\s*(?:跑步|有氧)))\s*([^，。,.；;！？!?\n不别]{1,8})',
+  );
+  static final _avoidedPhraseStopPattern = RegExp(
+    r'(?:但是|但|不过|而是|改为|改练|只要|只练|想练|要练|只做|想做|要做|(?<!训)练)',
+  );
+
   static ParsedCheckIn parse(
     String rawText, {
     int? overrideMinutes,
@@ -109,11 +159,21 @@ class CheckInParser {
     final minutes = (overrideMinutes ?? _parseMinutes(text)).clamp(10, 180);
     final energy = (overrideEnergy ?? _parseEnergy(text)).clamp(1, 5);
     final pain = _parsePain(text, overridePainAreas);
-    final avoided = (overrideAvoided != null && overrideAvoided.isNotEmpty)
-        ? overrideAvoided
-        : _parseAvoidedFocus(text);
-    final wanted = (overrideWanted != null && overrideWanted.isNotEmpty)
-        ? overrideWanted
+    final avoided = <String>{
+      if (overrideAvoided != null)
+        for (final item in overrideAvoided)
+          if (item.trim().isNotEmpty) item.trim(),
+      ..._parseAvoidedFocus(text),
+    }.toList();
+    final filteredOverrideWanted = overrideWanted == null
+        ? const <String>[]
+        : <String>{
+            for (final item in overrideWanted)
+              if (item.trim().isNotEmpty && !avoided.contains(item.trim()))
+                item.trim(),
+          }.toList();
+    final wanted = filteredOverrideWanted.isNotEmpty
+        ? filteredOverrideWanted
         : _parseWantedFocus(text, avoided);
 
     String? highRiskReason;
@@ -121,8 +181,7 @@ class CheckInParser {
     for (final (keyword, code) in _highRiskRules) {
       if (text.contains(keyword)) {
         highRiskReason = code;
-        highRiskMessage =
-            '检测到“$keyword”等需要谨慎对待的信号，今天建议先停止训练，必要时及时咨询医生或专业人士。';
+        highRiskMessage = '检测到“$keyword”等需要谨慎对待的信号，今天建议先停止训练，必要时及时咨询医生或专业人士。';
         break;
       }
     }
@@ -143,37 +202,41 @@ class CheckInParser {
     );
   }
 
-  static int _parseMinutes(String text) {
-    if (text.contains('一个半小时') || text.contains('1.5小时') || text.contains('1.5 小时')) {
-      return 90;
-    }
-    if (text.contains('半小时') || text.contains('半个小时')) {
-      return 30;
-    }
-    final hourMatch = RegExp(r'(\d(?:\.\d)?)\s*(?:个)?小时').firstMatch(text);
-    if (hourMatch != null) {
-      final hours = double.tryParse(hourMatch.group(1) ?? '');
-      if (hours != null && hours > 0) {
-        return (hours * 60).round().clamp(10, 180);
+  /// Extracts an explicit duration in minutes (clamped to 10..180), or returns
+  /// null when the text has no clear unit-bearing workout duration.
+  static int? parseExplicitMinutes(String rawText) {
+    final text = rawText.trim();
+    if (text.isEmpty) return null;
+
+    final candidates = _extractDurationCandidates(text);
+    if (candidates.isEmpty) return null;
+
+    _DurationCandidate? firstWorkoutCandidate;
+    _DurationCandidate? firstNeutralCandidate;
+
+    for (final candidate in candidates) {
+      final prefix = _clausePrefix(text, candidate.start);
+      final suffix = _clauseSuffix(text, candidate.end);
+      if (_isBackgroundDuration(prefix, suffix)) {
+        continue;
+      }
+      if (_hasWorkoutDurationCue(prefix, suffix)) {
+        firstWorkoutCandidate ??= candidate;
+      } else {
+        firstNeutralCandidate ??= candidate;
       }
     }
-    final minuteMatch = RegExp(r'(\d{1,3})\s*(?:分钟|分)').firstMatch(text);
-    if (minuteMatch != null) {
-      final minutes = int.tryParse(minuteMatch.group(1) ?? '');
-      if (minutes != null && minutes >= 10) {
-        return minutes.clamp(10, 180);
-      }
-    }
-    if (text.contains('二十分钟')) return 20;
-    if (text.contains('三十分钟')) return 30;
-    if (text.contains('四十分钟')) return 40;
-    if (text.contains('五十分钟')) return 50;
-    if (text.contains('六十分钟')) return 60;
-    if (text.contains('七十分钟')) return 70;
-    return 60;
+
+    final selected = firstWorkoutCandidate ?? firstNeutralCandidate;
+    if (selected == null) return null;
+    return selected.minutes.clamp(10, 180);
   }
 
-  static int _parseEnergy(String text) {
+  /// Extracts an explicit energy level (1..5), or returns null when the text
+  /// does not explicitly describe fatigue/readiness.
+  static int? parseExplicitEnergy(String rawText) {
+    final text = rawText.trim();
+    if (text.isEmpty) return null;
     if (text.contains('很累') ||
         text.contains('特别累') ||
         text.contains('疲惫') ||
@@ -181,9 +244,7 @@ class CheckInParser {
         text.contains('没睡好')) {
       return 2;
     }
-    if (text.contains('有点累') ||
-        text.contains('状态一般') ||
-        text.contains('还行')) {
+    if (text.contains('有点累') || text.contains('状态一般') || text.contains('还行')) {
       return 3;
     }
     if (text.contains('状态很好') ||
@@ -191,7 +252,158 @@ class CheckInParser {
         text.contains('状态不错')) {
       return 4;
     }
-    return 3;
+    return null;
+  }
+
+  /// Extracts avoided focus codes explicitly mentioned in free text.
+  static List<String> parseExplicitAvoidedFocus(String rawText) =>
+      _parseAvoidedFocus(rawText.trim());
+
+  static int _parseMinutes(String text) => parseExplicitMinutes(text) ?? 60;
+
+  static int _parseEnergy(String text) => parseExplicitEnergy(text) ?? 3;
+
+  static const _chineseDigits = <String, int>{
+    '一': 1,
+    '二': 2,
+    '三': 3,
+    '四': 4,
+    '五': 5,
+    '六': 6,
+    '七': 7,
+    '八': 8,
+    '九': 9,
+  };
+
+  static List<_DurationCandidate> _extractDurationCandidates(String text) {
+    final candidates = <_DurationCandidate>[];
+
+    void addCandidate(int start, int end, int minutes) {
+      for (final existing in candidates) {
+        if (start < existing.end && end > existing.start) {
+          return;
+        }
+      }
+      candidates.add(
+        _DurationCandidate(start: start, end: end, minutes: minutes),
+      );
+    }
+
+    // Match compound spans before single units so adjacent hours+minutes are
+    // captured together while separated durations stay distinct.
+    for (final match in _compoundHourMinutesPattern.allMatches(text)) {
+      final hours = match.group(1) != null
+          ? int.tryParse(match.group(1)!)
+          : _parseChineseHourNumber(match.group(2) ?? '');
+      final mins = match.group(3) != null
+          ? int.tryParse(match.group(3)!)
+          : _parseChineseCompoundMinutes(match.group(4) ?? '');
+      if (hours != null &&
+          hours > 0 &&
+          mins != null &&
+          mins >= 1 &&
+          mins <= 59) {
+        addCandidate(match.start, match.end, hours * 60 + mins);
+      }
+    }
+
+    for (final match in _arabicHalfHourPattern.allMatches(text)) {
+      final hours = int.tryParse(match.group(1) ?? '');
+      if (hours != null && hours > 0) {
+        addCandidate(match.start, match.end, hours * 60 + 30);
+      }
+    }
+
+    for (final match in _chineseHalfHourPattern.allMatches(text)) {
+      final hours = _parseChineseHourNumber(match.group(1) ?? '');
+      if (hours != null && hours > 0) {
+        addCandidate(match.start, match.end, hours * 60 + 30);
+      }
+    }
+
+    for (final match in _halfHourPattern.allMatches(text)) {
+      addCandidate(match.start, match.end, 30);
+    }
+
+    for (final match in _arabicHoursPattern.allMatches(text)) {
+      final hours = double.tryParse(match.group(1) ?? '');
+      if (hours != null && hours > 0) {
+        addCandidate(match.start, match.end, (hours * 60).round());
+      }
+    }
+
+    for (final match in _chineseHoursPattern.allMatches(text)) {
+      final hours = _parseChineseHourNumber(match.group(1) ?? '');
+      if (hours != null && hours > 0) {
+        addCandidate(match.start, match.end, hours * 60);
+      }
+    }
+
+    for (final match in _arabicMinutesPattern.allMatches(text)) {
+      final minutes = int.tryParse(match.group(1) ?? '');
+      if (minutes != null && minutes >= 10) {
+        addCandidate(match.start, match.end, minutes);
+      }
+    }
+
+    for (final match in _chineseMinutesPattern.allMatches(text)) {
+      final minutes = _parseChineseMinutesNumber(match.group(1) ?? '');
+      if (minutes != null) {
+        addCandidate(match.start, match.end, minutes);
+      }
+    }
+
+    candidates.sort((a, b) => a.start.compareTo(b.start));
+    return candidates;
+  }
+
+  static String _clausePrefix(String text, int start) {
+    final before = text.substring(0, start);
+    final matches = _clauseBoundaryPattern.allMatches(before);
+    if (matches.isEmpty) return before;
+    return before.substring(matches.last.end);
+  }
+
+  static String _clauseSuffix(String text, int end) {
+    final after = text.substring(end);
+    final match = _clauseBoundaryPattern.firstMatch(after);
+    if (match == null) return after;
+    return after.substring(0, match.start);
+  }
+
+  static bool _isBackgroundDuration(String prefix, String suffix) =>
+      _backgroundDurationPrefixPattern.hasMatch(prefix) ||
+      _backgroundDurationSuffixPattern.hasMatch(suffix) ||
+      (_backgroundSplitPrefixPattern.hasMatch(prefix) &&
+          _backgroundSplitSuffixPattern.hasMatch(suffix));
+
+  static bool _hasWorkoutDurationCue(String prefix, String suffix) =>
+      _workoutDurationPrefixPattern.hasMatch(prefix) ||
+      _workoutDurationSuffixPattern.hasMatch(suffix);
+
+  static int? _parseChineseHourNumber(String token) => switch (token) {
+    '两' => 2,
+    '十' => 10,
+    _ => _chineseDigits[token],
+  };
+
+  static int? _parseChineseMinutesNumber(String token) {
+    final tenIndex = token.indexOf('十');
+    if (tenIndex < 0) return null;
+    final tensPart = token.substring(0, tenIndex);
+    final onesPart = token.substring(tenIndex + 1);
+    final tens = tensPart.isEmpty ? 1 : _chineseDigits[tensPart];
+    final ones = onesPart.isEmpty ? 0 : _chineseDigits[onesPart];
+    if (tens == null || ones == null) return null;
+    final value = tens * 10 + ones;
+    return value >= 10 && value <= 99 ? value : null;
+  }
+
+  static int? _parseChineseCompoundMinutes(String token) {
+    final single = _chineseDigits[token];
+    if (single != null) return single;
+    final value = _parseChineseMinutesNumber(token);
+    return value != null && value <= 59 ? value : null;
   }
 
   static List<Map<String, dynamic>> _parsePain(
@@ -253,15 +465,15 @@ class CheckInParser {
       '核心': 'core',
       '腹': 'core',
     };
-    for (final pattern in [
-      RegExp(r'(?:不想练|不练|别练|避开|跳过|不做)([^，。,.；;]{1,8})'),
-    ]) {
-      for (final match in pattern.allMatches(text)) {
-        final phrase = match.group(1) ?? '';
-        for (final entry in mapping.entries) {
-          if (phrase.contains(entry.key)) {
-            avoided.add(entry.value);
-          }
+    for (final match in _avoidedFocusPattern.allMatches(text)) {
+      var phrase = match.group(1) ?? '';
+      final stopMatch = _avoidedPhraseStopPattern.firstMatch(phrase);
+      if (stopMatch != null) {
+        phrase = phrase.substring(0, stopMatch.start);
+      }
+      for (final entry in mapping.entries) {
+        if (phrase.contains(entry.key)) {
+          avoided.add(entry.value);
         }
       }
     }
@@ -288,4 +500,16 @@ class CheckInParser {
     if (wanted.isEmpty) wanted.add('full_body');
     return wanted.toList();
   }
+}
+
+class _DurationCandidate {
+  const _DurationCandidate({
+    required this.start,
+    required this.end,
+    required this.minutes,
+  });
+
+  final int start;
+  final int end;
+  final int minutes;
 }

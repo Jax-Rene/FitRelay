@@ -221,33 +221,39 @@ jobs:
           python3 - <<'PY'
           import datetime, glob, hashlib, json, os, re, shutil, subprocess
 
-          apk_path = "fitrelay-apk/app-arm64-v8a-release.apk"
-          with open(apk_path, "rb") as f:
-              data = f.read()
-          sha256 = hashlib.sha256(data).hexdigest()
-          size = len(data)
-
           run_number = int(os.environ["RUN_NUMBER"])
-          version_name = f"1.0.{run_number}"
-          version_code = 2000 + run_number
-
           aapt2 = shutil.which("aapt2")
           if not aapt2:
               android_root = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
               candidates = sorted(glob.glob(os.path.join(android_root, "build-tools", "*", "aapt2"))) if android_root else []
               if candidates:
                   aapt2 = candidates[-1]
-          if aapt2:
-              try:
-                  badging = subprocess.check_output([aapt2, "dump", "badging", apk_path], text=True, errors="replace")
-                  m_code = re.search(r"versionCode='(\d+)'", badging)
-                  m_name = re.search(r"versionName='([^']+)'", badging)
-                  if m_code:
-                      version_code = int(m_code.group(1))
-                  if m_name:
-                      version_name = m_name.group(1)
-              except Exception as exc:
-                  print(f"Warning: aapt2 dump failed ({exc}); using fallback {version_name} ({version_code})")
+
+          def read_apk_metadata(path, fallback_version_code):
+              with open(path, "rb") as f:
+                  data = f.read()
+              sha256 = hashlib.sha256(data).hexdigest()
+              size = len(data)
+              code = fallback_version_code
+              name = None
+              if aapt2:
+                  try:
+                      badging = subprocess.check_output([aapt2, "dump", "badging", path], text=True, errors="replace")
+                      m_code = re.search(r"versionCode='(\d+)'", badging)
+                      m_name = re.search(r"versionName='([^']+)'", badging)
+                      if m_code:
+                          code = int(m_code.group(1))
+                      if m_name:
+                          name = m_name.group(1)
+                  except Exception as exc:
+                      print(f"Warning: aapt2 dump failed for {path} ({exc}); using fallback ({code})")
+              return size, sha256, code, name
+
+          size, sha256, version_code, detected_name = read_apk_metadata(
+              "fitrelay-apk/app-arm64-v8a-release.apk",
+              2000 + run_number,
+          )
+          version_name = detected_name or f"1.0.{run_number}"
 
           try:
               notes = subprocess.check_output(
@@ -258,6 +264,19 @@ jobs:
 
           base_url = os.environ["API_BASE_URL"].rstrip("/")
           repo = os.environ["REPOSITORY"]
+          artifacts = {}
+          for abi, apk_file, release_name, offset in (
+              ("armeabi-v7a", "fitrelay-apk/app-armeabi-v7a-release.apk", "FitRelay-armeabi-v7a.apk", 1000),
+              ("x86_64", "fitrelay-apk/app-x86_64-release.apk", "FitRelay-x86_64.apk", 4000),
+          ):
+              abi_size, abi_sha256, abi_version_code, _ = read_apk_metadata(apk_file, offset + run_number)
+              artifacts[abi] = {
+                  "version_code": abi_version_code,
+                  "apk_size_bytes": abi_size,
+                  "apk_sha256": abi_sha256,
+                  "download_url": f"https://github.com/{repo}/releases/download/latest-dev/{release_name}",
+              }
+
           manifest = {
               "version_code": version_code,
               "version_name": version_name,
@@ -268,6 +287,7 @@ jobs:
               "apk_sha256": sha256,
               "download_url": f"{base_url}/v1/app/download",
               "fallback_url": f"https://github.com/{repo}/releases/download/latest-dev/FitRelay-latest.apk",
+              "artifacts": artifacts,
           }
           with open("services/api/release-manifest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)

@@ -29,6 +29,86 @@ void main() {
   });
 
   testWidgets(
+    'typed constraints reach preview, request, local fallback and saved intent',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FitRelayStore();
+      final sent = <Map<String, dynamic>>[];
+      final api = ApiClient(
+        store: store,
+        baseUrl: 'https://checkin.test',
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/installations') {
+            return http.Response(
+              jsonEncode({
+                'installation_id': 'test-install',
+                'access_token': 'local_test_token_for_typed_checkin',
+              }),
+              201,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path == '/v1/coach/plans') {
+            sent.add(
+              jsonDecode(utf8.decode(request.bodyBytes))
+                  as Map<String, dynamic>,
+            );
+          }
+          // Exercise the same check-in through the offline fallback.
+          return http.Response('{}', 503);
+        }),
+      );
+      await api.loginWithApiKey('LOCAL-TEST');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: HomeScreen(
+            date: DateTime(2026, 7, 24),
+            environmentService: _DummyEnvironment(),
+            store: store,
+            apiClient: api,
+            autoCheckUpdate: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(String text) async {
+        final target = find.textContaining(text).first;
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('60');
+      await tap('不练腿');
+      await tap('文字补充');
+      await tester.enterText(
+        find.byKey(const ValueKey('home_checkin_text_input')),
+        '今天只有25分钟，没睡好，不做有氧',
+      );
+      await tester.pumpAndSettle();
+      final preview = find.textContaining('直接开始 · 25 分钟').evaluate().length;
+      await tap('直接开始');
+      final checkin = sent.single['checkin'] as Map<String, dynamic>;
+      expect(checkin['available_minutes'], 25);
+      expect(checkin['energy_level'], 2);
+      expect(checkin['avoided_focus'], unorderedEquals(['legs', 'cardio']));
+      expect(checkin['wanted_focus'], isNot(contains('cardio')));
+      expect(preview, 1);
+      final plan = tester.widget<PlanScreen>(find.byType(PlanScreen)).plan;
+      expect(plan.estimatedMinutes, lessThanOrEqualTo(25));
+      expect(plan.exercises, isNotEmpty);
+      expect(plan.exercises.where((e) => e.isCardio), isEmpty);
+      final intent = await store.loadLastIntent();
+      expect(intent?.availableMinutes, 25);
+      expect(intent?.energyLevel, 2);
+      expect(intent?.avoidedFocus, unorderedEquals(['legs', 'cardio']));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'reducing a set decrements target sets without completing a set',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(430, 900));

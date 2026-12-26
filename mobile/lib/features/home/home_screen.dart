@@ -79,9 +79,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _controller = TextEditingController();
   bool _showTextInput = false;
   bool _loading = false;
-  int _selectedMinutes = 40;
-  int _selectedEnergy = 3;
-  final Set<String> _avoidedFocus = {};
+  int _manualMinutes = 40;
+  int _manualEnergy = 3;
+  final Set<String> _manualAvoidedFocus = {};
+  int? _textMinutes;
+  int? _textEnergy;
+  List<String> _textAvoidedFocus = const [];
+  bool _preferManualMinutes = false;
+  bool _preferManualEnergy = false;
+  bool _hasUserEditedMinutes = false;
+  bool _hasUserEditedEnergy = false;
+  bool _updatingControllerText = false;
+  int _voiceInputSeq = 0;
+
+  int get _effectiveMinutes => (!_preferManualMinutes && _textMinutes != null)
+      ? _textMinutes!
+      : _manualMinutes;
+
+  int get _effectiveEnergy => (!_preferManualEnergy && _textEnergy != null)
+      ? _textEnergy!
+      : _manualEnergy;
+
+  List<String> get _effectiveAvoidedFocus => <String>{
+    ..._manualAvoidedFocus,
+    ..._textAvoidedFocus,
+  }.toList(growable: false);
+
+  bool _isAvoidedActive(String code) =>
+      _manualAvoidedFocus.contains(code) || _textAvoidedFocus.contains(code);
 
   UserProfile _profile = UserProfile();
   List<WorkoutRecord> _records = const [];
@@ -135,6 +160,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (widget.initialHealthSnapshot != null) {
       _healthSnapshot = widget.initialHealthSnapshot;
     }
+    _controller.addListener(_onCheckInTextChanged);
     FitRelayStore.revision.addListener(_onStoreChanged);
     ActiveWorkoutCoordinator.instance.addListener(_onCoordinatorChanged);
     _restore();
@@ -154,6 +180,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.didChangeDependencies();
     final active = TickerMode.valuesOf(context).enabled;
     final becameActive = active && !_tabActive;
+    if (!active && _tabActive) {
+      // Invalidate any in-flight voice transcription started before leaving.
+      _voiceInputSeq++;
+    }
     _tabActive = active;
     // Permissions or per-account consent can change in a different tab.
     if (becameActive) {
@@ -188,10 +218,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _greetingSeq++;
     _greetingFetching = false;
     _lastGreetingCacheKey = null;
+    _voiceInputSeq++;
+    _hasUserEditedMinutes = false;
+    _hasUserEditedEnergy = false;
+    _updatingControllerText = true;
+    try {
+      _controller.clear();
+    } finally {
+      _updatingControllerText = false;
+    }
     void clearVisibleState() {
       _coachGreeting = null;
       _environment = null;
       _records = const [];
+      _manualMinutes = 40;
+      _manualEnergy = 3;
+      _manualAvoidedFocus.clear();
+      _textMinutes = null;
+      _textEnergy = null;
+      _textAvoidedFocus = const [];
+      _preferManualMinutes = false;
+      _preferManualEnergy = false;
       if (widget.initialHealthSnapshot == null) {
         _healthStatus = null;
         _healthSnapshot = null;
@@ -223,9 +270,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _voiceInputSeq++;
     WidgetsBinding.instance.removeObserver(this);
     FitRelayStore.revision.removeListener(_onStoreChanged);
     ActiveWorkoutCoordinator.instance.removeListener(_onCoordinatorChanged);
+    _controller.removeListener(_onCheckInTextChanged);
     _controller.dispose();
     super.dispose();
   }
@@ -318,25 +367,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _todayCachedPlan = validCachedPlan;
       _memoryCount = (results[7] as List).length;
       if (loadedIntent != null && _controller.text.isEmpty) {
-        _selectedMinutes = _snapMinutes(loadedIntent.availableMinutes);
-        _selectedEnergy = loadedIntent.energyLevel;
+        if (!_hasUserEditedMinutes) {
+          _manualMinutes = loadedIntent.availableMinutes.clamp(10, 180);
+        }
+        if (!_hasUserEditedEnergy) {
+          _manualEnergy = loadedIntent.energyLevel.clamp(1, 5);
+        }
       }
     });
     unawaited(_refreshCoachGreeting());
-  }
-
-  int _snapMinutes(int minutes) {
-    const options = [25, 40, 60, 75];
-    var best = options.first;
-    var bestDiff = (minutes - best).abs();
-    for (final opt in options) {
-      final d = (minutes - opt).abs();
-      if (d < bestDiff) {
-        best = opt;
-        bestDiff = d;
-      }
-    }
-    return best;
   }
 
   Future<({bool allowed, bool explicitlyEnabled})> _weatherSyncState() async {
@@ -812,7 +851,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     if (latest == null) {
       return (
-        highlight: _avoidedFocus.contains('legs') ? '练上肢' : '全身唤醒',
+        highlight: _isAvoidedActive('legs') ? '练上肢' : '全身唤醒',
         line1: '从熟悉、稳定的动作开始，每组留有余力。',
         line2: constraint ?? sleepLine ?? '说一句今天的状态，或直接开始。',
       );
@@ -834,13 +873,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final legsH = hoursFor('腿部');
 
     String highlight;
-    if (_avoidedFocus.contains('legs')) {
+    if (_isAvoidedActive('legs')) {
       highlight = '练上肢';
     } else if (legsH != null && legsH < 36) {
       highlight = '练上肢';
     } else if (chestH != null && chestH < 36 && backH != null && backH < 36) {
       highlight = '练下肢';
-    } else if (_selectedEnergy <= 2) {
+    } else if (_effectiveEnergy <= 2) {
       highlight = '轻松活动';
     } else {
       highlight = '练上肢';
@@ -863,48 +902,170 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return (highlight: highlight, line1: line1, line2: line2);
   }
 
+  static bool _stringListEquals(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _onCheckInTextChanged() {
+    if (_updatingControllerText || !mounted) return;
+    _syncTextCheckInState(_controller.text);
+  }
+
+  void _syncTextCheckInState(
+    String rawText, {
+    bool forceExplicitOverride = false,
+    bool? showTextInput,
+  }) {
+    final nextMinutes = CheckInParser.parseExplicitMinutes(rawText);
+    final nextEnergy = CheckInParser.parseExplicitEnergy(rawText);
+    final nextAvoided = CheckInParser.parseExplicitAvoidedFocus(rawText);
+
+    final minutesChanged = nextMinutes != _textMinutes;
+    final energyChanged = nextEnergy != _textEnergy;
+    final avoidedChanged = !_stringListEquals(nextAvoided, _textAvoidedFocus);
+
+    // Each dimension follows the user's latest explicit choice without
+    // resetting other dimensions or leaving deleted text constraints behind.
+    final nextPreferManualMinutes = nextMinutes == null
+        ? false
+        : (forceExplicitOverride || minutesChanged)
+        ? false
+        : _preferManualMinutes;
+    final nextPreferManualEnergy = nextEnergy == null
+        ? false
+        : (forceExplicitOverride || energyChanged)
+        ? false
+        : _preferManualEnergy;
+
+    final shouldUpdate =
+        minutesChanged ||
+        energyChanged ||
+        avoidedChanged ||
+        nextPreferManualMinutes != _preferManualMinutes ||
+        nextPreferManualEnergy != _preferManualEnergy ||
+        (showTextInput != null && showTextInput != _showTextInput);
+    if (!shouldUpdate) return;
+
+    setState(() {
+      _textMinutes = nextMinutes;
+      _textEnergy = nextEnergy;
+      _textAvoidedFocus = nextAvoided;
+      _preferManualMinutes = nextPreferManualMinutes;
+      _preferManualEnergy = nextPreferManualEnergy;
+      if (showTextInput != null) {
+        _showTextInput = showTextInput;
+      }
+    });
+  }
+
+  void _toggleManualAvoided(String code) {
+    AppHaptics.selection();
+    setState(() {
+      if (_manualAvoidedFocus.contains(code)) {
+        _manualAvoidedFocus.remove(code);
+      } else if (!_textAvoidedFocus.contains(code)) {
+        // Avoid secretly pinning text-derived constraints into manual state.
+        _manualAvoidedFocus.add(code);
+      }
+    });
+  }
+
   Future<void> _startVoiceCheckIn() async {
     AppHaptics.selection();
+    final epoch = AccountPreferences.currentEpoch;
+    final voiceSeq = ++_voiceInputSeq;
     final transcript = await showVoiceRecordSheet(
       context,
       apiClient: _apiClient,
       voiceService: _voiceInputService,
       prompt: '说说今天有多少时间、状态如何、想避开哪里',
     );
-    if (!mounted) return;
-    if (transcript != null && transcript.trim().isNotEmpty) {
-      final parsed = CheckInParser.parse(transcript);
-      setState(() {
-        _controller.text = transcript.trim();
-        _selectedMinutes = _snapMinutes(parsed.availableMinutes);
-        _selectedEnergy = parsed.energyLevel;
-        _avoidedFocus
-          ..clear()
-          ..addAll(parsed.avoidedFocus);
-        _showTextInput = true;
-      });
+    if (!mounted ||
+        !_tabActive ||
+        epoch != AccountPreferences.currentEpoch ||
+        voiceSeq != _voiceInputSeq) {
+      return;
     }
+    final cleaned = transcript?.trim() ?? '';
+    if (cleaned.isEmpty) return;
+    _updatingControllerText = true;
+    try {
+      _controller.value = TextEditingValue(
+        text: cleaned,
+        selection: TextSelection.collapsed(offset: cleaned.length),
+      );
+    } finally {
+      _updatingControllerText = false;
+    }
+    _syncTextCheckInState(
+      cleaned,
+      forceExplicitOverride: true,
+      showTextInput: true,
+    );
   }
 
-  String _composeEffectiveRawText(int targetMinutes) {
-    final typed = _controller.text.trim();
-    if (typed.isNotEmpty) return typed;
-    final energyText = _selectedEnergy <= 2
+  String _composeEffectiveRawText({
+    required int minutes,
+    required int energy,
+    required List<String> avoidedFocus,
+  }) {
+    final energyText = energy <= 2
         ? '有点累'
-        : _selectedEnergy >= 4
+        : energy >= 4
         ? '状态很好'
         : '状态正常';
     final avoidParts = <String>[
-      if (_avoidedFocus.contains('legs')) '不想练腿',
-      if (_avoidedFocus.contains('cardio')) '不做有氧',
+      if (avoidedFocus.contains('legs')) '不想练腿',
+      if (avoidedFocus.contains('cardio')) '不做有氧',
     ];
     final suffix = avoidParts.isEmpty ? '' : '，${avoidParts.join('，')}';
-    return '今天有 $targetMinutes 分钟，$energyText$suffix。';
+    return '今天有 $minutes 分钟，$energyText$suffix。';
+  }
+
+  ParsedCheckIn _buildCheckInSnapshot({
+    String? rawTextOverride,
+    int? minutesOverride,
+  }) {
+    final trimmedOverride = rawTextOverride?.trim() ?? '';
+    final hasOverrideText = trimmedOverride.isNotEmpty;
+    final typedText = _controller.text.trim();
+    final resolvedMinutes =
+        (minutesOverride ??
+                (hasOverrideText
+                    ? CheckInParser.parseExplicitMinutes(trimmedOverride) ??
+                          _effectiveMinutes
+                    : _effectiveMinutes))
+            .clamp(10, 180);
+    final resolvedEnergy =
+        (hasOverrideText
+                ? CheckInParser.parseExplicitEnergy(trimmedOverride) ??
+                      _effectiveEnergy
+                : _effectiveEnergy)
+            .clamp(1, 5);
+    final avoided = List<String>.unmodifiable(_effectiveAvoidedFocus);
+    final rawText = hasOverrideText
+        ? trimmedOverride
+        : typedText.isNotEmpty
+        ? typedText
+        : _composeEffectiveRawText(
+            minutes: resolvedMinutes,
+            energy: resolvedEnergy,
+            avoidedFocus: avoided,
+          );
+    return CheckInParser.parse(
+      rawText,
+      overrideMinutes: resolvedMinutes,
+      overrideEnergy: resolvedEnergy,
+      overrideAvoided: avoided.isEmpty ? null : avoided,
+    );
   }
 
   Future<PlanGenerationResult> _buildInstantLocalPlan(
-    String rawText,
-    int targetMinutes,
+    ParsedCheckIn snapshot,
   ) async {
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
@@ -917,16 +1078,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final daysSince = records.isEmpty
         ? null
         : records.first.daysSinceCompletion(now);
-    final parsed = CheckInParser.parse(
-      rawText,
-      overrideMinutes: targetMinutes,
-      overrideEnergy: _selectedEnergy,
-      overrideAvoided: _avoidedFocus.isEmpty ? null : _avoidedFocus.toList(),
-    );
     return const LocalWorkoutPlanner().generate(
       WorkoutPlanningContext(
         profile: profile,
-        parsedCheckIn: parsed,
+        parsedCheckIn: snapshot,
         daysSinceLastWorkout: daysSince,
         memories: memories,
         capabilities: capabilities,
@@ -945,10 +1100,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }) async {
     if (_loading) return;
     AppHaptics.selection();
-    final targetMinutes = minutesOverride ?? _selectedMinutes;
-    final rawText = (rawTextOverride ?? '').trim().isNotEmpty
-        ? rawTextOverride!.trim()
-        : _composeEffectiveRawText(targetMinutes);
+    // Freeze the check-in intent at tap/submit time so thinking UI, API,
+    // offline fallback, and saved lastIntent never diverge across awaits.
+    final snapshot = _buildCheckInSnapshot(
+      rawTextOverride: rawTextOverride,
+      minutesOverride: minutesOverride,
+    );
+    final recentWorkoutCount = _records.length;
 
     final epoch = AccountPreferences.currentEpoch;
     setState(() => _loading = true);
@@ -962,16 +1120,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final authorizedHealth = _authorizedHealthSnapshot;
       final result = await showPlanThinkingSheet(
         context,
-        minutes: targetMinutes,
-        energyLevel: _selectedEnergy,
+        minutes: snapshot.availableMinutes,
+        energyLevel: snapshot.energyLevel,
         healthSnapshot: cloudHealthEnabled ? authorizedHealth : null,
-        recentWorkoutCount: _records.length,
-        fallbackTask: () => _buildInstantLocalPlan(rawText, targetMinutes),
+        recentWorkoutCount: recentWorkoutCount,
+        fallbackTask: () => _buildInstantLocalPlan(snapshot),
         task: () => _apiClient.generatePlanResult(
-          rawText,
-          overrideMinutes: targetMinutes,
-          overrideEnergy: _selectedEnergy,
-          avoidedFocus: _avoidedFocus.isEmpty ? null : _avoidedFocus.toList(),
+          snapshot.rawText,
+          overrideMinutes: snapshot.availableMinutes,
+          overrideEnergy: snapshot.energyLevel,
+          avoidedFocus: snapshot.avoidedFocus.isEmpty
+              ? null
+              : snapshot.avoidedFocus,
           healthSnapshot: authorizedHealth,
           healthService: widget.initialHealthSnapshot != null
               ? null
@@ -998,22 +1158,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           );
         case WorkoutPlanResult(:final plan):
-          final parsed = CheckInParser.parse(
-            rawText,
-            overrideMinutes: targetMinutes,
-            overrideEnergy: _selectedEnergy,
-            overrideAvoided: _avoidedFocus.isEmpty
-                ? null
-                : _avoidedFocus.toList(),
-          );
           await _store.saveLastIntent(
             TrainingIntent(
-              rawText: rawText,
-              summary: parsed.toSummaryText(),
-              availableMinutes: parsed.availableMinutes,
-              energyLevel: parsed.energyLevel,
-              wantedFocus: parsed.wantedFocus,
-              avoidedFocus: parsed.avoidedFocus,
+              rawText: snapshot.rawText,
+              summary: snapshot.toSummaryText(),
+              availableMinutes: snapshot.availableMinutes,
+              energyLevel: snapshot.energyLevel,
+              wantedFocus: snapshot.wantedFocus,
+              avoidedFocus: snapshot.avoidedFocus,
               updatedAtMs: DateTime.now().millisecondsSinceEpoch,
             ),
           );
@@ -1974,13 +2126,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           spacing: 8,
           runSpacing: 8,
           children: [25, 40, 60, 75].map((min) {
-            final selected = _selectedMinutes == min;
+            final selected = _effectiveMinutes == min;
             return _FocusPill(
               label: selected ? '$min 分钟' : '$min',
               selected: selected,
               onTap: () {
                 AppHaptics.selection();
-                setState(() => _selectedMinutes = min);
+                setState(() {
+                  _manualMinutes = min;
+                  _preferManualMinutes = true;
+                  _hasUserEditedMinutes = true;
+                });
               },
             );
           }).toList(),
@@ -2026,51 +2182,49 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           children: [
             _FocusPill(
               label: '偏累',
-              selected: _selectedEnergy <= 2,
+              selected: _effectiveEnergy <= 2,
               onTap: () {
                 AppHaptics.selection();
-                setState(() => _selectedEnergy = 2);
+                setState(() {
+                  _manualEnergy = 2;
+                  _preferManualEnergy = true;
+                  _hasUserEditedEnergy = true;
+                });
               },
             ),
             _FocusPill(
               label: '正常',
-              selected: _selectedEnergy == 3,
+              selected: _effectiveEnergy == 3,
               onTap: () {
                 AppHaptics.selection();
-                setState(() => _selectedEnergy = 3);
+                setState(() {
+                  _manualEnergy = 3;
+                  _preferManualEnergy = true;
+                  _hasUserEditedEnergy = true;
+                });
               },
             ),
             _FocusPill(
               label: '很好',
-              selected: _selectedEnergy >= 4,
-              onTap: () {
-                AppHaptics.selection();
-                setState(() => _selectedEnergy = 4);
-              },
-            ),
-            _FocusPill(
-              label: _avoidedFocus.contains('legs') ? '✓ 不练腿' : '不练腿',
-              selected: _avoidedFocus.contains('legs'),
+              selected: _effectiveEnergy >= 4,
               onTap: () {
                 AppHaptics.selection();
                 setState(() {
-                  if (!_avoidedFocus.add('legs')) {
-                    _avoidedFocus.remove('legs');
-                  }
+                  _manualEnergy = 4;
+                  _preferManualEnergy = true;
+                  _hasUserEditedEnergy = true;
                 });
               },
             ),
             _FocusPill(
-              label: _avoidedFocus.contains('cardio') ? '✓ 不做有氧' : '不做有氧',
-              selected: _avoidedFocus.contains('cardio'),
-              onTap: () {
-                AppHaptics.selection();
-                setState(() {
-                  if (!_avoidedFocus.add('cardio')) {
-                    _avoidedFocus.remove('cardio');
-                  }
-                });
-              },
+              label: _isAvoidedActive('legs') ? '✓ 不练腿' : '不练腿',
+              selected: _isAvoidedActive('legs'),
+              onTap: () => _toggleManualAvoided('legs'),
+            ),
+            _FocusPill(
+              label: _isAvoidedActive('cardio') ? '✓ 不做有氧' : '不做有氧',
+              selected: _isAvoidedActive('cardio'),
+              onTap: () => _toggleManualAvoided('cardio'),
             ),
           ],
         ),
@@ -2155,7 +2309,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         vertical: 10,
                       ),
                       child: Text(
-                        _loading ? '生成中…' : '直接开始 · $_selectedMinutes 分钟 ›',
+                        _loading ? '生成中…' : '直接开始 · $_effectiveMinutes 分钟 ›',
                         style: TextStyle(
                           color: c.text,
                           fontSize: 14.5,
@@ -2239,6 +2393,13 @@ class _UpdateBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final labelStyle = TextStyle(
+      color: c.text,
+      fontSize: 13,
+      height: 1.35,
+      fontWeight: FontWeight.w600,
+      fontFeatures: AppTextStyles.tabular,
+    );
     return Material(
       color: c.panel,
       borderRadius: BorderRadius.circular(AppRadius.md),
@@ -2246,27 +2407,35 @@ class _UpdateBanner extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.md),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+          padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.md),
             border: Border.all(color: c.accent.withValues(alpha: 0.4)),
           ),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Icon(Icons.system_update_rounded, size: 18, color: c.accent),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  '发现新版本 v${result.latest.versionName} · 点击更新',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: c.text,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      // Wrap between version and action phrases instead of
+                      // truncating the version label on narrow/large-text screens.
+                      final label = AppTextStyles.groupedLines(
+                        context,
+                        ['发现新版本 v${result.latest.versionName}', '点击更新'],
+                        labelStyle,
+                        constraints.maxWidth,
+                      );
+                      return Text(label, style: labelStyle);
+                    },
                   ),
                 ),
               ),
+              const SizedBox(width: 4),
               IconButton(
                 tooltip: '忽略提示',
                 onPressed: onDismiss,

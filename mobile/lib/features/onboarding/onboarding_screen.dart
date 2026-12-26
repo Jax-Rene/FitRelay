@@ -116,8 +116,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               if (_page > 0)
                 _SegmentedStepBar(currentIndex: _page - 1, totalSteps: 7),
               if (_page > 0) const SizedBox(height: 10),
-              SizedBox(
-                height: 44,
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -142,16 +142,19 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         ),
                       ),
                     if (_page > 0)
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 200),
-                        child: Text(
-                          '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
-                          key: ValueKey('step_$_page'),
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: AppTextStyles.tabular,
+                      Flexible(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 200),
+                          child: Text(
+                            '$_page / 7 · ${const ['性别', '生日', '身高', '体重', '训练经验', '身体限制', '可选'][_page - 1]}',
+                            key: ValueKey('step_$_page'),
+                            textAlign: TextAlign.end,
+                            style: TextStyle(
+                              color: context.colors.muted,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
                           ),
                         ),
                       ),
@@ -230,25 +233,30 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     ),
                     _QuestionPage(
                       title: '有需要避开的\n部位吗？',
-                      description: '我们会优先避开容易引起不适的动作，也可以选择暂无。',
+                      description: '选择一个需要留意的部位，之后可以在档案里修改。',
                       onNext: _next,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           _SoftChoiceList(
-                            values: const ['暂无', '膝盖', '腰背', '肩颈'],
-                            descriptions: const {
-                              '暂无': '常规全动作安排',
-                              '膝盖': '避开高冲击膝主导动作',
-                              '腰背': '减少高负重俯身与脊柱剪切',
-                              '肩颈': '控制过头推举角度与幅度',
-                            },
+                            values: UserProfile.limitationOptions,
+                            descriptions: UserProfile.limitationDescriptions,
                             selected: _profile.limitation,
                             onChanged: (value) => _selectAndAdvance(
                               () => _profile.limitation = value,
                             ),
                           ),
                           const SizedBox(height: 16),
+                          Text(
+                            UserProfile.limitationScopeNotice,
+                            key: const ValueKey('onboarding_limitation_notice'),
+                            style: TextStyle(
+                              color: context.colors.muted,
+                              fontSize: 12,
+                              height: 1.5,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
                           Text(
                             '身体不适或处于康复期时，请先咨询医生或康复师。',
                             style: TextStyle(
@@ -376,7 +384,9 @@ class _WelcomePage extends StatelessWidget {
                         Container(
                           decoration: BoxDecoration(
                             border: Border.symmetric(
-                              horizontal: BorderSide(color: context.colors.line),
+                              horizontal: BorderSide(
+                                color: context.colors.line,
+                              ),
                             ),
                           ),
                           child: Column(
@@ -499,23 +509,36 @@ class _QuestionPage extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 20),
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          title,
-          style: TextStyle(
-            color: context.colors.text,
-            fontSize: 30,
-            height: 1.2,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.8,
+        // Scroll vertically on narrow screens or large text scales while keeping CTA pinned.
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: context.colors.text,
+                    fontSize: 30,
+                    height: 1.2,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.8,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  description,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 30),
+                child,
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: 10),
-        Text(description, style: Theme.of(context).textTheme.bodyMedium),
-        const SizedBox(height: 30),
-        child,
-        const Spacer(),
         TactilePress(
           haptic: true,
           child: FilledButton(
@@ -590,39 +613,41 @@ class _GenderTile extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       onTap: onTap,
       child: SizedBox(
-      height: 120,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Icon(
-                icon,
-                size: 28,
-                color: selected ? context.colors.accent : context.colors.muted,
-              ),
-              if (selected)
+        height: 120,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
                 Icon(
-                  Icons.check_circle_rounded,
-                  color: context.colors.accent,
-                  size: 20,
+                  icon,
+                  size: 28,
+                  color: selected
+                      ? context.colors.accent
+                      : context.colors.muted,
                 ),
-            ],
-          ),
-          const Spacer(),
-          Text(
-            label,
-            style: TextStyle(
-              color: selected ? context.colors.accent : context.colors.text,
-              fontSize: 30,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.5,
+                if (selected)
+                  Icon(
+                    Icons.check_circle_rounded,
+                    color: context.colors.accent,
+                    size: 20,
+                  ),
+              ],
             ),
-          ),
-        ],
+            const Spacer(),
+            Text(
+              label,
+              style: TextStyle(
+                color: selected ? context.colors.accent : context.colors.text,
+                fontSize: 30,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
     ),
   );
 }
@@ -731,7 +756,9 @@ class _ScaleInstrument extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(vertical: 28),
     decoration: BoxDecoration(
-      border: Border.symmetric(horizontal: BorderSide(color: context.colors.line)),
+      border: Border.symmetric(
+        horizontal: BorderSide(color: context.colors.line),
+      ),
     ),
     child: Column(
       children: [
@@ -904,19 +931,14 @@ class _BirthdayPicker extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 14),
           decoration: BoxDecoration(
-            border: Border.symmetric(
-              horizontal: BorderSide(color: c.line),
-            ),
+            border: Border.symmetric(horizontal: BorderSide(color: c.line)),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              Text(
-                '当前年龄',
-                style: TextStyle(color: c.muted, fontSize: 14),
-              ),
+              Text('当前年龄', style: TextStyle(color: c.muted, fontSize: 14)),
               Text(
                 '${profile.ageAt(referenceDate)} 岁',
                 style: TextStyle(
@@ -1016,47 +1038,56 @@ class _OptionalNotePage extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 20),
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          '还有什么想\n补充的吗？',
-          style: TextStyle(
-            color: context.colors.text,
-            fontSize: 30,
-            height: 1.2,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.8,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Text(
-          '可以写下训练目标、喜欢或不喜欢的动作。这一步完全可选。',
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-        const SizedBox(height: 24),
-        TextField(
-          controller: controller,
-          minLines: 4,
-          maxLines: 6,
-          textInputAction: TextInputAction.done,
-          decoration: const InputDecoration(
-            hintText: '例如：想增肌，偏好器械，不喜欢跑步',
-          ),
-        ),
-        const SizedBox(height: 14),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton.icon(
-            onPressed: onVoice,
-            icon: Icon(
-              Icons.mic_rounded,
-              color: context.colors.accent,
-              size: 18,
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '还有什么想\n补充的吗？',
+                  style: TextStyle(
+                    color: context.colors.text,
+                    fontSize: 30,
+                    height: 1.2,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.8,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '可以写下训练目标、喜欢或不喜欢的动作。这一步完全可选。',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 24),
+                TextField(
+                  controller: controller,
+                  minLines: 4,
+                  maxLines: 6,
+                  textInputAction: TextInputAction.done,
+                  decoration: const InputDecoration(
+                    hintText: '例如：想增肌，偏好器械，不喜欢跑步',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: onVoice,
+                    icon: Icon(
+                      Icons.mic_rounded,
+                      color: context.colors.accent,
+                      size: 18,
+                    ),
+                    label: const Text('语音补充偏好'),
+                  ),
+                ),
+              ],
             ),
-            label: const Text('语音补充偏好'),
           ),
         ),
-        const Spacer(),
         TactilePress(
           haptic: true,
           child: FilledButton(

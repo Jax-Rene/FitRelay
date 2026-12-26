@@ -1,4 +1,26 @@
 class UserProfile {
+  // Stored limitation keys; keep exact Chinese values for storage/API parity.
+  static const List<String> limitationOptions = ['暂无', '膝盖', '腰背', '肩颈'];
+
+  // Shared tag-based filter descriptions to avoid copy drift across screens.
+  static const Map<String, String> limitationDescriptions = {
+    '暂无': '按常规动作库安排',
+    '膝盖': '过滤深蹲、跳跃、腿举等动作',
+    '腰背': '过滤硬拉、俯身划船等动作',
+    '肩颈': '过滤过头推举、肩推等动作',
+  };
+
+  // Clarifies tag-filtering boundaries without claiming angle control or full load removal.
+  static const String limitationScopeNotice = '仅按已有标签筛选动作，相关肌群仍可能参与发力。';
+
+  static String limitationDescriptionFor(String limitation) {
+    final trimmed = limitation.trim();
+    return limitationDescriptions[trimmed] ??
+        (trimmed.isEmpty
+            ? limitationDescriptions['暂无']!
+            : '已记录「$trimmed」，请确认动作是否合适');
+  }
+
   UserProfile({
     this.sex = '男',
     DateTime? birthday,
