@@ -131,14 +131,28 @@ class _PlanScreenState extends State<PlanScreen> {
     return blocked;
   }
 
+  void _showPlanBusyNotice() {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(_startingWorkout ? '正在进入训练，请稍候。' : '正在调整计划，请稍候。'),
+        ),
+      );
+  }
+
+  bool _canMutatePlan(WorkoutPlan expectedPlan) =>
+      mounted &&
+      !_adjusting &&
+      !_startingWorkout &&
+      identical(_plan, expectedPlan);
+
   bool _matchesPlanTarget(
     int index,
     WorkoutPlan expectedPlan,
     WorkoutExercise expectedTarget,
   ) =>
-      mounted &&
-      !_adjusting &&
-      identical(_plan, expectedPlan) &&
+      _canMutatePlan(expectedPlan) &&
       index >= 0 &&
       index < _plan.exercises.length &&
       identical(_plan.exercises[index], expectedTarget);
@@ -185,6 +199,10 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _addExerciseFromLibrary() async {
+    if (_adjusting || _startingWorkout) {
+      _showPlanBusyNotice();
+      return;
+    }
     final initial = _plan;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
@@ -195,16 +213,16 @@ class _PlanScreenState extends State<PlanScreen> {
         ),
       ),
     );
-    if (selected == null || !mounted || !identical(_plan, initial)) return;
+    if (selected == null || !_canMutatePlan(initial)) return;
     if (await _isCardioSelectionBlocked(selected)) {
-      if (!mounted || !identical(_plan, initial)) return;
+      if (!mounted || !_canMutatePlan(initial)) return;
       _showCardioExcludedNotice();
       return;
     }
-    if (!mounted || !identical(_plan, initial)) return;
+    if (!mounted || !_canMutatePlan(initial)) return;
     final presets = await _store.loadExercisePresets();
     final capabilities = await _store.loadCapabilities();
-    if (!mounted || !identical(_plan, initial)) return;
+    if (!mounted || !_canMutatePlan(initial)) return;
     final added = buildExerciseFromCatalog(
       selected,
       preset: presets[selected.slug],
@@ -229,6 +247,10 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _toggleCardio() async {
+    if (_adjusting || _startingWorkout) {
+      _showPlanBusyNotice();
+      return;
+    }
     AppHaptics.selection();
     final hasCardio = _plan.exercises.any((item) => item.isCardio);
     final exercises = [..._plan.exercises];
@@ -244,7 +266,7 @@ class _PlanScreenState extends State<PlanScreen> {
       final initial = _plan;
       final profile = await _store.loadProfile();
       final memories = await _store.confirmedMemories();
-      if (!mounted || !identical(_plan, initial)) return;
+      if (!mounted || !_canMutatePlan(initial)) return;
       final constraints = collectProfileConstraints(profile, memories);
       final cardioExcluded = hasAvoidCardioInConstraints(constraints);
       if (cardioExcluded != _cardioExcludedByConstraint) {
@@ -259,7 +281,7 @@ class _PlanScreenState extends State<PlanScreen> {
           ? homeBodyweightCardioSlug
           : 'incline_treadmill_walk';
       final prefs = await _store.loadExercisePreferences();
-      if (!mounted || !identical(_plan, initial)) return;
+      if (!mounted || !_canMutatePlan(initial)) return;
       final blocked = normalizeAreaToRiskTags(constraints);
       if (prefs.dislikedSlugs.contains(slug) ||
           blocked.intersection(riskTagsForSlug(slug)).isNotEmpty) {
@@ -326,6 +348,10 @@ class _PlanScreenState extends State<PlanScreen> {
 
   /// Instant 3-candidate Quick Swap Bottom Sheet (P1 #15).
   Future<void> _openQuickSwapSheet(int index) async {
+    if (_adjusting || _startingWorkout) {
+      _showPlanBusyNotice();
+      return;
+    }
     if (index < 0 || index >= _plan.exercises.length) return;
     AppHaptics.selection();
     final initial = _plan;
@@ -975,6 +1001,10 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   Future<void> _dislikeExercise(int index) async {
+    if (_adjusting || _startingWorkout) {
+      _showPlanBusyNotice();
+      return;
+    }
     if (index < 0 || index >= _plan.exercises.length) return;
     final initial = _plan;
     final target = _plan.exercises[index];

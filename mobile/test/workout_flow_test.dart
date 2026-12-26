@@ -13,11 +13,14 @@ import 'package:suilian_ai/features/home/main_tab_shell.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
 import 'package:suilian_ai/features/summary/summary_screen.dart';
 import 'package:suilian_ai/features/workout/workout_screen.dart';
+import 'package:suilian_ai/models/coach_memory.dart';
+import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/environment_service.dart';
+import 'package:suilian_ai/services/local_planner.dart';
 import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/services/update_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
@@ -839,6 +842,108 @@ void main() {
     expect(find.text('已完成 0 / 1 组 · 16 分钟'), findsOneWidget);
     expect(find.text('已完成 0 / 3 组 · 60 kg'), findsOneWidget);
   });
+
+  testWidgets(
+    'completed workout slot blocks swap with feedback and dislikes without replacing',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FitRelayStore();
+      final plan = WorkoutPlan.fromJson({
+        'exercises': [
+          <String, dynamic>{
+            'exercise_slug': 'leg_press',
+            'sets': 1,
+            'rest_seconds': 0,
+            'suggested_load_kg': 60,
+          },
+          <String, dynamic>{
+            'exercise_slug': 'machine_chest_press',
+            'sets': 2,
+            'suggested_load_kg': 30,
+          },
+        ],
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(plan: plan, store: store),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全部'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('腿举'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('换动作'));
+      await tester.pumpAndSettle();
+      expect(find.text('这个动作已经完成，不能再替换。'), findsOneWidget);
+      expect(find.text('换掉「腿举」'), findsNothing);
+
+      await tester.tap(find.text('调整'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('以后不再推荐「腿举」'));
+      await tester.tap(find.text('以后不再推荐「腿举」'));
+      await tester.pumpAndSettle();
+      expect(find.text('已屏蔽 腿举，后续不再为你规划'), findsOneWidget);
+      final saved = await store.loadActiveSession();
+      expect(saved?.plan.exercises.first.slug, 'leg_press');
+      expect(saved?.completedSets, 1);
+      expect(
+        (await store.loadExercisePreferences()).isDisliked('leg_press'),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'blocked cardio manual replacement in workout is rejected without logging',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FitRelayStore();
+      await store.saveMemory(
+        const CoachMemory(
+          id: 'no_cardio',
+          type: MemoryType.constraint,
+          content: '不能做有氧',
+          source: 'user',
+          confidence: 1,
+          status: 'confirmed',
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        ),
+      );
+      final cardio = catalogEntryForSlug(homeBodyweightCardioSlug)!;
+      final initialPlan = fallbackPlan(40);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(plan: initialPlan, store: store),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('换动作'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('浏览全部动作库  ›'));
+      await tester.tap(find.text('浏览全部动作库  ›'));
+      await tester.pumpAndSettle();
+      tester.state<NavigatorState>(find.byType(Navigator)).pop(cardio);
+      await tester.pumpAndSettle();
+      expect(find.text(cardioExcludedByConstraintMessage), findsOneWidget);
+      expect(
+        (await store.loadExercisePreferences()).usageCount(cardio.slug),
+        0,
+      );
+      expect(
+        (await store.loadActiveSession())?.plan.exercises.first.slug,
+        initialPlan.exercises.first.slug,
+      );
+    },
+  );
 }
 
 class _DummyEnvironment implements EnvironmentService {

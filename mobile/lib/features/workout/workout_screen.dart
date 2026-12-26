@@ -8,6 +8,7 @@ import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/account_preferences.dart';
 import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
 import '../../services/device_service.dart';
@@ -49,6 +50,8 @@ class WorkoutScreen extends StatefulWidget {
   State<WorkoutScreen> createState() => _WorkoutScreenState();
 }
 
+typedef _SwapState = ({int version, int request, int epoch});
+
 class _WorkoutScreenState extends State<WorkoutScreen>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   static const _soundChannel = MethodChannel(
@@ -82,6 +85,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   bool _finishing = false;
   bool _minimizing = false;
   bool _adjusting = false;
+  bool _openingQuickSwap = false;
   int _stateVersion = 0;
   int _adjustmentRequestId = 0;
   bool _allowPop = false;
@@ -1001,13 +1005,19 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   // Completing sets, changing exercises and adjusting the session all
   // advance _stateVersion. A picker result only belongs to the original slot.
-  bool _canReplace(int version) =>
+  _SwapState get _swapState => (
+    version: _stateVersion,
+    request: _adjustmentRequestId,
+    epoch: AccountPreferences.currentEpoch,
+  );
+
+  bool _canReplace(_SwapState snapshot) =>
       mounted &&
       !_adjusting &&
       !_finishing &&
       !_minimizing &&
       _exercises.isNotEmpty &&
-      _stateVersion == version &&
+      _swapState == snapshot &&
       !_isSlotCompleted(_exerciseIndex);
 
   Future<bool> _isCardioReplacementBlocked(
@@ -1020,14 +1030,32 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Future<void> _openQuickSwapSheet() async {
-    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
+    if (_adjusting ||
+        _finishing ||
+        _minimizing ||
+        _openingQuickSwap ||
+        _exercises.isEmpty) {
+      return;
+    }
+    if (_isSlotCompleted(_exerciseIndex)) {
+      _showFocusBanner('这个动作已经完成，不能再替换。');
+      return;
+    }
+    _openingQuickSwap = true;
+    try {
+      await _showQuickSwapOptions(_swapState);
+    } finally {
+      _openingQuickSwap = false;
+    }
+  }
+
+  Future<void> _showQuickSwapOptions(_SwapState snapshot) async {
     AppHaptics.selection();
     final current = _exercise;
-    final version = _stateVersion;
     final prefs = await _store.loadExercisePreferences();
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
-    if (!mounted || !_canReplace(version)) return;
+    if (!mounted || !_canReplace(snapshot)) return;
     final constraints = collectProfileConstraints(profile, memories);
     final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
     final isHome = isHomeTrainingEnvironment(profile.defaultEnvironment);
@@ -1156,7 +1184,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                   onPressed: () async {
                     Navigator.pop(sheetContext);
                     await _replaceCurrentExerciseFromFullLibrary(
-                      version,
+                      snapshot,
                       excludeCardio: hasAvoidCardioInConstraints(constraints),
                     );
                   },
@@ -1170,15 +1198,15 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     );
 
     if (selected != null) {
-      await _applyReplacement(selected, version);
+      await _applyReplacement(selected, snapshot);
     }
   }
 
   Future<void> _replaceCurrentExerciseFromFullLibrary(
-    int version, {
+    _SwapState snapshot, {
     required bool excludeCardio,
   }) async {
-    if (!_canReplace(version)) return;
+    if (!_canReplace(snapshot)) return;
     final current = _exercise;
     final selected = await Navigator.of(context).push<ExerciseCatalogEntry>(
       MaterialPageRoute(
@@ -1192,26 +1220,23 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       ),
     );
     if (selected != null) {
-      await _applyReplacement(selected, version);
+      await _applyReplacement(selected, snapshot);
     }
   }
 
   Future<void> _applyReplacement(
     ExerciseCatalogEntry selected,
-    int version,
+    _SwapState snapshot,
   ) async {
-    if (!_canReplace(version)) return;
+    if (!_canReplace(snapshot)) return;
     if (await _isCardioReplacementBlocked(selected)) {
-      if (!mounted || !_canReplace(version)) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text(cardioExcludedByConstraintMessage)),
-        );
+      if (_canReplace(snapshot)) {
+        _showFocusBanner(cardioExcludedByConstraintMessage);
+      }
       return;
     }
     final presets = await _store.loadExercisePresets();
-    if (!mounted || !_canReplace(version)) return;
+    if (!mounted || !_canReplace(snapshot)) return;
     final current = _exercise;
     unawaited(_store.recordExerciseChoice(selected.slug));
     final replacement = buildExerciseFromCatalog(
@@ -1234,12 +1259,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     });
     unawaited(_persistSession());
     _syncNotification();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '当前动作已换成 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
-        ),
-      ),
+    _showFocusBanner(
+      '当前动作已换成 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
     );
   }
 
@@ -1606,12 +1627,32 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   Future<void> _dislikeCurrentExercise() async {
     if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
     final current = _exercise;
-    final version = _stateVersion;
+    final currentName = exerciseDisplayName(
+      current.slug,
+      fallbackName: current.name,
+    );
+    final snapshot = _swapState;
+    final confirmation = '已屏蔽 $currentName，后续不再为你规划';
     final prefs = await _store.setDislikedExercise(current.slug, true);
+    // The explicit preference outlives the current exercise, but a late
+    // response must never replace completed work or a different slot.
+    bool canApply() {
+      if (!mounted ||
+          _finishing ||
+          _minimizing ||
+          AccountPreferences.currentEpoch != snapshot.epoch) {
+        return false;
+      }
+      if (_canReplace(snapshot)) return true;
+      _showFocusBanner(confirmation);
+      return false;
+    }
+
+    if (!canApply()) return;
     final profile = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
     final presets = await _store.loadExercisePresets();
-    if (!mounted || !_canReplace(version)) return;
+    if (!mounted || !canApply()) return;
     final constraints = collectProfileConstraints(profile, memories);
     final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
     final replacement = const LocalWorkoutPlanner().pickReplacementExercise(
@@ -1638,14 +1679,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       });
       unawaited(_persistSession());
       _syncNotification();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '已屏蔽 ${exerciseDisplayName(current.slug, fallbackName: current.name)}，换为 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
-          ),
-        ),
+      _showFocusBanner(
+        '已屏蔽 $currentName，换为 ${exerciseDisplayName(replacement.slug, fallbackName: replacement.name)}',
       );
     } else {
+      _showFocusBanner(confirmation);
       _endExercise();
     }
   }
