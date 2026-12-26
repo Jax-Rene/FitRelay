@@ -96,6 +96,7 @@ Future<WorkoutCoursePack?> showSaveCoursePackSheet(
   String? existingPackId,
 }) {
   if (exercises.isEmpty) return Future.value(null);
+  final sessionEpoch = AccountPreferences.currentEpoch;
   final initialName = suggestCoursePackName(
     planTitle: suggestedName,
     exercises: exercises,
@@ -109,6 +110,7 @@ Future<WorkoutCoursePack?> showSaveCoursePackSheet(
       exercises: exercises,
       initialName: initialName,
       existingPackId: existingPackId,
+      sessionEpoch: sessionEpoch,
     ),
   );
 }
@@ -118,12 +120,14 @@ class _SaveCoursePackSheet extends StatefulWidget {
     required this.store,
     required this.exercises,
     required this.initialName,
+    required this.sessionEpoch,
     this.existingPackId,
   });
 
   final FitRelayStore store;
   final List<WorkoutExercise> exercises;
   final String initialName;
+  final int sessionEpoch;
   final String? existingPackId;
 
   @override
@@ -137,6 +141,9 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
   String? _errorText;
   bool _saving = false;
 
+  bool get _isStaleSession =>
+      widget.sessionEpoch != AccountPreferences.currentEpoch;
+
   @override
   void dispose() {
     _controller.dispose();
@@ -144,7 +151,7 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
   }
 
   bool _validateBeforeSave() {
-    if (_saving) return false;
+    if (_saving || _isStaleSession) return false;
     final name = _controller.text.trim();
     if (name.isEmpty) {
       setState(() => _errorText = '请输入课程包名称');
@@ -154,7 +161,7 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _isStaleSession) return;
     final name = _controller.text.trim();
     if (name.isEmpty) {
       setState(() => _errorText = '请输入课程包名称');
@@ -173,7 +180,7 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
       updatedAtMs: now,
     );
     await widget.store.saveCoursePack(pack);
-    if (!mounted) return;
+    if (!mounted || _isStaleSession) return;
     Navigator.pop(context, pack);
   }
 

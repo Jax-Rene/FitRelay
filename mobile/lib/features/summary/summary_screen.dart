@@ -7,6 +7,7 @@ import '../../models/course_pack.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
+import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
@@ -93,6 +94,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late final ApiClient _apiClient =
       widget.apiClient ?? ApiClient(store: _store);
+  late final int _sessionEpoch;
   late String _headline;
   late String _factualMessage;
   late String _coachComment;
@@ -108,9 +110,12 @@ class _SummaryScreenState extends State<SummaryScreen> {
       const [];
   List<String> _nextPlanHints = const [];
 
+  bool get _isStaleSession => _sessionEpoch != AccountPreferences.currentEpoch;
+
   @override
   void initState() {
     super.initState();
+    _sessionEpoch = AccountPreferences.currentEpoch;
     _recordId = widget.recordId;
     _selectedMoodTag = widget.savedMoodTag;
     _selfNote = widget.savedSelfNote;
@@ -140,7 +145,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
   }
 
   Future<void> _buildNextPlanHints() async {
+    if (_isStaleSession) return;
     final profile = await _store.loadProfile();
+    if (!mounted || _isStaleSession) return;
     final hints = <String>[];
     final seenSlugs = <String>{};
     for (final log in widget.setLogs.reversed) {
@@ -162,18 +169,24 @@ class _SummaryScreenState extends State<SummaryScreen> {
     if (profile.limitation != '暂无' && profile.limitation.isNotEmpty) {
       hints.add('已记录需留意的部位：${profile.limitation}');
     }
-    if (mounted && hints.isNotEmpty) {
+    if (hints.isNotEmpty) {
       setState(() => _nextPlanHints = hints);
     }
   }
 
   Future<void> _persistAndSummarize() async {
-    if (widget.completedSets <= 0 || widget.durationSeconds <= 0) return;
+    if (widget.completedSets <= 0 ||
+        widget.durationSeconds <= 0 ||
+        _isStaleSession) {
+      return;
+    }
     final completedAt = widget.completedAt ?? DateTime.now();
     final recordId = 'workout_${completedAt.millisecondsSinceEpoch}';
     _recordId = recordId;
 
     final prevCapabilities = await _store.loadCapabilities();
+    // Do not drop persistence on !mounted while still in the same account.
+    if (_isStaleSession) return;
     final comparableHistory = FitRelayStore.buildComparableHistory(
       widget.setLogs,
       prevCapabilities,
@@ -208,7 +221,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
     if (mounted && prs.isNotEmpty) {
       setState(() => _prHighlights = prs);
     }
-    unawaited(_buildNextPlanHints());
+    if (mounted) {
+      unawaited(_buildNextPlanHints());
+    }
 
     final record = WorkoutRecord(
       id: recordId,
@@ -224,11 +239,12 @@ class _SummaryScreenState extends State<SummaryScreen> {
       setLogs: widget.setLogs,
     );
     await _store.saveWorkoutAndDeriveStats(record);
+    if (_isStaleSession) return;
     await _store.clearActiveSession();
+    if (!mounted || _isStaleSession) return;
 
     final inferredCandidates = _inferMemoryCandidates(widget.setLogs);
-    if (mounted &&
-        (comparableHistory.isNotEmpty || inferredCandidates.isNotEmpty)) {
+    if (comparableHistory.isNotEmpty || inferredCandidates.isNotEmpty) {
       setState(() {
         if (comparableHistory.isNotEmpty) {
           _factualMessage = comparableHistory.first['fact'] ?? _factualMessage;
@@ -258,7 +274,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
     } catch (_) {
       data = const <String, dynamic>{};
     }
-    if (!mounted) return;
+    if (!mounted || _isStaleSession) return;
     final nextHeadline = (data['headline'] as String?) ?? _headline;
     final nextFact = (data['factual_message'] as String?) ?? _factualMessage;
     final nextComment =
@@ -299,7 +315,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
         _memoryCandidates = [..._memoryCandidates, ...remoteCandidates];
       }
     });
-    if (_recordId != null) {
+    if (_recordId != null && !_isStaleSession) {
       await _store.updateRecordSummary(
         recordId: _recordId!,
         headline: nextHeadline,
@@ -312,6 +328,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
   }
 
   Future<void> _onSelectMoodSticker(WorkoutMoodSticker sticker) async {
+    if (_isStaleSession) return;
     setState(() {
       _selectedMoodTag = sticker.code;
       _coachComment = buildLocalCoachComment(
@@ -325,13 +342,14 @@ class _SummaryScreenState extends State<SummaryScreen> {
   }
 
   Future<void> _openSelfNoteSheet() async {
+    if (_isStaleSession) return;
     final result = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       backgroundColor: context.colors.panel,
       builder: (_) => _SelfNoteSheet(initialNote: _selfNote ?? ''),
     );
-    if (result == null || !mounted) return;
+    if (result == null || !mounted || _isStaleSession) return;
     final trimmed = result.trim();
     setState(() {
       _selfNote = trimmed;
@@ -346,6 +364,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
   }
 
   Future<void> _persistReflectionAndRefreshComment() async {
+    if (_isStaleSession) return;
     final recordId = _recordId;
     if (recordId != null) {
       await _store.updateRecordSummary(
@@ -354,9 +373,15 @@ class _SummaryScreenState extends State<SummaryScreen> {
         selfNote: _selfNote,
         coachComment: _coachComment,
       );
+      if (_isStaleSession) return;
     }
     await _store.clearCachedCoachGreeting();
-    if (!_store.hasRemoteSync || widget.completedSets <= 0) return;
+    if (!mounted ||
+        _isStaleSession ||
+        !_store.hasRemoteSync ||
+        widget.completedSets <= 0) {
+      return;
+    }
 
     setState(() => _commentLoading = true);
     try {
@@ -374,14 +399,14 @@ class _SummaryScreenState extends State<SummaryScreen> {
         selfNote: _selfNote,
         planTitle: widget.planTitle,
       );
-      if (!mounted) return;
+      if (!mounted || _isStaleSession) return;
       final nextComment = (data['coach_comment'] as String?)?.trim();
       if (nextComment != null && nextComment.isNotEmpty) {
         setState(() {
           _coachComment = nextComment;
           _commentSeq++;
         });
-        if (recordId != null) {
+        if (recordId != null && !_isStaleSession) {
           await _store.updateRecordSummary(
             recordId: recordId,
             coachComment: nextComment,
@@ -389,7 +414,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
         }
       }
     } finally {
-      if (mounted) setState(() => _commentLoading = false);
+      if (mounted && !_isStaleSession) {
+        setState(() => _commentLoading = false);
+      }
     }
   }
 
@@ -433,7 +460,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
   Future<void> _confirmAndDeleteRecord() async {
     final id = widget.recordId;
-    if (id == null) return;
+    if (id == null || _isStaleSession) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -451,9 +478,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || _isStaleSession) return;
     await _store.deleteRecord(id);
-    if (!mounted) return;
+    if (!mounted || _isStaleSession) return;
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(const SnackBar(content: Text('已删除训练记录')));
@@ -461,9 +488,11 @@ class _SummaryScreenState extends State<SummaryScreen> {
   }
 
   Future<void> _saveAsCoursePack() async {
+    if (_isStaleSession) return;
     final presets = await _store.loadExercisePresets();
+    if (!mounted || _isStaleSession) return;
     final capabilities = await _store.loadCapabilities();
-    if (!mounted) return;
+    if (!mounted || _isStaleSession) return;
     final exercises = deriveExercisesForCoursePack(
       performedExercises: widget.performedExercises,
       setLogs: widget.setLogs,
@@ -486,7 +515,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
       exercises: exercises,
       suggestedName: widget.planTitle,
     );
-    if (saved == null || !mounted) return;
+    if (saved == null || !mounted || _isStaleSession) return;
     setState(() => _savedAsPack = true);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -498,6 +527,15 @@ class _SummaryScreenState extends State<SummaryScreen> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  void _closeSummary() {
+    if (_isStaleSession) return;
+    if (widget.reviewOnly) {
+      Navigator.pop(context);
+    } else {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
   }
 
   @override
@@ -519,7 +557,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         TextButton.icon(
-                          onPressed: () => Navigator.pop(context),
+                          onPressed: _closeSummary,
                           style: TextButton.styleFrom(
                             padding: EdgeInsets.zero,
                             minimumSize: const Size(0, 36),
@@ -900,20 +938,25 @@ class _SummaryScreenState extends State<SummaryScreen> {
                                     ),
                                   _MemoryCandidateRow(
                                     candidate: _memoryCandidates[i],
-                                    onIgnore: () => setState(() {
-                                      _memoryCandidates = _memoryCandidates
-                                          .where(
-                                            (m) =>
-                                                m.id != _memoryCandidates[i].id,
-                                          )
-                                          .toList();
-                                    }),
+                                    onIgnore: () {
+                                      if (_isStaleSession) return;
+                                      setState(() {
+                                        _memoryCandidates = _memoryCandidates
+                                            .where(
+                                              (m) =>
+                                                  m.id !=
+                                                  _memoryCandidates[i].id,
+                                            )
+                                            .toList();
+                                      });
+                                    },
                                     onConfirm: () async {
+                                      if (_isStaleSession) return;
                                       final cand = _memoryCandidates[i];
                                       await _store.saveMemory(
                                         cand.copyWith(status: 'confirmed'),
                                       );
-                                      if (!mounted) return;
+                                      if (!mounted || _isStaleSession) return;
                                       setState(() {
                                         _memoryCandidates = _memoryCandidates
                                             .where((m) => m.id != cand.id)
@@ -1026,14 +1069,11 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
   Widget _buildFooterActions(BuildContext context, bool showSavePackAction) {
     final primaryLabel = widget.reviewOnly ? '返回' : '完成，回到首页';
-    final onPrimaryPressed = widget.reviewOnly
-        ? () => Navigator.pop(context)
-        : () => Navigator.of(context).popUntil((route) => route.isFirst);
 
     Widget buildPrimaryButton({required bool expandWidth}) => TactilePress(
       haptic: true,
       child: FilledButton(
-        onPressed: onPrimaryPressed,
+        onPressed: _closeSummary,
         style: FilledButton.styleFrom(
           backgroundColor: context.colors.accent,
           foregroundColor: context.colors.onAccent,

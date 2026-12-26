@@ -534,6 +534,16 @@ void main() {
         ],
       );
 
+      // Match application startup: migrate the pre-isolation token before
+      // mounting an account-bound screen, not during its first action.
+      final restored = await AccountPreferences.restoreSession(
+        await SharedPreferences.getInstance(),
+        expectedOrigin: customApi.baseUrl,
+        defaultOrigin: customApi.baseUrl,
+        credentialStore: customApi.credentialStore,
+      );
+      expect(restored.isScoped && restored.isStillActive(), isTrue);
+
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light,

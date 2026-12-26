@@ -65,6 +65,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   late final VoiceInputService _voiceInputService =
       widget.voiceInputService ?? const MethodChannelVoiceInputService();
 
+  late final int _accountEpoch;
   late String _sessionId;
   late String _planTitle;
   late List<WorkoutExercise> _exercises;
@@ -113,6 +114,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   StreamSubscription<String>? _notifActionSub;
 
   late final AnimationController _arcController;
+
+  bool get _isCurrentAccount =>
+      AccountPreferences.currentEpoch == _accountEpoch;
 
   WorkoutExercise get _exercise => _exercises[_exerciseIndex];
 
@@ -165,6 +169,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   @override
   void initState() {
     super.initState();
+    // Pin the account epoch at mount so a stale workout screen never writes to
+    // or clears a subsequent account's data, notifications, or coordinator.
+    _accountEpoch = AccountPreferences.currentEpoch;
     _arcController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 280),
@@ -244,8 +251,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         .difference(_startedAt)
         .inSeconds
         .clamp(0, 86400);
-    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted || !_isCurrentAccount) {
+        timer.cancel();
+        return;
+      }
       setState(() {
         _elapsedSeconds = DateTime.now()
             .difference(_startedAt)
@@ -256,7 +266,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
     _notifActionSub = ActiveWorkoutCoordinator.instance.notificationActions
         .listen((action) {
-          if (!mounted) return;
+          if (!mounted || !_isCurrentAccount) return;
           if (action == 'add_15s' && _restActive) {
             _adjustRestBy(15);
           } else if (action == 'skip_rest' && _restActive) {
@@ -293,7 +303,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _store.loadCapabilities(),
       _store.loadRestTickSoundEnabled(),
     ]);
-    if (!mounted) return;
+    if (!mounted || !_isCurrentAccount) return;
     setState(() {
       _capabilities = results[0] as Map<String, ExerciseCapability>;
       _tickSoundEnabled = results[1] as bool;
@@ -318,12 +328,12 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   );
 
   Future<void> _persistSession() {
-    if (_finishing) return Future.value();
+    if (_finishing || _minimizing || !_isCurrentAccount) return Future.value();
     return _store.saveActiveSession(_snapshotSession());
   }
 
   void _syncNotification() {
-    if (_finishing) return;
+    if (_finishing || _minimizing || !_isCurrentAccount) return;
     unawaited(
       ActiveWorkoutCoordinator.instance.syncNotification(
         exerciseName: _exerciseDisplayName,
@@ -339,13 +349,15 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) return;
+    if (state != AppLifecycleState.resumed || !mounted || !_isCurrentAccount) {
+      return;
+    }
     if (_restActive && _restEndsAtMs != null && !_restFinished) {
       final remaining =
           ((_restEndsAtMs! - DateTime.now().millisecondsSinceEpoch) / 1000)
               .ceil()
               .clamp(0, 600);
-      if (!mounted) return;
+      if (!mounted || !_isCurrentAccount) return;
       if (remaining <= 0) {
         _completeRest();
       } else {
@@ -365,8 +377,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     _resetPrimaryActionCooldown();
     _arcController.dispose();
     if (_hasWorkoutSession) {
-      unawaited(DeviceService.setWakelock(false));
-      if (!_finishing && !_minimizing) {
+      if (_isCurrentAccount ||
+          !ActiveWorkoutCoordinator.instance.isWorkoutScreenOpen) {
+        unawaited(DeviceService.setWakelock(false));
+      }
+      if (!_finishing && !_minimizing && _isCurrentAccount) {
         ActiveWorkoutCoordinator.instance.clearWorkout();
       }
     }
@@ -381,6 +396,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     int? endsAtMs,
     bool fullScreen = true,
   }) {
+    if (!mounted || !_isCurrentAccount || _finishing || _minimizing) return;
     final clamped = seconds.clamp(1, 600);
     final total = (totalSeconds ?? clamped).clamp(clamped, 600);
     final end =
@@ -407,7 +423,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _onRestTick() {
-    if (!mounted || !_restActive) return;
+    if (!mounted || !_isCurrentAccount || !_restActive) {
+      _restTimer?.cancel();
+      return;
+    }
     if (_restRemainingSeconds <= 1) {
       _completeRest();
       return;
@@ -439,6 +458,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   void _completeRest() {
     _restTimer?.cancel();
+    if (!mounted || !_isCurrentAccount || _finishing || _minimizing) return;
     setState(() {
       _restRemainingSeconds = 0;
       _restFinished = true;
@@ -455,6 +475,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _skipRest() {
+    if (!mounted || !_isCurrentAccount || _finishing || _minimizing) return;
     AppHaptics.selection();
     _restTimer?.cancel();
     setState(() {
@@ -468,11 +489,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _collapseRestToMiniBar() {
+    if (!mounted || !_isCurrentAccount) return;
     AppHaptics.selection();
     setState(() => _restFullScreen = false);
   }
 
   void _adjustRestBy(int delta) {
+    if (!mounted || !_isCurrentAccount || _finishing || _minimizing) return;
     AppHaptics.selection();
     final wasFinished = _restFinished || _restRemainingSeconds == 0;
     final nextConfigured = (_restConfiguredSeconds + delta).clamp(15, 300);
@@ -504,6 +527,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _selectRestPreset(int seconds) {
+    if (!mounted || !_isCurrentAccount || _finishing || _minimizing) return;
     AppHaptics.selection();
     final nextEndsAt = DateTime.now().millisecondsSinceEpoch + seconds * 1000;
     setState(() {
@@ -526,6 +550,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Future<void> _toggleTickSound() async {
+    if (!mounted || !_isCurrentAccount || _finishing || _minimizing) return;
     AppHaptics.selection();
     final next = !_tickSoundEnabled;
     setState(() => _tickSoundEnabled = next);
@@ -573,7 +598,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _cancelLiveAdjustment() {
-    if (!_adjusting) return;
+    if (!_adjusting || !_isCurrentAccount) return;
     AppHaptics.selection();
     _adjustmentRequestId++;
     setState(() => _adjusting = false);
@@ -596,7 +621,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _completeSet({bool enforceCooldown = true}) {
-    if (_adjusting ||
+    if (!_isCurrentAccount ||
+        _adjusting ||
         _finishing ||
         _minimizing ||
         _requestingFinish ||
@@ -706,7 +732,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _handleCompletedSlotPrimaryAction() {
-    if (_adjusting ||
+    if (!_isCurrentAccount ||
+        _adjusting ||
         _finishing ||
         _minimizing ||
         _requestingFinish ||
@@ -731,16 +758,18 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _showFocusBanner(String text) {
+    if (!mounted || !_isCurrentAccount) return;
     _focusBannerTimer?.cancel();
     setState(() => _focusBannerText = text);
     _focusBannerTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) setState(() => _focusBannerText = null);
+      if (mounted && _isCurrentAccount) setState(() => _focusBannerText = null);
     });
   }
 
   void _setLoad(double nextLoad) {
     // Completed slots are read-only until the user explicitly adds another set.
-    if (_adjusting ||
+    if (!_isCurrentAccount ||
+        _adjusting ||
         _finishing ||
         _minimizing ||
         _exercises.isEmpty ||
@@ -754,18 +783,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _markStateMutated();
       _loadByExercise[_exerciseIndex] = clamped;
     });
-    if (!_exercise.isCardio) {
-      unawaited(
-        _store.saveExercisePreset(slug: _exercise.slug, loadKg: clamped),
-      );
-    }
+    // Persist weight presets only when a set is actually completed so discarded
+    // drafts never overwrite the user's real working load.
     unawaited(_persistSession());
     _syncNotification();
   }
 
   void _setReps(int nextReps) {
     // Completed slots are read-only until the user explicitly adds another set.
-    if (_adjusting ||
+    if (!_isCurrentAccount ||
+        _adjusting ||
         _finishing ||
         _minimizing ||
         _exercises.isEmpty ||
@@ -784,6 +811,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _updateExerciseRestSeconds(int nextRest) {
+    if (!_isCurrentAccount ||
+        _adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty) {
+      return;
+    }
     final clamped = nextRest.clamp(15, 300);
     setState(() {
       _markStateMutated();
@@ -803,7 +837,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     bool clearBanner = true,
     bool resetPrimaryActionCooldown = true,
   }) {
-    if (_adjusting) return;
+    if (!_isCurrentAccount || _adjusting || _finishing || _minimizing) return;
     if (nextIndex < 0 || nextIndex >= _exercises.length) return;
     if (nextIndex == _exerciseIndex) return;
     if (resetPrimaryActionCooldown) {
@@ -827,7 +861,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   // --- Minimize (Back / ⌄) vs Explicit End ---
 
   void _minimizeWorkout() {
-    if (_finishing || _minimizing) return;
+    if (!_isCurrentAccount || _finishing || _minimizing) return;
     AppHaptics.selection();
     _minimizing = true;
     _adjustmentRequestId++;
@@ -839,14 +873,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     );
     setState(() => _allowPop = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && Navigator.of(context).canPop()) {
+      if (mounted && _isCurrentAccount && Navigator.of(context).canPop()) {
         Navigator.of(context).pop();
       }
     });
   }
 
   Future<void> _requestFinish({bool requireConfirmation = false}) async {
-    if (_finishing || _minimizing || _requestingFinish) return;
+    if (!_isCurrentAccount || _finishing || _minimizing || _requestingFinish) {
+      return;
+    }
     _requestingFinish = true;
     try {
       if (_completedSets == 0) {
@@ -870,12 +906,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             ],
           ),
         );
-        if (abandon == true && mounted && !_finishing && !_minimizing) {
+        if (abandon == true &&
+            mounted &&
+            _isCurrentAccount &&
+            !_finishing &&
+            !_minimizing) {
           _finishing = true;
           _adjustmentRequestId++;
           ActiveWorkoutCoordinator.instance.clearWorkout();
           await _store.clearActiveSession();
-          if (!mounted) return;
+          if (!mounted || !_isCurrentAccount) return;
           setState(() => _allowPop = true);
           Navigator.of(context).pop();
         }
@@ -923,7 +963,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             ],
           ),
         );
-        if (!mounted || confirmed != true) return;
+        if (!mounted || !_isCurrentAccount || confirmed != true) return;
       }
       _finish(endedEarly: early);
     } finally {
@@ -932,7 +972,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _finish({bool endedEarly = false}) {
-    if (_completedSets == 0 || _finishing) return;
+    if (!mounted || !_isCurrentAccount || _completedSets == 0 || _finishing) {
+      return;
+    }
     _finishing = true;
     _adjustmentRequestId++;
     _elapsedTimer?.cancel();
@@ -947,13 +989,12 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         .clamp(1, 24 * 60 * 60);
     var cardioMinutes = 0;
     final setsBySlug = _completedSetsByExercise;
-    final hasSlotCounts = _completedSetsBySlot.isNotEmpty;
     final performedExercises = <WorkoutExercise>[];
     for (var i = 0; i < _exercises.length; i++) {
       final ex = _exercises[i];
-      final doneForSets = hasSlotCounts
-          ? _completedSetsForSlot(i)
-          : setsBySlug[ex.slug] ?? 0;
+      // Always attribute performed slots by explicit position; legacy sessions
+      // already populate _completedSetsBySlot during initState.
+      final doneForSets = _completedSetsForSlot(i);
       if (doneForSets <= 0) continue;
       // The next set may have been drafted, then cancelled. Prefer the real
       // result for this position, including bodyweight and duplicate moves.
@@ -1008,7 +1049,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   // --- Direct Numeric Input Sheets (P0 #6: 2 taps instead of 12!) ---
 
   Future<void> _openWeightInputSheet() async {
-    if (_adjusting ||
+    if (!_isCurrentAccount ||
+        _adjusting ||
         _finishing ||
         _minimizing ||
         _exercises.isEmpty ||
@@ -1053,13 +1095,20 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             .toList(),
       ),
     );
-    if (picked != null && mounted && !_adjusting && !_isCurrentSlotCompleted) {
+    if (picked != null &&
+        mounted &&
+        _isCurrentAccount &&
+        !_adjusting &&
+        !_finishing &&
+        !_minimizing &&
+        !_isCurrentSlotCompleted) {
       _setLoad(picked);
     }
   }
 
   Future<void> _openRepsInputSheet() async {
-    if (_adjusting ||
+    if (!_isCurrentAccount ||
+        _adjusting ||
         _finishing ||
         _minimizing ||
         _exercises.isEmpty ||
@@ -1085,13 +1134,20 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             .toList(),
       ),
     );
-    if (picked != null && mounted && !_adjusting && !_isCurrentSlotCompleted) {
+    if (picked != null &&
+        mounted &&
+        _isCurrentAccount &&
+        !_adjusting &&
+        !_finishing &&
+        !_minimizing &&
+        !_isCurrentSlotCompleted) {
       _setReps(picked);
     }
   }
 
   void _openEffortPicker() {
-    if (_adjusting ||
+    if (!_isCurrentAccount ||
+        _adjusting ||
         _finishing ||
         _minimizing ||
         _requestingFinish ||
@@ -1140,6 +1196,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                             handled = true;
                             Navigator.pop(sheetContext);
                             if (!mounted ||
+                                !_isCurrentAccount ||
                                 _adjusting ||
                                 _finishing ||
                                 _minimizing ||
@@ -1179,11 +1236,12 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   _SwapState get _swapState => (
     version: _stateVersion,
     request: _adjustmentRequestId,
-    epoch: AccountPreferences.currentEpoch,
+    epoch: _accountEpoch,
   );
 
   bool _canReplace(_SwapState snapshot) =>
       mounted &&
+      _isCurrentAccount &&
       !_adjusting &&
       !_finishing &&
       !_minimizing &&
@@ -1201,7 +1259,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Future<void> _openQuickSwapSheet() async {
-    if (_adjusting ||
+    if (!_isCurrentAccount ||
+        _adjusting ||
         _finishing ||
         _minimizing ||
         _openingQuickSwap ||
@@ -1354,6 +1413,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 OutlinedButton(
                   onPressed: () async {
                     Navigator.pop(sheetContext);
+                    if (!_canReplace(snapshot)) return;
                     await _replaceCurrentExerciseFromFullLibrary(
                       snapshot,
                       excludeCardio: hasAvoidCardioInConstraints(constraints),
@@ -1406,6 +1466,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       }
       return;
     }
+    if (!_canReplace(snapshot)) return;
     final presets = await _store.loadExercisePresets();
     if (!mounted || !_canReplace(snapshot)) return;
     final current = _exercise;
@@ -1441,7 +1502,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   /// Unified Adjust Sheet (P1 #16 — merges old "调整本动作" & "临时调整" cleanly).
   void _showUnifiedAdjustSheet() {
-    if (_adjusting) return;
+    if (!_isCurrentAccount ||
+        _adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty) {
+      return;
+    }
     AppHaptics.selection();
     final isCompletedSlot = _isCurrentSlotCompleted;
     final completedInSlot = _completedSetsForSlot(_exerciseIndex);
@@ -1639,12 +1706,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                   ),
                   const SizedBox(height: 12),
                   _AdjustmentPrompt(
-                    onRecord: (context) => showVoiceRecordSheet(
-                      context,
-                      apiClient: _apiClient,
-                      voiceService: _voiceInputService,
-                      prompt: '说说你想怎么调整剩余训练',
-                    ),
+                    onRecord: (context) async {
+                      if (!_isCurrentAccount) return null;
+                      final transcript = await showVoiceRecordSheet(
+                        context,
+                        apiClient: _apiClient,
+                        voiceService: _voiceInputService,
+                        prompt: '说说你想怎么调整剩余训练',
+                      );
+                      return _isCurrentAccount ? transcript : null;
+                    },
                     onSubmit: (text) {
                       Navigator.pop(sheetContext);
                       unawaited(
@@ -1675,6 +1746,14 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _showRestConfigSheet() {
+    if (!_isCurrentAccount ||
+        _adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty ||
+        _isCurrentSlotCompleted) {
+      return;
+    }
     const options = <int>[30, 45, 60, 75, 90, 120, 150, 180];
     showModalBottomSheet<void>(
       context: context,
@@ -1719,7 +1798,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _showExerciseList() {
-    if (_adjusting) return;
+    if (!_isCurrentAccount || _adjusting || _finishing || _minimizing) return;
     AppHaptics.selection();
     showModalBottomSheet<void>(
       context: context,
@@ -1783,7 +1862,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _increaseSet() {
-    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
+    if (!_isCurrentAccount ||
+        _adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty) {
+      return;
+    }
     if (_exercise.isCardio) {
       _showFocusBanner('有氧按时长记录，直接调整分钟即可');
       return;
@@ -1820,7 +1905,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _reduceSet() {
-    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
+    if (!_isCurrentAccount ||
+        _adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty) {
+      return;
+    }
     if (_exercise.isCardio) {
       _showFocusBanner('有氧按时长记录，无需减组');
       return;
@@ -1878,7 +1969,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _endExercise({bool clearBanner = true}) {
-    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
+    if (!_isCurrentAccount ||
+        _adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty) {
+      return;
+    }
     if (_isSlotCompleted(_exerciseIndex)) {
       _handleCompletedSlotPrimaryAction();
       return;
@@ -1905,7 +2002,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Future<void> _dislikeCurrentExercise() async {
-    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
+    if (!_isCurrentAccount ||
+        _adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty) {
+      return;
+    }
     final current = _exercise;
     final currentName = exerciseDisplayName(
       current.slug,
@@ -1917,10 +2020,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     // The explicit preference outlives the current exercise, but a late
     // response must never replace completed work or a different slot.
     bool canApply() {
-      if (!mounted ||
-          _finishing ||
-          _minimizing ||
-          AccountPreferences.currentEpoch != snapshot.epoch) {
+      if (!mounted || !_isCurrentAccount || _finishing || _minimizing) {
         return false;
       }
       if (_canReplace(snapshot)) return true;
@@ -1930,7 +2030,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
     if (!canApply()) return;
     final profile = await _store.loadProfile();
+    if (!canApply()) return;
     final memories = await _store.confirmedMemories();
+    if (!canApply()) return;
     final presets = await _store.loadExercisePresets();
     if (!mounted || !canApply()) return;
     final constraints = collectProfileConstraints(profile, memories);
@@ -2105,7 +2207,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     String? avoidArea,
     String? rawText,
   }) async {
-    if (_adjusting || _finishing || _minimizing || _exercises.isEmpty) return;
+    if (!_isCurrentAccount ||
+        _adjusting ||
+        _finishing ||
+        _minimizing ||
+        _exercises.isEmpty) {
+      return;
+    }
     final requestId = ++_adjustmentRequestId;
     final startVersion = _stateVersion;
     setState(() => _adjusting = true);
@@ -2158,6 +2266,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       );
     } catch (error) {
       if (!mounted ||
+          !_isCurrentAccount ||
           _finishing ||
           _minimizing ||
           requestId != _adjustmentRequestId) {
@@ -2173,6 +2282,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       return;
     }
     if (!mounted ||
+        !_isCurrentAccount ||
         _finishing ||
         _minimizing ||
         requestId != _adjustmentRequestId) {
@@ -2248,6 +2358,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _openCurrentExerciseDetail() {
+    if (!mounted || !_isCurrentAccount || _finishing || _minimizing) return;
     Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => ExerciseDetailScreen(
@@ -2309,7 +2420,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     return PopScope(
       canPop: _allowPop,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
+        if (didPop || !_isCurrentAccount) return;
         if (_restActive && _restFullScreen) {
           _collapseRestToMiniBar();
         } else {
@@ -2650,6 +2761,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                 const SizedBox(height: 4),
                                 GestureDetector(
                                   onTap: () {
+                                    if (!_isCurrentAccount) return;
                                     AppHaptics.selection();
                                     setState(() {
                                       _weightStep = _weightStep == 5.0
@@ -2705,6 +2817,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                 onTap: _adjusting
                                     ? null
                                     : () {
+                                        if (!_isCurrentAccount) return;
                                         AppHaptics.selection();
                                         _setLoad(w);
                                       },
@@ -3050,6 +3163,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         borderRadius: BorderRadius.circular(AppRadius.lg),
         child: InkWell(
           onTap: () {
+            if (!_isCurrentAccount) return;
             AppHaptics.selection();
             setState(() => _restFullScreen = true);
           },

@@ -273,8 +273,7 @@ void main() {
 
         expect(capturedPlanReq?['preferred_sets_per_exercise'], 4);
         expect(capturedPlanReq?['preferred_reps_per_set'], 12);
-        final caps =
-            capturedPlanReq?['exercise_capabilities'] as List<dynamic>;
+        final caps = capturedPlanReq?['exercise_capabilities'] as List<dynamic>;
         final chestCap = caps.first as Map<String, dynamic>;
         expect(chestCap['exercise_slug'], 'machine_chest_press');
         expect(chestCap['last_load_kg'], 40);
@@ -381,7 +380,7 @@ void main() {
     );
 
     testWidgets(
-      'WorkoutScreen defaults to 12 reps and persists weight and set edits',
+      'WorkoutScreen keeps draft edits and remembers the weight after confirmation',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(430, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -432,6 +431,18 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('第 1 组 / 共 5 组'), findsOneWidget);
 
+        final draft = (await store.loadActiveSession())!;
+        expect(draft.perExerciseLoadKg[0], 35);
+        expect(draft.completedSets, 0);
+        final before = await store.loadExercisePresets();
+        expect(before['machine_chest_press']?.loadKg, isNull);
+        expect(before['machine_chest_press']?.sets, 5);
+        await tester.tap(find.byKey(const ValueKey('complete_set_button')));
+        await tester.pumpAndSettle();
+        expect(
+          (await store.loadActiveSession())!.completedSetLogs.single.loadKg,
+          35,
+        );
         final presets = await store.loadExercisePresets();
         expect(presets['machine_chest_press']?.loadKg, 35);
         expect(presets['machine_chest_press']?.sets, 5);
