@@ -79,10 +79,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(
-              '删除',
-              style: TextStyle(color: context.colors.danger),
-            ),
+            child: Text('删除', style: TextStyle(color: context.colors.danger)),
           ),
         ],
       ),
@@ -207,9 +204,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 child: SnapTimelineCards(
                                   itemCount: _records.length,
                                   cardHeight: 154,
-                                  onSettledIndexChanged: (index) => setState(
-                                    () => _focusedIndex = index,
-                                  ),
+                                  onSettledIndexChanged: (index) =>
+                                      setState(() => _focusedIndex = index),
                                   nodePrimaryLabel: (index) =>
                                       '${_records[index].completedAt.day}',
                                   nodeSecondaryLabel: (index) =>
@@ -454,11 +450,7 @@ extension _HistoryScreenCards on _HistoryScreenState {
                   noteSnippet,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: c.muted,
-                    fontSize: 12,
-                    height: 1.35,
-                  ),
+                  style: TextStyle(color: c.muted, fontSize: 12, height: 1.35),
                 ),
               ],
             ),
@@ -483,6 +475,8 @@ extension _HistoryScreenCards on _HistoryScreenState {
       if (muscles.isNotEmpty) muscles.take(3).join('/'),
     ];
 
+    final onDanger = AppColors.contrastingOn(context.colors.danger);
+
     return StaggeredEntrance(
       index: index,
       child: Dismissible(
@@ -492,19 +486,15 @@ extension _HistoryScreenCards on _HistoryScreenState {
           alignment: Alignment.centerRight,
           padding: const EdgeInsets.symmetric(horizontal: 22),
           color: context.colors.danger,
-          child: const Row(
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                Icons.delete_outline_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-              SizedBox(width: 6),
+              Icon(Icons.delete_outline_rounded, color: onDanger, size: 20),
+              const SizedBox(width: 6),
               Text(
                 '删除',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: onDanger,
                   fontWeight: FontWeight.w700,
                   fontSize: 14,
                 ),
@@ -525,9 +515,7 @@ extension _HistoryScreenCards on _HistoryScreenState {
             child: Container(
               padding: const EdgeInsets.symmetric(vertical: 14),
               decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(color: context.colors.line),
-                ),
+                border: Border(bottom: BorderSide(color: context.colors.line)),
               ),
               child: Row(
                 children: [

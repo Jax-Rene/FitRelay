@@ -185,7 +185,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
     }
     for (final entry in bestBySlug.entries) {
       final prev = prevCapabilities[entry.key];
-      if (prev != null && prev.lastLoadKg > 0 && entry.value.loadKg > prev.lastLoadKg) {
+      if (prev != null &&
+          prev.lastLoadKg > 0 &&
+          entry.value.loadKg > prev.lastLoadKg) {
         prs.add((
           name: exerciseDisplayName(
             entry.key,
@@ -354,7 +356,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
     try {
       final muscleSets = _muscleSets(widget.completedSetsByExercise);
       final coverage = muscleSets.map(
-        (muscle, sets) => MapEntry(muscle, (sets * 28).clamp(1, 100).toDouble()),
+        (muscle, sets) =>
+            MapEntry(muscle, (sets * 28).clamp(1, 100).toDouble()),
       );
       final data = await ApiClient(store: _store).createSummary(
         seconds: widget.durationSeconds,
@@ -437,10 +440,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(
-              '删除',
-              style: TextStyle(color: context.colors.danger),
-            ),
+            child: Text('删除', style: TextStyle(color: context.colors.danger)),
           ),
         ],
       ),
@@ -580,9 +580,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                         const SizedBox(height: 8),
                         SmoothReveal(
                           child: Text(
-                            hasCompletedWork
-                                ? _headline
-                                : '今天先到这里，没有虚构完成数据。',
+                            hasCompletedWork ? _headline : '今天先到这里，没有虚构完成数据。',
                             key: ValueKey(_headline),
                             style: TextStyle(
                               color: context.colors.text,
@@ -810,7 +808,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       spacing: 8,
                       runSpacing: 8,
                       children: WorkoutMoodSticker.values.map((sticker) {
-                        final selected = _selectedMoodTag == sticker.code ||
+                        final selected =
+                            _selectedMoodTag == sticker.code ||
                             _selectedMoodTag == sticker.label;
                         return TactilePress(
                           haptic: true,
@@ -996,7 +995,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   ),
                 ],
               ),
-              child: (hasCompletedWork &&
+              child:
+                  (hasCompletedWork &&
                       (widget.performedExercises.isNotEmpty ||
                           widget.setLogs.isNotEmpty ||
                           widget.completedSetsByExercise.isNotEmpty))
@@ -1029,7 +1029,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                                     ).popUntil((route) => route.isFirst),
                               style: FilledButton.styleFrom(
                                 backgroundColor: context.colors.accent,
-                                foregroundColor: Colors.white,
+                                foregroundColor: context.colors.onAccent,
                               ),
                               child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
                             ),
@@ -1047,7 +1047,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                               ).popUntil((route) => route.isFirst),
                         style: FilledButton.styleFrom(
                           backgroundColor: context.colors.accent,
-                          foregroundColor: Colors.white,
+                          foregroundColor: context.colors.onAccent,
                         ),
                         child: Text(widget.reviewOnly ? '返回' : '完成，回到首页'),
                       ),
@@ -1255,9 +1255,7 @@ class _SelfNoteSheetState extends State<_SelfNoteSheet> {
               autofocus: true,
               maxLines: 3,
               maxLength: 80,
-              decoration: const InputDecoration(
-                hintText: '例如：右肩有点紧，下次热身久一点',
-              ),
+              decoration: const InputDecoration(hintText: '例如：右肩有点紧，下次热身久一点'),
             ),
             const SizedBox(height: 12),
             Row(
@@ -1347,11 +1345,7 @@ class _BodyFigure extends StatelessWidget {
       for (final muscle in muscles)
         ...MuscleRegions.regionsForSummaryMuscle(muscle),
     };
-    return MuscleBodyFigure(
-      front: front,
-      primaryRegions: regions,
-      height: 146,
-    );
+    return MuscleBodyFigure(front: front, primaryRegions: regions, height: 146);
   }
 }
 

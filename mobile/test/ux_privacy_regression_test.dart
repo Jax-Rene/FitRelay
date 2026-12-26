@@ -5,10 +5,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/auth/login_screen.dart';
+import 'package:suilian_ai/features/course_packs/course_packs_screen.dart';
+import 'package:suilian_ai/features/exercise_library/exercise_library_screen.dart';
+import 'package:suilian_ai/features/history/history_screen.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
 import 'package:suilian_ai/features/onboarding/onboarding_screen.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
+import 'package:suilian_ai/features/summary/summary_screen.dart';
 import 'package:suilian_ai/features/workout/workout_screen.dart';
+import 'package:suilian_ai/models/exercise_catalog.dart';
+import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/local_store.dart';
@@ -50,7 +56,9 @@ void main() {
     'ActiveWorkoutCoordinator persists asked-once notification marker across restart',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
-      const channel = MethodChannel('ai.suilian.suilian_ai/workout_notification');
+      const channel = MethodChannel(
+        'ai.suilian.suilian_ai/workout_notification',
+      );
       var requestCalls = 0;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         call,
@@ -102,16 +110,16 @@ void main() {
     },
   );
 
-  test('normalizeLoginErrorMessage rewrites raw API Key errors consistently', () {
-    expect(normalizeLoginErrorMessage('API Key 无效'), '访问密钥无效');
-    expect(
-      normalizeLoginErrorMessage(Exception('API Key 已过期')),
-      '访问密钥已过期',
-    );
-    expect(normalizeLoginErrorMessage('无效的 api_key'), '无效的访问密钥');
-    expect(normalizeLoginErrorMessage('Invalid API key'), '访问密钥无效');
-    expect(normalizeLoginErrorMessage('网络连接超时，请重试'), '网络连接超时，请重试');
-  });
+  test(
+    'normalizeLoginErrorMessage rewrites raw API Key errors consistently',
+    () {
+      expect(normalizeLoginErrorMessage('API Key 无效'), '访问密钥无效');
+      expect(normalizeLoginErrorMessage(Exception('API Key 已过期')), '访问密钥已过期');
+      expect(normalizeLoginErrorMessage('无效的 api_key'), '无效的访问密钥');
+      expect(normalizeLoginErrorMessage('Invalid API key'), '访问密钥无效');
+      expect(normalizeLoginErrorMessage('网络连接超时，请重试'), '网络连接超时，请重试');
+    },
+  );
 
   testWidgets(
     'LoginScreen clears invalid key errors on edit and locks the submitted key until the result',
@@ -203,10 +211,7 @@ void main() {
         expect(find.text('你的性别是？'), findsOneWidget);
         expect(find.text('怎么称呼你的\n身体数据？'), findsNothing);
         expect(find.text('1 / 7 · 性别'), findsOneWidget);
-        expect(
-          find.text('用于估算基础消耗和推荐强度，不影响你选择任何训练内容。'),
-          findsOneWidget,
-        );
+        expect(find.text('用于估算基础消耗和推荐强度，不影响你选择任何训练内容。'), findsOneWidget);
         _expectFilledButtonMeetsAaContrast(
           tester,
           find.widgetWithText(FilledButton, '继续  →'),
@@ -354,9 +359,9 @@ void main() {
             key: ValueKey('home_packs_${vp.size.width}_${vp.textScale}'),
             theme: AppTheme.dark,
             builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                textScaler: TextScaler.linear(vp.textScale),
-              ),
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(vp.textScale)),
               child: child!,
             ),
             home: HomeScreen(
@@ -409,10 +414,7 @@ void main() {
         // Horizontal scroll still reveals the 3rd starter pack tile.
         await tester.drag(listFinder, const Offset(-260, 0));
         await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('home_pack_tile_2')),
-          findsOneWidget,
-        );
+        expect(find.byKey(const ValueKey('home_pack_tile_2')), findsOneWidget);
         expect(tester.takeException(), isNull);
       }
 
@@ -456,6 +458,137 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'SummaryScreen, CoursePacksScreen, ExerciseDetailScreen, and HistoryScreen accent surfaces meet WCAG AA contrast',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final sampleRecord = WorkoutRecord(
+        id: 'rec_contrast',
+        completedAt: DateTime(2026, 12, 26, 10),
+        durationSeconds: 1200,
+        completedSets: 4,
+        completedSetsByExercise: const {'machine_chest_press': 4},
+        planTitle: '上肢训练',
+      );
+      final sampleEntry = exerciseCatalog.first;
+
+      for (final theme in [AppTheme.dark, AppTheme.light]) {
+        SharedPreferences.setMockInitialValues({});
+        final store = FitRelayStore();
+
+        // SummaryScreen: dual-button footer (with course pack save)
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('summary_dual_${theme.brightness}'),
+            theme: theme,
+            home: SummaryScreen(
+              completedSets: 4,
+              durationSeconds: 1200,
+              completedSetsByExercise: const {'machine_chest_press': 4},
+              saveRecord: false,
+              store: store,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        _expectFilledButtonMeetsAaContrast(
+          tester,
+          find.widgetWithText(FilledButton, '完成，回到首页'),
+        );
+
+        // SummaryScreen: single-button footer (no saveable exercises)
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('summary_single_${theme.brightness}'),
+            theme: theme,
+            home: SummaryScreen(
+              completedSets: 0,
+              durationSeconds: 60,
+              saveRecord: false,
+              store: store,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        _expectFilledButtonMeetsAaContrast(
+          tester,
+          find.widgetWithText(FilledButton, '完成，回到首页'),
+        );
+
+        // CoursePacksScreen: create course pack sheet primary CTA
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('course_packs_${theme.brightness}'),
+            theme: theme,
+            home: CoursePacksScreen(store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('新建 +'));
+        await tester.pumpAndSettle();
+        _expectFilledButtonMeetsAaContrast(
+          tester,
+          find.widgetWithText(FilledButton, '保存课程包'),
+        );
+
+        // ExerciseDetailScreen: bottom CTA and preset sheet save CTA
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('exercise_detail_${theme.brightness}'),
+            theme: theme,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: true),
+              child: child!,
+            ),
+            home: ExerciseDetailScreen(entry: sampleEntry, store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+        _expectFilledButtonMeetsAaContrast(
+          tester,
+          find.widgetWithText(FilledButton, '返回动作库'),
+        );
+        await tester.tap(find.widgetWithText(OutlinedButton, '设置'));
+        await tester.pumpAndSettle();
+        _expectFilledButtonMeetsAaContrast(
+          tester,
+          find.widgetWithText(FilledButton, '保存设定'),
+        );
+
+        // HistoryScreen: swipe-delete danger surface contrast
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('history_${theme.brightness}'),
+            theme: theme,
+            home: HistoryScreen(records: [sampleRecord], store: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final dismissible = tester.widget<Dismissible>(
+          find.byType(Dismissible),
+        );
+        final bgContainer = dismissible.background! as Container;
+        final bgColor = bgContainer.color!;
+        final row = bgContainer.child! as Row;
+        final deleteIcon = row.children.whereType<Icon>().single;
+        final deleteText = row.children.whereType<Text>().single;
+        expect(
+          _wcagContrastRatio(bgColor, deleteIcon.color!),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          _wcagContrastRatio(bgColor, deleteText.style!.color!),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      }
     },
   );
 }

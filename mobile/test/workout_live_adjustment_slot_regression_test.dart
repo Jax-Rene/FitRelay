@@ -1038,7 +1038,6 @@ void main() {
         final state = reconcileLiveAdjustment(
           sentExercises: const [legCurl, doneChest, undoneChest],
           adjustedExercises: [doneChest, reducedUndoneChest],
-          adjustmentType: 'reduce_intensity',
           isLocalFallback: true,
           oldExerciseIndex: 0,
           oldCompletedIndices: const {1},
@@ -1115,7 +1114,6 @@ void main() {
         final state = reconcileLiveAdjustment(
           sentExercises: const [lat, chest, legCurl],
           adjustedExercises: const [lat, chest],
-          adjustmentType: 'avoid_area',
           isLocalFallback: true,
           oldExerciseIndex: 2,
           oldCompletedIndices: const {1},
@@ -1198,7 +1196,6 @@ void main() {
         final state = reconcileLiveAdjustment(
           sentExercises: const [legCurl, chest, lat],
           adjustedExercises: const [remoteChest, remoteLat],
-          adjustmentType: 'shorten',
           isLocalFallback: false,
           oldExerciseIndex: 0,
           oldCompletedIndices: const {1},
@@ -1259,7 +1256,6 @@ void main() {
         final state = reconcileLiveAdjustment(
           sentExercises: const [lat, chest],
           adjustedExercises: [trimmedLat, chest],
-          adjustmentType: 'shorten',
           isLocalFallback: true,
           oldExerciseIndex: 0,
           oldCompletedIndices: const {},
@@ -1343,7 +1339,6 @@ void main() {
         final state = reconcileLiveAdjustment(
           sentExercises: const [chest, legCurl, lat],
           adjustedExercises: const [remoteChest, remoteLat],
-          adjustmentType: 'avoid_area',
           isLocalFallback: false,
           oldExerciseIndex: 1,
           oldCompletedIndices: const {0},
@@ -1450,7 +1445,6 @@ void main() {
         final localState = reconcileLiveAdjustment(
           sentExercises: const [chest, legCurl, latInProgress],
           adjustedExercises: const [chest, replacementLat],
-          adjustmentType: 'avoid_area',
           isLocalFallback: true,
           oldExerciseIndex: 1,
           oldCompletedIndices: const {0},
@@ -1471,7 +1465,6 @@ void main() {
         final nonRenumberedRemote = reconcileLiveAdjustment(
           sentExercises: const [chest, legCurl, latInProgress, row],
           adjustedExercises: const [chest, replacementLat, row],
-          adjustmentType: 'avoid_area',
           isLocalFallback: false,
           oldExerciseIndex: 1,
           oldCompletedIndices: const {0},
@@ -1537,7 +1530,6 @@ void main() {
               cue: '',
             ),
           ],
-          adjustmentType: 'avoid_area',
           isLocalFallback: false,
           oldExerciseIndex: 0,
           oldCompletedIndices: const {1},
@@ -1556,7 +1548,6 @@ void main() {
         final ambiguousDuplicate = reconcileLiveAdjustment(
           sentExercises: const [chest, legCurl, latInProgress, latExtra],
           adjustedExercises: const [chest, replacementLat],
-          adjustmentType: 'shorten',
           isLocalFallback: false,
           oldExerciseIndex: 1,
           oldCompletedIndices: const {0},
@@ -1570,6 +1561,62 @@ void main() {
         expect(ambiguousDuplicate.completedSetsBySlot[1], isNull);
         expect(ambiguousDuplicate.setIndexByExercise[1], 1);
         expect(ambiguousDuplicate.loadByExercise[1], 30.0);
+      },
+    );
+
+    test(
+      'preserves live load on remote reduce_intensity when suggested_load_kg is omitted while adopting explicit reductions',
+      () {
+        const chest = WorkoutExercise(
+          itemId: 'item_1',
+          slug: 'machine_chest_press',
+          name: '器械推胸',
+          sets: 4,
+          repsMin: 12,
+          repsMax: 12,
+          restSeconds: 90,
+          loadKg: 40,
+          cue: '',
+        );
+
+        LiveAdjustmentState run(
+          WorkoutExercise adjusted, {
+          required bool isLocalFallback,
+        }) => reconcileLiveAdjustment(
+          sentExercises: const [chest],
+          adjustedExercises: [adjusted],
+          isLocalFallback: isLocalFallback,
+          oldExerciseIndex: 0,
+          oldCompletedIndices: const {},
+          oldCompletedSetsBySlot: const {0: 1},
+          oldSetIndexByExercise: const {0: 2},
+          oldLoadByExercise: const {0: 42.5},
+          oldRepsByExercise: const {0: 12},
+          oldRestByExercise: const {0: 90},
+          oldSkippedIndices: const {},
+        );
+
+        // Remote AI reduced sets and omitted suggested_load_kg (deserialized as 0).
+        final remoteOmitted = run(
+          chest.copyWith(sets: 3, loadKg: 0),
+          isLocalFallback: false,
+        );
+        expect(remoteOmitted.exercises.single.sets, 3);
+        expect(remoteOmitted.loadByExercise[0], 42.5);
+
+        // Remote AI explicitly lowered load to a positive value.
+        final remoteLowered = run(
+          chest.copyWith(sets: 3, loadKg: 32.5),
+          isLocalFallback: false,
+        );
+        expect(remoteLowered.loadByExercise[0], 32.5);
+
+        // Local fallback explicitly reduced load (even down to 0 kg).
+        final localReduced = run(
+          chest.copyWith(sets: 3, loadKg: 0),
+          isLocalFallback: true,
+        );
+        expect(localReduced.loadByExercise[0], 0.0);
       },
     );
   });

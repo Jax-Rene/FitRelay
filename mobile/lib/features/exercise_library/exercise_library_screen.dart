@@ -266,8 +266,8 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                                     onSelected: (_) {
                                       HapticFeedback.selectionClick();
                                       setState(
-                                        () => _equipment =
-                                            _equipment == equipment
+                                        () =>
+                                            _equipment = _equipment == equipment
                                             ? null
                                             : equipment,
                                       );
@@ -533,7 +533,8 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
     final existingPreset = _preset;
     final existingCap = _capability;
     var sets = (existingPreset?.sets ?? defaultStrengthSets).clamp(1, 8);
-    var load = existingPreset?.loadKg ??
+    var load =
+        existingPreset?.loadKg ??
         ((existingCap != null && existingCap.lastLoadKg > 0)
             ? existingCap.lastLoadKg
             : entry.defaultLoadKg);
@@ -648,7 +649,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
                         onPressed: () => Navigator.pop(sheetContext, 'save'),
                         style: FilledButton.styleFrom(
                           backgroundColor: context.colors.accent,
-                          foregroundColor: Colors.white,
+                          foregroundColor: context.colors.onAccent,
                           minimumSize: const Size.fromHeight(48),
                         ),
                         child: const Text('保存设定'),
@@ -791,7 +792,8 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
                             _presetSummaryLabel(),
                             style: TextStyle(
                               fontSize: 12.5,
-                              color: _effectivePresetWeight() > 0 ||
+                              color:
+                                  _effectivePresetWeight() > 0 ||
                                       _preset?.sets != null
                                   ? context.colors.accent
                                   : context.colors.muted,
@@ -816,10 +818,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
               ),
             ],
             const SizedBox(height: 22),
-            const EditorialSectionHeader(
-              title: '发力肌群',
-              meta: '深色为主导 · 浅色为协同',
-            ),
+            const EditorialSectionHeader(title: '发力肌群', meta: '深色为主导 · 浅色为协同'),
             const SizedBox(height: 10),
             ExerciseMuscleMapCard(entry: entry),
             const SizedBox(height: 22),
@@ -887,7 +886,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
                 : () => Navigator.pop(context, selectionMode ? entry : null),
             style: FilledButton.styleFrom(
               backgroundColor: context.colors.accent,
-              foregroundColor: Colors.white,
+              foregroundColor: context.colors.onAccent,
             ),
             child: Text(
               isCurrent
@@ -999,9 +998,7 @@ class _PreferenceToggleButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: active ? activeColor : context.colors.line,
-          ),
+          border: Border.all(color: active ? activeColor : context.colors.line),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -1202,7 +1199,9 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 34, top: 8),
                 child: _ExerciseAssetImage(
-                  key: ValueKey('${widget.entry.slug}-${playing ? 'anim' : 'thumb'}'),
+                  key: ValueKey(
+                    '${widget.entry.slug}-${playing ? 'anim' : 'thumb'}',
+                  ),
                   path: activePath,
                   semanticLabel: '${widget.entry.name}动作演示',
                   cacheWidth: null,
@@ -1288,154 +1287,157 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
     }
 
     return Semantics(
-    label: '${widget.entry.name}动作演示，第 ${_frame + 1} 帧',
-    image: true,
-    child: Container(
-      height: 256,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: context.colors.cardBorder),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          AnimatedSwitcher(
-            duration: _reduceMotion ? Duration.zero : _transitionDuration,
-            reverseDuration: _reduceMotion
-                ? Duration.zero
-                : _reverseTransitionDuration,
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            layoutBuilder: (currentChild, previousChildren) => Stack(
-              fit: StackFit.expand,
-              children: [...previousChildren, ?currentChild],
-            ),
-            transitionBuilder: (child, animation) => FadeTransition(
-              opacity: animation,
-              child: ScaleTransition(
-                scale: Tween<double>(begin: 1.012, end: 1).animate(animation),
-                child: child,
+      label: '${widget.entry.name}动作演示，第 ${_frame + 1} 帧',
+      image: true,
+      child: Container(
+        height: 256,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: context.colors.cardBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            AnimatedSwitcher(
+              duration: _reduceMotion ? Duration.zero : _transitionDuration,
+              reverseDuration: _reduceMotion
+                  ? Duration.zero
+                  : _reverseTransitionDuration,
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                fit: StackFit.expand,
+                children: [...previousChildren, ?currentChild],
+              ),
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 1.012, end: 1).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: _ExerciseAssetImage(
+                key: ValueKey('${widget.entry.slug}-$_frame'),
+                path: widget.entry.images[_frame],
+                semanticLabel: '${widget.entry.name}$_poseLabel',
+                cacheWidth: _cacheWidth,
+                fit: BoxFit.contain,
+                compact: false,
+                excludeFromSemantics: true,
               ),
             ),
-            child: _ExerciseAssetImage(
-              key: ValueKey('${widget.entry.slug}-$_frame'),
-              path: widget.entry.images[_frame],
-              semanticLabel: '${widget.entry.name}$_poseLabel',
-              cacheWidth: _cacheWidth,
-              fit: BoxFit.contain,
-              compact: false,
-              excludeFromSemantics: true,
-            ),
-          ),
-          Positioned(
-            left: 12,
-            top: 12,
-            child: _PreviewBadge(
-              label: widget.entry.images.length > 1 ? '双阶段演示' : '动作图示',
-            ),
-          ),
-          if (widget.entry.images.length > 1)
             Positioned(
-              right: 10,
-              top: 10,
-              child: Material(
-                color: const Color(0xCC111827),
-                borderRadius: BorderRadius.circular(6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!_reduceMotion)
+              left: 12,
+              top: 12,
+              child: _PreviewBadge(
+                label: widget.entry.images.length > 1 ? '双阶段演示' : '动作图示',
+              ),
+            ),
+            if (widget.entry.images.length > 1)
+              Positioned(
+                right: 10,
+                top: 10,
+                child: Material(
+                  color: const Color(0xCC111827),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!_reduceMotion)
+                        IconButton(
+                          tooltip: _pausedByUser ? '继续播放' : '暂停播放',
+                          onPressed: _togglePlayback,
+                          icon: Icon(
+                            _pausedByUser
+                                ? Icons.play_arrow_rounded
+                                : Icons.pause_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
                       IconButton(
-                        tooltip: _pausedByUser ? '继续播放' : '暂停播放',
-                        onPressed: _togglePlayback,
-                        icon: Icon(
-                          _pausedByUser
-                              ? Icons.play_arrow_rounded
-                              : Icons.pause_rounded,
+                        tooltip: '显示起始姿势',
+                        onPressed: _frame == 0 ? null : () => _showFrame(0),
+                        color: Colors.white,
+                        disabledColor: Colors.white38,
+                        icon: const Icon(Icons.first_page_rounded, size: 20),
+                      ),
+                      IconButton(
+                        tooltip: '显示结束姿势',
+                        onPressed: _frame == widget.entry.images.length - 1
+                            ? null
+                            : () => _showFrame(widget.entry.images.length - 1),
+                        color: Colors.white,
+                        disabledColor: Colors.white38,
+                        icon: const Icon(Icons.last_page_rounded, size: 20),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: 12,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xCC111827),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _poseLabel,
+                        style: const TextStyle(
                           color: Colors.white,
-                          size: 20,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                    IconButton(
-                      tooltip: '显示起始姿势',
-                      onPressed: _frame == 0 ? null : () => _showFrame(0),
-                      color: Colors.white,
-                      disabledColor: Colors.white38,
-                      icon: const Icon(Icons.first_page_rounded, size: 20),
                     ),
-                    IconButton(
-                      tooltip: '显示结束姿势',
-                      onPressed: _frame == widget.entry.images.length - 1
-                          ? null
-                          : () => _showFrame(widget.entry.images.length - 1),
-                      color: Colors.white,
-                      disabledColor: Colors.white38,
-                      icon: const Icon(Icons.last_page_rounded, size: 20),
+                    ...List.generate(
+                      widget.entry.images.length,
+                      (index) => AnimatedContainer(
+                        duration: _reduceMotion
+                            ? Duration.zero
+                            : const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        width: index == _frame ? 18 : 6,
+                        height: 4,
+                        margin: const EdgeInsets.only(left: 5),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(999),
+                          color: index == _frame
+                              ? context.colors.accent
+                              : Colors.white38,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${_frame + 1}/${widget.entry.images.length}',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
-          Positioned(
-            left: 12,
-            right: 12,
-            bottom: 12,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-              decoration: BoxDecoration(
-                color: const Color(0xCC111827),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _poseLabel,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  ...List.generate(
-                    widget.entry.images.length,
-                    (index) => AnimatedContainer(
-                      duration: _reduceMotion
-                          ? Duration.zero
-                          : const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      width: index == _frame ? 18 : 6,
-                      height: 4,
-                      margin: const EdgeInsets.only(left: 5),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(999),
-                        color: index == _frame
-                            ? context.colors.accent
-                            : Colors.white38,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${_frame + 1}/${widget.entry.images.length}',
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: AppTextStyles.tabular,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
-  );
+    );
   }
 }
 
@@ -1638,108 +1640,107 @@ class _ExerciseCard extends StatelessWidget {
                 ),
               ),
             ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        entry.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: isDisliked
-                              ? context.colors.muted
-                              : context.colors.text,
-                          letterSpacing: -0.2,
-                        ),
-                      ),
-                    ),
-                    if (isDisliked) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: context.colors.danger.withValues(alpha: 0.10),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
                         child: Text(
-                          '已屏蔽',
+                          entry.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: context.colors.danger,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: isDisliked
+                                ? context.colors.muted
+                                : context.colors.text,
+                            letterSpacing: -0.2,
                           ),
                         ),
                       ),
-                    ] else if (isFrequent) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: context.colors.accentSoft,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          usageCount > 0 ? '常做 · $usageCount次' : '常做',
-                          style: TextStyle(
-                            color: context.colors.accent,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: AppTextStyles.tabular,
+                      if (isDisliked) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: context.colors.danger.withValues(
+                              alpha: 0.10,
+                            ),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '已屏蔽',
+                            style: TextStyle(
+                              color: context.colors.danger,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
-                      ),
+                      ] else if (isFrequent) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: context.colors.accentSoft,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            usageCount > 0 ? '常做 · $usageCount次' : '常做',
+                            style: TextStyle(
+                              color: context.colors.accent,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '${entry.equipment.label} · ${entry.category.label} · ${entry.level}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: context.colors.muted,
-                    fontSize: 12,
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _metaLabel(),
-                  style: TextStyle(
-                    color: context.colors.accent,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: AppTextStyles.tabular,
+                  const SizedBox(height: 3),
+                  Text(
+                    '${entry.equipment.label} · ${entry.category.label} · ${entry.level}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: context.colors.muted, fontSize: 12),
                   ),
-                ),
-              ],
-            ),
-          ),
-          if (onSelect != null)
-            IconButton(
-              tooltip: selected ? '当前动作' : '选择 ${entry.name}',
-              onPressed: selected ? null : onSelect,
-              icon: Icon(
-                selected
-                    ? Icons.check_circle_rounded
-                    : Icons.add_circle_outline_rounded,
-                color: selected ? context.colors.accent : context.colors.text,
+                  const SizedBox(height: 4),
+                  Text(
+                    _metaLabel(),
+                    style: TextStyle(
+                      color: context.colors.accent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                ],
               ),
-            )
-          else
-            Icon(Icons.chevron_right_rounded, color: context.colors.muted),
+            ),
+            if (onSelect != null)
+              IconButton(
+                tooltip: selected ? '当前动作' : '选择 ${entry.name}',
+                onPressed: selected ? null : onSelect,
+                icon: Icon(
+                  selected
+                      ? Icons.check_circle_rounded
+                      : Icons.add_circle_outline_rounded,
+                  color: selected ? context.colors.accent : context.colors.text,
+                ),
+              )
+            else
+              Icon(Icons.chevron_right_rounded, color: context.colors.muted),
           ],
         ),
       ),
