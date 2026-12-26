@@ -563,6 +563,15 @@ bool isCardioExercise(String slug) {
   return entry.category == ExerciseCategory.cardio || entry.muscle == '有氧';
 }
 
+final _runningWordPattern = RegExp(
+  r'(?:^|[^a-z0-9])run(?:s|ning)?(?:$|[^a-z0-9])',
+);
+
+// Match standalone run/runs/running tokens across slug separators so words
+// like "crunch" or "trunk" are not misclassified as running exercises.
+bool containsRunningWord(String rawText) =>
+    _runningWordPattern.hasMatch(rawText.toLowerCase());
+
 Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
   final text = rawText.toLowerCase();
   final normalized = text.replaceAll(RegExp(r'[-_\s]+'), ' ');
@@ -596,7 +605,7 @@ Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
       normalized.contains('hamstring curl') ||
       normalized.contains('leg press') ||
       text.contains('jump') ||
-      text.contains('run') ||
+      containsRunningWord(text) ||
       text.contains('sprint') ||
       text.contains('step_up') ||
       text.contains('step-up') ||
@@ -613,6 +622,7 @@ Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
   }
 
   if (text.contains('overhead') ||
+      normalized.contains('shoulder press') ||
       text.contains('military') ||
       text.contains('arnold') ||
       text.contains('upright_row') ||
@@ -621,6 +631,7 @@ Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
       text.contains('jerk') ||
       text.contains('behind_the_neck') ||
       text.contains('推举') ||
+      text.contains('肩推') ||
       text.contains('臂屈伸') ||
       text.contains('抓举')) {
     tags.add('shoulder_overhead');
@@ -734,7 +745,7 @@ List<String> selectCandidateExerciseSlugs({
   bool isAllowed(String slug, ExerciseCatalogEntry? entry) {
     if (homeOnly && !isHomeBodyweightExerciseSlug(slug)) return false;
     if (dislikedSlugs.contains(slug)) return false;
-    if (avoidRunning && slug.contains('run')) return false;
+    if (avoidRunning && containsRunningWord(slug)) return false;
     final muscle = isCardioExercise(slug) ? '有氧' : muscleForExercise(slug);
     if (avoidedMuscles.contains(muscle)) return false;
     final tags = entry != null

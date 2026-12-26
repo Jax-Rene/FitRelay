@@ -254,7 +254,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               entry.category == ExerciseCategory.cardio &&
               !context.dislikedSlugs.contains(entry.slug) &&
               (!homeOnly || isHomeBodyweightExerciseSlug(entry.slug)) &&
-              !(avoidRunning && entry.slug.contains('run')) &&
+              !(avoidRunning && containsRunningWord(entry.slug)) &&
               blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
         );
         if (altCardio.isNotEmpty) {
@@ -905,7 +905,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             (entry) =>
                 entry.category == ExerciseCategory.cardio &&
                 !excluded(entry.slug) &&
-                !(avoidRunning && entry.slug.contains('run')) &&
+                !(avoidRunning && containsRunningWord(entry.slug)) &&
                 blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
           )
           .toList();
@@ -941,7 +941,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
             entry.category != ExerciseCategory.strength) {
           continue;
         }
-        if (avoidRunning && entry.slug.contains('run')) continue;
+        if (avoidRunning && containsRunningWord(entry.slug)) continue;
         if (blockedTags.intersection(riskTagsForEntry(entry)).isNotEmpty) {
           continue;
         }
@@ -998,7 +998,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               entry.muscle == muscle &&
               entry.category == ExerciseCategory.strength &&
               !excluded(entry.slug) &&
-              !(avoidRunning && entry.slug.contains('run')) &&
+              !(avoidRunning && containsRunningWord(entry.slug)) &&
               blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
         )
         .toList();

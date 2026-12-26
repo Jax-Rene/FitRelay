@@ -4,9 +4,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:suilian_ai/models/coach_memory.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/models/user_profile.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
+import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/checkin_parser.dart';
 import 'package:suilian_ai/services/local_planner.dart';
@@ -309,4 +311,214 @@ void main() {
       );
     },
   );
+
+  test(
+    'shoulder press filters include localized names and frequent picks',
+    () async {
+      const presses = {
+        'ex_dumbbell_seated_shoulder_press',
+        'ex_lever_shoulder_press',
+      };
+      const lateral = 'ex_dumbbell_lateral_raise';
+      void checkSelection(Iterable<String> slugs) {
+        expect(slugs.toSet().intersection(presses), isEmpty);
+      }
+
+      const planner = LocalWorkoutPlanner();
+      for (final area in const ['肩颈', '肩部']) {
+        final tags = normalizeAreaToRiskTags([area]);
+        for (final slug in const [
+          ...presses,
+          'custom-shoulder-press',
+          'ex_dumbbell_bench_seated_press',
+          'custom_overhead_press',
+        ]) {
+          expect(
+            riskTagsForSlug(slug).intersection(tags),
+            isNotEmpty,
+            reason: slug,
+          );
+        }
+        for (final name in const ['Seated Shoulder Press', '哑铃肩推']) {
+          final custom = WorkoutExercise.fromJson({
+            'exercise_slug': 'custom',
+            'name': name,
+          });
+          expect(
+            isExerciseBlocked(custom, blockedTags: tags),
+            isTrue,
+            reason: name,
+          );
+        }
+        final candidates = selectCandidateExerciseSlugs(
+          avoidedAreas: {area},
+          constraints: {area},
+          preferences: const [],
+          wantedFocus: const ['shoulders'],
+          avoidedFocus: const [],
+          frequentSlugs: const {...presses, lateral},
+        );
+        checkSelection(candidates);
+        expect(candidates, contains(lateral));
+
+        final result = await planner.generate(
+          WorkoutPlanningContext(
+            profile: UserProfile(limitation: area),
+            parsedCheckIn: CheckInParser.parse('今天练全身 40 分钟'),
+            daysSinceLastWorkout: 1,
+            memories: const [],
+            capabilities: const {},
+            muscleStates: const [
+              MuscleState(
+                muscleGroup: '肩部',
+                effectiveSets14d: 0,
+                effectiveSets30d: 0,
+                priorityScore: 100,
+              ),
+            ],
+            frequentSlugs: presses,
+          ),
+        );
+        final exercises = (result as WorkoutPlanResult).plan.exercises;
+        expect(exercises, isNotEmpty);
+        checkSelection(exercises.map((exercise) => exercise.slug));
+        for (final exercise in exercises) {
+          expect(
+            isExerciseBlocked(exercise, blockedTags: tags),
+            isFalse,
+            reason: exercise.slug,
+          );
+        }
+      }
+      final current = WorkoutExercise.fromJson({
+        'exercise_slug': lateral,
+        'sets': 4,
+      });
+      final swaps = planner.pickQuickSwapCandidates(
+        current: current,
+        excludeSlugs: const {},
+        frequentSlugs: presses,
+        constraints: const {'肩颈'},
+      );
+      expect(swaps, isNotEmpty);
+      checkSelection(swaps.map((candidate) => candidate.entry.slug));
+      final replacement = planner.pickReplacementExercise(
+        current: current,
+        excludeSlugs: const {},
+        frequentSlugs: presses,
+        constraints: const {'肩部'},
+      );
+      expect(replacement, isNotNull);
+      checkSelection([replacement!.slug]);
+    },
+  );
+
+  test('running filters distinguish whole words from crunch and trunk', () {
+    const runSlugs = ['ex_run', 'ex_run_equipment', 'ex_short_stride_run'];
+    for (final word in const [
+      ...runSlugs,
+      'treadmill-running',
+      'hill_runs',
+      'Run (Equipment)',
+    ]) {
+      expect(containsRunningWord(word), isTrue, reason: word);
+    }
+    for (final word in const [
+      'ex_crunch_floor',
+      'ex_cable_kneeling_crunch',
+      'ex_trunk_rotation',
+      'ex_runners_stretch',
+      'incline_treadmill_walk',
+    ]) {
+      expect(containsRunningWord(word), isFalse, reason: word);
+    }
+    for (final slug in const [
+      ...runSlugs,
+      'ex_cable_kneeling_crunch',
+      'ex_smith_sprint_lunge',
+    ]) {
+      expect(riskTagsForSlug(slug), contains('knee_stress'), reason: slug);
+    }
+    for (final slug in const [
+      'ex_crunch_floor',
+      'incline_treadmill_walk',
+      'custom_trunk_twist',
+    ]) {
+      expect(
+        riskTagsForSlug(slug),
+        isNot(contains('knee_stress')),
+        reason: slug,
+      );
+    }
+    final running = WorkoutExercise.fromJson({
+      'exercise_slug': 'custom',
+      'name': '户外跑步',
+    });
+    expect(
+      isExerciseBlocked(running, blockedTags: const {'knee_stress'}),
+      isTrue,
+    );
+  });
+
+  test('avoiding running keeps crunches in gym and home plans', () async {
+    const memory = CoachMemory(
+      id: 'no_run',
+      type: MemoryType.preference,
+      content: '不喜欢跑步',
+      source: 'user',
+      confidence: 1,
+      status: 'confirmed',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    );
+    const frequent = {
+      'ex_crunch_floor',
+      'ex_run',
+      'ex_short_stride_run',
+      'ex_run_equipment',
+    };
+    void checkPicks(Iterable<String> slugs) {
+      expect(slugs, contains('ex_crunch_floor'));
+      expect(slugs.where(containsRunningWord), isEmpty);
+    }
+
+    for (final home in [true, false]) {
+      checkPicks(
+        selectCandidateExerciseSlugs(
+          avoidedAreas: const {},
+          constraints: const {},
+          preferences: const ['不喜欢跑步'],
+          wantedFocus: const ['core', 'cardio'],
+          avoidedFocus: const [],
+          frequentSlugs: frequent,
+          homeOnly: home,
+        ),
+      );
+      final result = await const LocalWorkoutPlanner().generate(
+        WorkoutPlanningContext(
+          profile: UserProfile(defaultEnvironment: home ? '居家训练' : '商业健身房'),
+          parsedCheckIn: CheckInParser.parse(
+            home ? '今天练全身 40 分钟' : '40 分钟力量加有氧',
+          ),
+          daysSinceLastWorkout: 1,
+          memories: const [memory],
+          capabilities: const {},
+          muscleStates: const [
+            MuscleState(
+              muscleGroup: '核心',
+              effectiveSets14d: 0,
+              effectiveSets30d: 0,
+              priorityScore: 100,
+            ),
+          ],
+          frequentSlugs: frequent,
+          dislikedSlugs: const {'incline_treadmill_walk'},
+        ),
+      );
+      final exercises = (result as WorkoutPlanResult).plan.exercises;
+      checkPicks(exercises.map((e) => e.slug));
+      if (home) expectHomeExercises(exercises.map((e) => e.slug));
+      if (!home) expect(exercises.any((e) => e.isCardio), isTrue);
+    }
+  });
 }
