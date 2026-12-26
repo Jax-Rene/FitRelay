@@ -111,6 +111,11 @@ jobs:
             --build-number="$GITHUB_RUN_NUMBER" \
             --dart-define=API_BASE_URL="$API_BASE_URL"
 
+      - name: Run Android unit tests
+        run: |
+          cd android
+          bash ./gradlew :app:testDebugUnitTest --tests ai.suilian.suilian_ai.UpdateApkVerifierTest
+
       - name: Upload release APKs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
