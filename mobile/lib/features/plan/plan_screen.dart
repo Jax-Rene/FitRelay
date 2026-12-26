@@ -152,11 +152,16 @@ class _PlanScreenState extends State<PlanScreen> {
       final prefs = await _store.loadExercisePreferences();
       final memories = await _store.confirmedMemories();
       if (!mounted || !identical(_plan, initial)) return;
-      final blocked = normalizeAreaToRiskTags([
-        profile.limitation,
-        for (final m in memories)
-          if (m.type == MemoryType.constraint) m.content,
-      ]);
+      final constraints = collectProfileConstraints(profile, memories);
+      if (hasAvoidCardioInConstraints(constraints)) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('已按训练限制排除有氧。可在「我的」中查看档案和教练记忆。')),
+          );
+        return;
+      }
+      final blocked = normalizeAreaToRiskTags(constraints);
       if (prefs.dislikedSlugs.contains(slug) ||
           blocked.intersection(riskTagsForSlug(slug)).isNotEmpty) {
         ScaffoldMessenger.of(

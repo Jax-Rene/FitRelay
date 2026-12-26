@@ -25,9 +25,14 @@ WorkoutPlan _cacheRoundtrip(WorkoutPlan plan) => WorkoutPlan.fromJson(
 );
 
 class _FakeMemoryStore extends FitRelayStore {
-  _FakeMemoryStore(this._memories);
+  _FakeMemoryStore(this._memories, {this._profile});
 
   final List<CoachMemory> _memories;
+  final UserProfile? _profile;
+
+  @override
+  Future<UserProfile> loadProfile() async =>
+      _profile ?? await super.loadProfile();
 
   @override
   Future<List<CoachMemory>> confirmedMemories() async =>
@@ -1223,4 +1228,272 @@ void main() {
       },
     );
   });
+
+  group(
+    'Confirmed avoid-cardio constraints vs preferences and unconfirmed memories',
+    () {
+      CoachMemory mem(
+        String id,
+        MemoryType type,
+        String content, {
+        String status = 'confirmed',
+      }) => CoachMemory(
+        id: id,
+        type: type,
+        content: content,
+        source: 'chat',
+        confidence: 0.9,
+        status: status,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      WorkoutExercise cardioItem(String id) => WorkoutExercise(
+        itemId: id,
+        slug: 'incline_treadmill_walk',
+        name: '跑步机快走',
+        blockType: 'cardio',
+        sets: 1,
+        repsMin: 10,
+        repsMax: 10,
+        targetDurationSeconds: 600,
+        restSeconds: 0,
+        loadKg: 0,
+        cue: '快走',
+      );
+
+      test(
+        'LocalWorkoutPlanner separates confirmed constraints from preferences/unconfirmed memories and keeps completed items',
+        () async {
+          final confirmedC = [mem('c1', MemoryType.constraint, '不能做有氧')];
+          final unconfirmedC = [
+            mem('c2', MemoryType.constraint, '不能做有氧', status: 'suggested'),
+          ];
+          final confirmedP = [mem('p1', MemoryType.preference, '不要有氧')];
+          final limitedProfile = UserProfile(limitation: '不能做有氧');
+
+          Future<WorkoutPlan> gen(UserProfile p, List<CoachMemory> m) async =>
+              (await planner.generate(
+                        WorkoutPlanningContext(
+                          profile: p,
+                          parsedCheckIn: CheckInParser.parse('今天 40 分钟，力量加有氧'),
+                          memories: m,
+                          capabilities: const {},
+                          muscleStates: const [],
+                        ),
+                      )
+                      as WorkoutPlanResult)
+                  .plan;
+
+          for (final blocked in [
+            await gen(UserProfile(), confirmedC),
+            await gen(limitedProfile, const []),
+          ]) {
+            expect(blocked.exercises.any((e) => e.isCardio), isFalse);
+            expect(blocked.sessionAvoidedFocus, isEmpty);
+          }
+          expect(
+            (await gen(
+              UserProfile(),
+              confirmedP,
+            )).exercises.any((e) => e.isCardio),
+            isTrue,
+          );
+          expect(
+            (await gen(
+              UserProfile(),
+              unconfirmedC,
+            )).exercises.any((e) => e.isCardio),
+            isTrue,
+          );
+
+          final planWithDoneCardio = _sampleThreeExercisePlan().copyWith(
+            exercises: [
+              cardioItem('item_1'),
+              cardioItem('item_2'),
+              _sampleThreeExercisePlan().exercises[2],
+            ],
+          );
+          final adjBlocked = await planner.adjust(
+            planWithDoneCardio,
+            const WorkoutAdjustmentRequest(
+              type: 'free_text',
+              rawText: '今天加点有氧',
+            ),
+            completedExerciseIndices: const {0},
+            constraints: const {'不能做有氧'},
+          );
+          expect(adjBlocked.exercises.first.itemId, 'item_1');
+          expect(adjBlocked.exercises.first.isCardio, isTrue);
+          expect(
+            adjBlocked.exercises.sublist(1).any((e) => e.isCardio),
+            isFalse,
+          );
+          expect(adjBlocked.sessionAvoidedFocus, isEmpty);
+
+          final adjPref = await planner.adjust(
+            planWithDoneCardio,
+            const WorkoutAdjustmentRequest(
+              type: 'free_text',
+              rawText: '今天加点有氧',
+              avoidCardio: true,
+            ),
+            completedExerciseIndices: const {0},
+          );
+          expect(adjPref.exercises.sublist(1).any((e) => e.isCardio), isTrue);
+        },
+      );
+
+      test(
+        'ApiClient enforces confirmed avoid-cardio constraints past 30-item cap across generate/adjust without residue',
+        () async {
+          SharedPreferences.setMockInitialValues({});
+          final requests = <Map<String, dynamic>>[];
+          final cloudExercises = [
+            _sampleThreeExercisePlan().exercises[1].toJson(),
+            cardioItem('item_2').toJson(),
+          ];
+          MockClient buildClient() => MockClient((request) async {
+            if (request.url.path == '/v1/installations') {
+              return _jsonResponse({
+                'installation_id': 'inst_c_cardio',
+                'access_token': 'token_c_cardio_1234567890123456',
+              }, 201);
+            }
+            requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+            return _jsonResponse({
+              'result_type': 'workout_plan',
+              'request_id': 'req_c_cardio',
+              'source': 'ai',
+              'plan': {
+                'plan_id': 'p_c_cardio',
+                'title': '今日训练',
+                'goal_summary': '全身',
+                'coach_message': '稳定',
+                'estimated_minutes': 30,
+                'exercises': cloudExercises,
+              },
+            });
+          });
+
+          final memories = <CoachMemory>[
+            for (var i = 1; i <= 30; i++)
+              mem('c_pad_$i', MemoryType.constraint, '注意热身_$i'),
+            mem('c_no_cardio', MemoryType.constraint, '不能做有氧'),
+            mem('p_keep', MemoryType.preference, '喜欢哑铃'),
+          ];
+          final store = _FakeMemoryStore(memories);
+          final api = ApiClient(
+            store: store,
+            baseUrl: 'https://fit.test',
+            client: buildClient(),
+          );
+          await api.loginWithApiKey('ACCOUNT-CONSTRAINT-CARDIO');
+          await store.toggleFrequentExercise('incline_treadmill_walk');
+
+          final genRes =
+              (await api.generatePlanResult('今天 40 分钟，不练腿，力量加有氧')
+                      as WorkoutPlanResult)
+                  .plan;
+          final genCheckIn = requests.last['checkin'] as Map<String, dynamic>;
+          expect(genCheckIn['wanted_focus'], ['full_body']);
+          expect(
+            genCheckIn['avoided_focus'],
+            unorderedEquals(['legs', 'cardio']),
+          );
+          expect(
+            (requests.last['available_exercise_slugs'] as List<dynamic>)
+                .cast<String>()
+                .any(isCardioExercise),
+            isFalse,
+          );
+          expect(
+            ((requests.last['frequent_exercise_slugs'] as List<dynamic>?) ??
+                    const [])
+                .cast<String>()
+                .any(isCardioExercise),
+            isFalse,
+          );
+          expect(
+            (requests.last['profile'] as Map<String, dynamic>)['preferences'],
+            contains('喜欢哑铃'),
+          );
+          expect(genRes.source, 'local_fallback');
+          expect(genRes.exercises.any((e) => e.isCardio), isFalse);
+          expect(genRes.sessionAvoidedFocus, ['legs']);
+          expect(jsonEncode(genRes.toJson()), isNot(contains('不能做有氧')));
+
+          final adjBlocked = await api.adjustPlan(
+            _cacheRoundtrip(
+              _sampleThreeExercisePlan().copyWith(
+                sessionAvoidedFocus: const ['legs'],
+                exercises: [cardioItem('item_1'), cardioItem('item_2')],
+              ),
+            ),
+            type: 'free_text',
+            rawText: '今天加点有氧',
+            completedItemIds: const ['item_1'],
+          );
+          expect(
+            (requests.last['available_exercise_slugs'] as List<dynamic>)
+                .cast<String>()
+                .any(isCardioExercise),
+            isFalse,
+          );
+          expect(adjBlocked.source, 'local_fallback');
+          expect(adjBlocked.exercises.first.itemId, 'item_1');
+          expect(adjBlocked.exercises.first.isCardio, isTrue);
+          expect(
+            adjBlocked.exercises.sublist(1).any((e) => e.isCardio),
+            isFalse,
+          );
+          expect(adjBlocked.sessionAvoidedFocus, ['legs']);
+
+          // Removing confirmed constraint (or leaving unconfirmed one) restores cardio and keeps same-day legs exclusion.
+          memories
+            ..clear()
+            ..add(
+              mem('c_unc', MemoryType.constraint, '不能做有氧', status: 'suggested'),
+            );
+          final adjCleared = await api.adjustPlan(
+            _cacheRoundtrip(genRes),
+            type: 'free_text',
+            rawText: '今天加点有氧',
+          );
+          expect(adjCleared.source, 'ai');
+          expect(adjCleared.exercises.any((e) => e.isCardio), isTrue);
+          expect(adjCleared.sessionAvoidedFocus, ['legs']);
+
+          final genUnc =
+              (await api.generatePlanResult('今天 40 分钟，力量加有氧')
+                      as WorkoutPlanResult)
+                  .plan;
+          expect(
+            (requests.last['checkin'] as Map<String, dynamic>)['wanted_focus'],
+            ['cardio'],
+          );
+          expect(
+            (requests.last['checkin'] as Map<String, dynamic>)['avoided_focus'],
+            isEmpty,
+          );
+          expect(genUnc.source, 'ai');
+          expect(genUnc.exercises.any((e) => e.isCardio), isTrue);
+
+          final limRes =
+              (await ApiClient(
+                        store: _FakeMemoryStore(
+                          const [],
+                          profile: UserProfile(limitation: '不能做有氧'),
+                        ),
+                        baseUrl: 'https://fit.test',
+                        client: buildClient(),
+                      ).generatePlanResult('今天 40 分钟，力量加有氧')
+                      as WorkoutPlanResult)
+                  .plan;
+          expect(limRes.source, 'local_fallback');
+          expect(limRes.exercises.any((e) => e.isCardio), isFalse);
+        },
+      );
+    },
+  );
 }

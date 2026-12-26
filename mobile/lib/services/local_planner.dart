@@ -73,6 +73,26 @@ bool hasAvoidRunningInPreferences(Iterable<String> preferences) =>
 bool hasAvoidCardioInPreferences(Iterable<String> preferences) =>
     preferences.any(isAvoidCardioPreference);
 
+bool hasAvoidCardioInConstraints(Iterable<String> constraints) =>
+    constraints.any(isAvoidCardioPreference);
+
+/// Collects active training constraints from profile.limitation and confirmed
+/// constraint memories.
+Set<String> collectProfileConstraints(
+  UserProfile profile,
+  Iterable<CoachMemory> memories,
+) {
+  final limitation = profile.limitation.trim();
+  return <String>{
+    if (limitation.isNotEmpty && limitation != '暂无') limitation,
+    for (final memory in memories)
+      if (memory.status == 'confirmed' &&
+          memory.type == MemoryType.constraint &&
+          memory.content.trim().isNotEmpty)
+        memory.content.trim(),
+  };
+}
+
 /// Collects safe preference tokens from profile notes and confirmed preference
 /// memories without exposing raw profile notes to remote AI payloads.
 List<String> collectProfilePreferences(
@@ -245,17 +265,11 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final detrained = (context.daysSinceLastWorkout ?? 0) >= 7;
     final lowEnergy = checkin.energyLevel <= 2;
 
-    final constraints = <String>{
-      if (context.profile.limitation != '暂无' &&
-          context.profile.limitation.isNotEmpty)
-        context.profile.limitation,
-      ...context.memories
-          .where(
-            (m) => m.status == 'confirmed' && m.type == MemoryType.constraint,
-          )
-          .map((m) => m.content),
-      ...checkin.painAreas,
-    };
+    final profileConstraints = collectProfileConstraints(
+      context.profile,
+      context.memories,
+    );
+    final constraints = <String>{...profileConstraints, ...checkin.painAreas};
     final blockedTags = normalizeAreaToRiskTags(constraints);
 
     final preferences = collectProfilePreferences(
@@ -271,14 +285,21 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final sessionAvoidCardio =
         checkin.avoidedFocus.contains('cardio') ||
         isAvoidCardioPreference(checkin.rawText);
+    // Confirmed constraints and profile.limitation cannot be relaxed by
+    // same-day positive cardio requests; only preferences can be overridden.
+    final constraintAvoidsCardio = hasAvoidCardioInConstraints(
+      profileConstraints,
+    );
+    final preferenceAvoidsCardio = hasAvoidCardioInPreferences(preferences);
     final explicitCardio =
-        !sessionAvoidCardio && checkin.wantedFocus.contains('cardio');
-    final profileAvoidsCardio =
-        hasAvoidCardioInPreferences(preferences) ||
-        constraints.any(isAvoidCardioPreference);
+        !sessionAvoidCardio &&
+        !constraintAvoidsCardio &&
+        checkin.wantedFocus.contains('cardio');
     final avoidCardio =
-        sessionAvoidCardio || (profileAvoidsCardio && !explicitCardio);
-    final wantsCardio = explicitCardio || (!avoidCardio && minutes >= 50);
+        sessionAvoidCardio ||
+        constraintAvoidsCardio ||
+        (preferenceAvoidsCardio && !explicitCardio);
+    final wantsCardio = !avoidCardio && (explicitCardio || minutes >= 50);
 
     final sessionAvoidedFocus = normalizeSessionAvoidedFocus([
       ...checkin.avoidedFocus,
@@ -293,7 +314,13 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       ...sessionAvoidedFocus,
       if (avoidCardio) 'cardio',
     ]);
-    final wantedMuscles = normalizeMusclesForAreas(checkin.wantedFocus);
+    final effectiveWantedFocus = avoidCardio
+        ? [
+            for (final item in checkin.wantedFocus)
+              if (item != 'cardio') item,
+          ]
+        : checkin.wantedFocus;
+    final wantedMuscles = normalizeMusclesForAreas(effectiveWantedFocus);
 
     // Order target muscle groups by wanted focus first, then muscle state priority.
     final priorityMap = <String, double>{
@@ -692,13 +719,15 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       ...constraints,
       ...mergedSessionBlockedRiskTags,
     ]);
+    final constraintAvoidsCardio = hasAvoidCardioInConstraints(constraints);
     final explicitCardioInRaw =
         !mergedSessionAvoidedFocus.contains('cardio') &&
+        !constraintAvoidsCardio &&
         (parsedRaw?.wantedFocus.contains('cardio') ?? false);
     final avoidCardio =
         mergedSessionAvoidedFocus.contains('cardio') ||
-        ((adjustment.avoidCardio || constraints.any(isAvoidCardioPreference)) &&
-            !explicitCardioInRaw);
+        constraintAvoidsCardio ||
+        (adjustment.avoidCardio && !explicitCardioInRaw);
     final avoidedMuscles = normalizeMusclesForAreas([
       ...mergedSessionAvoidedFocus,
       if (avoidCardio) 'cardio',

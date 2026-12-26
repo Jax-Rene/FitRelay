@@ -476,28 +476,30 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
     final profileContext = _profileContext(profileModel, memories);
     final homeOnly = isHomeTrainingEnvironment(profileModel.defaultEnvironment);
-    final constraints = (profileContext['constraints'] as List<dynamic>)
-        .map((e) => e.toString())
-        .toSet();
-    final preferences = (profileContext['preferences'] as List<dynamic>)
-        .map((e) => e.toString())
-        .toList();
+    // Compute full untruncated constraints and preferences locally so the
+    // 30-item outbound profileContext cap never drops real safety constraints.
+    final constraints = collectProfileConstraints(profileModel, memories);
+    final preferences = collectProfilePreferences(profileModel, memories);
     final sessionAvoidRunning = isAvoidRunningPreference(parsed.rawText);
     final avoidRunning =
         hasAvoidRunningInPreferences(preferences) || sessionAvoidRunning;
-    final explicitCardio =
-        !parsed.avoidedFocus.contains('cardio') &&
-        parsed.wantedFocus.contains('cardio');
-    final profileAvoidsCardio =
-        hasAvoidCardioInPreferences(preferences) ||
-        constraints.any(isAvoidCardioPreference);
-    final effectiveAvoidCardio =
+    final sessionAvoidCardio =
         parsed.avoidedFocus.contains('cardio') ||
-        (profileAvoidsCardio && !explicitCardio);
-    final effectivePreferences = explicitCardio && profileAvoidsCardio
+        isAvoidCardioPreference(parsed.rawText);
+    final constraintAvoidsCardio = hasAvoidCardioInConstraints(constraints);
+    final preferenceAvoidsCardio = hasAvoidCardioInPreferences(preferences);
+    final explicitCardio =
+        !sessionAvoidCardio &&
+        !constraintAvoidsCardio &&
+        parsed.wantedFocus.contains('cardio');
+    final effectiveAvoidCardio =
+        sessionAvoidCardio ||
+        constraintAvoidsCardio ||
+        (preferenceAvoidsCardio && !explicitCardio);
+    final effectivePreferences = explicitCardio && preferenceAvoidsCardio
         ? preferences.where((p) => !isAvoidCardioPreference(p)).toList()
         : preferences;
-    if (explicitCardio && profileAvoidsCardio) {
+    if (explicitCardio && preferenceAvoidsCardio) {
       profileContext['preferences'] =
           (effectivePreferences.isEmpty
                   ? ['balanced_full_body']
@@ -509,9 +511,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         avoidRunning && !effectivePreferences.contains('avoid_running')
         ? [...effectivePreferences, 'avoid_running']
         : effectivePreferences;
-    final sessionAvoidedFocus = normalizeSessionAvoidedFocus(
-      parsed.avoidedFocus,
-    );
+    final sessionAvoidedFocus = normalizeSessionAvoidedFocus([
+      ...parsed.avoidedFocus,
+      if (sessionAvoidCardio) 'cardio',
+    ]);
     final sessionBlockedRiskTags = normalizeSessionBlockedRiskTags(
       parsed.painAreas,
     );
@@ -523,6 +526,16 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       if (effectiveAvoidCardio && !sessionAvoidedFocus.contains('cardio'))
         'cardio',
     ];
+    var outboundCheckIn = parsed;
+    if (constraintAvoidsCardio) {
+      final wanted = parsed.wantedFocus
+          .where((area) => area != 'cardio')
+          .toList();
+      outboundCheckIn = parsed.copyWith(
+        wantedFocus: wanted.isEmpty ? const ['full_body'] : wanted,
+        avoidedFocus: {...parsed.avoidedFocus, 'cardio'}.toList(),
+      );
+    }
     final blockedTags = normalizeAreaToRiskTags([
       ...constraints,
       ...sessionBlockedRiskTags,
@@ -544,7 +557,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       avoidedAreas: parsed.painAreas.toSet(),
       constraints: constraints,
       preferences: candidatePreferences,
-      wantedFocus: parsed.wantedFocus,
+      wantedFocus: outboundCheckIn.wantedFocus,
       avoidedFocus: effectiveAvoidedFocus,
       frequentSlugs: frequent.toSet(),
       dislikedSlugs: exercisePrefs.dislikedSlugs,
@@ -600,7 +613,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                 'timezone': 'Asia/Shanghai',
                 'catalog_version': 2,
                 'profile': profileContext,
-                'checkin': parsed.toCheckInJson(daysSinceLast),
+                'checkin': outboundCheckIn.toCheckInJson(daysSinceLast),
                 'muscle_states': muscleStates
                     .map((state) => state.toApiJson(now))
                     .toList(),
@@ -941,13 +954,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       ...current.sessionBlockedRiskTags,
       ...thisAvoidedAreas,
     ]);
-    final constraints = <String>{
-      if (profileModel.limitation != '暂无' && profileModel.limitation.isNotEmpty)
-        profileModel.limitation,
-      ...memories
-          .where((m) => m.type == MemoryType.constraint)
-          .map((m) => m.content),
-    };
+    final constraints = collectProfileConstraints(profileModel, memories);
     final blockedTags = normalizeAreaToRiskTags([
       ...constraints,
       ...mergedSessionBlockedRiskTags,
@@ -958,22 +965,24 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         (rawText != null && isAvoidRunningPreference(rawText));
     final avoidRunning =
         hasAvoidRunningInPreferences(preferences) || mergedSessionAvoidRunning;
-    final profileAvoidsCardio =
-        hasAvoidCardioInPreferences(preferences) ||
-        constraints.any(isAvoidCardioPreference);
+    final constraintAvoidsCardio = hasAvoidCardioInConstraints(constraints);
+    final preferenceAvoidsCardio = hasAvoidCardioInPreferences(preferences);
     final explicitCardioInAdjust =
         !mergedSessionAvoidedFocus.contains('cardio') &&
+        !constraintAvoidsCardio &&
         (parsedRaw?.wantedFocus.contains('cardio') ?? false);
     final effectiveAvoidCardio =
         mergedSessionAvoidedFocus.contains('cardio') ||
-        (profileAvoidsCardio && !explicitCardioInAdjust);
+        constraintAvoidsCardio ||
+        (preferenceAvoidsCardio && !explicitCardioInAdjust);
     final effectiveAvoidedFocus = <String>[
       ...mergedSessionAvoidedFocus,
       if (effectiveAvoidCardio && !mergedSessionAvoidedFocus.contains('cardio'))
         'cardio',
     ];
     final avoidedMuscles = normalizeMusclesForAreas(effectiveAvoidedFocus);
-    final effectivePreferences = explicitCardioInAdjust && profileAvoidsCardio
+    final effectivePreferences =
+        explicitCardioInAdjust && preferenceAvoidsCardio
         ? preferences.where((p) => !isAvoidCardioPreference(p)).toList()
         : preferences;
     final candidatePreferences =
@@ -1544,7 +1553,6 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     List<CoachMemory> memories,
   ) {
     final experience = profileModel.experience;
-    final limitation = profileModel.limitation;
     final note = profileModel.spokenIntroduction ?? '';
     final env = profileModel.defaultEnvironment;
     final profilePreferences = collectProfilePreferences(
@@ -1555,12 +1563,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       profilePreferences.add('balanced_full_body');
     }
 
-    final constraints = <String>{
-      if (limitation.isNotEmpty && limitation != '暂无') limitation,
-      for (final memory in memories)
-        if (memory.type == MemoryType.constraint && memory.content.isNotEmpty)
-          memory.content,
-    };
+    final constraints = collectProfileConstraints(profileModel, memories);
 
     return {
       'primary_goal': note.contains('增肌')
