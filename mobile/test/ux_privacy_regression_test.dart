@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -607,17 +608,19 @@ void main() {
         required double textScale,
         required bool reviewOnly,
         required double bottomInset,
+        bool boldText = false,
       }) async {
         await tester.binding.setSurfaceSize(size);
         await tester.pumpWidget(
           MaterialApp(
             key: ValueKey(
-              'summary_footer_${size.width}_${textScale}_${reviewOnly}_$bottomInset',
+              'summary_footer_${size.width}_${textScale}_${reviewOnly}_${bottomInset}_$boldText',
             ),
             theme: AppTheme.dark,
             builder: (context, child) => MediaQuery(
               data: MediaQuery.of(context).copyWith(
                 textScaler: TextScaler.linear(textScale),
+                boldText: boldText,
                 padding: EdgeInsets.only(bottom: bottomInset),
                 viewPadding: EdgeInsets.only(bottom: bottomInset),
               ),
@@ -644,6 +647,7 @@ void main() {
           scale: 1.3,
           inset: 34.0,
           review: true,
+          bold: false,
           stacked: false,
         ),
         (
@@ -651,6 +655,7 @@ void main() {
           scale: 1.3,
           inset: 34.0,
           review: true,
+          bold: false,
           stacked: false,
         ),
         (
@@ -658,6 +663,7 @@ void main() {
           scale: 1.0,
           inset: 0.0,
           review: true,
+          bold: false,
           stacked: false,
         ),
         (
@@ -665,6 +671,7 @@ void main() {
           scale: 1.0,
           inset: 0.0,
           review: false,
+          bold: false,
           stacked: false,
         ),
         (
@@ -672,6 +679,15 @@ void main() {
           scale: 1.3,
           inset: 34.0,
           review: false,
+          bold: false,
+          stacked: null,
+        ),
+        (
+          size: Size(360, 800),
+          scale: 1.3,
+          inset: 34.0,
+          review: false,
+          bold: true,
           stacked: null,
         ),
         (
@@ -679,6 +695,7 @@ void main() {
           scale: 1.8,
           inset: 34.0,
           review: false,
+          bold: false,
           stacked: true,
         ),
       ]) {
@@ -687,11 +704,26 @@ void main() {
           textScale: vp.scale,
           reviewOnly: vp.review,
           bottomInset: vp.inset,
+          boldText: vp.bold,
         );
         expect(tester.takeException(), isNull);
         final primary = vp.review ? '返回' : '完成，回到首页';
         const secondary = '存为课程包';
         expect(tester.widget<Text>(find.text(secondary)).overflow, isNull);
+        if (vp.bold) {
+          expect(
+            MediaQuery.boldTextOf(tester.element(find.text(secondary))),
+            isTrue,
+          );
+          expect(
+            tester
+                .renderObject<RenderParagraph>(find.text(secondary))
+                .text
+                .style
+                ?.fontWeight,
+            FontWeight.bold,
+          );
+        }
         for (final label in [primary, secondary]) {
           expectPhraseOnSingleLine(tester, find.text(label), label);
         }
@@ -781,4 +813,48 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('AppTextStyles.singleLineWidth responds to MediaQuery boldText', (
+    tester,
+  ) async {
+    final boldText = ValueNotifier<bool>(false);
+    addTearDown(boldText.dispose);
+    var builds = 0;
+
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: DefaultTextStyle(
+          style: const TextStyle(fontSize: 14),
+          child: ValueListenableBuilder<bool>(
+            valueListenable: boldText,
+            builder: (context, bold, child) => MediaQuery(
+              data: MediaQueryData(
+                textScaler: const TextScaler.linear(1.3),
+                boldText: bold,
+              ),
+              child: child!,
+            ),
+            child: Builder(
+              builder: (context) {
+                builds++;
+                final width = AppTextStyles.singleLineWidth(
+                  context,
+                  '存为课程包',
+                  const TextStyle(fontSize: 14),
+                );
+                expect(width, greaterThan(0));
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(builds, 1);
+    boldText.value = true;
+    await tester.pump();
+    expect(builds, 2);
+  });
 }
