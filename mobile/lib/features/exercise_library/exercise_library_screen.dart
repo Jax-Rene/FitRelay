@@ -137,7 +137,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
     final filtered = exerciseCatalog.where((entry) {
       final matchesMuscle = _muscle == '全部' || entry.muscle == _muscle;
       final matchesEquipment =
-          _equipment == null || entry.equipment == _equipment;
+          _equipment == null || entry.libraryEquipment == _equipment;
       final matchesCategory = _category == null || entry.category == _category;
       final matchesPref = switch (_prefFilter) {
         'frequent' => _prefs.isFrequent(entry.slug),
@@ -289,7 +289,8 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
                           ...ExerciseEquipment.values
                               .where(
                                 (equipment) => exerciseCatalog.any(
-                                  (entry) => entry.equipment == equipment,
+                                  (entry) =>
+                                      entry.libraryEquipment == equipment,
                                 ),
                               )
                               .map(
@@ -813,7 +814,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
               items: [
                 (value: entry.muscle, label: '目标肌群'),
                 (value: entry.category.label, label: '类型'),
-                (value: entry.equipment.label, label: '器械'),
+                (value: entry.libraryEquipment.label, label: '器械'),
                 (value: entry.level, label: '难度'),
               ],
               valueFontSize: 14,
@@ -1815,7 +1816,7 @@ class _ExerciseCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    '${entry.equipment.label} · ${entry.category.label} · ${entry.level}',
+                    '${entry.libraryEquipment.label} · ${entry.category.label} · ${entry.level}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: context.colors.muted, fontSize: 12),

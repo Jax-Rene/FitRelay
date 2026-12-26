@@ -1242,7 +1242,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       var s = 0;
       if (frequentSlugs.contains(e.slug)) s += 50;
       if (curatedSlugs.contains(e.slug)) s += 35;
-      if (hasChineseDisplayName(e)) s += 25;
+      if (hasPlannerNameBonus(e)) s += 25;
       if (currentEntry != null && e.equipment == currentEntry.equipment) {
         s += 12;
       }
@@ -1393,7 +1393,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         var s = 0;
         if (frequentSlugs.contains(e.slug)) s += 40;
         if (curatedSlugs.contains(e.slug)) s += 30;
-        if (hasChineseDisplayName(e)) s += 24;
+        if (hasPlannerNameBonus(e)) s += 24;
         if (preferMachine && e.equipment == ExerciseEquipment.machine) s += 15;
         if (e.equipment == ExerciseEquipment.machine ||
             e.equipment == ExerciseEquipment.dumbbell ||

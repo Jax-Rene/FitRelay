@@ -215,7 +215,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
             fallbackName: entry.value.exerciseName,
           ),
           loadKg: entry.value.loadKg,
-          effort: entry.value.durationSeconds != null
+          effort: (entry.value.durationSeconds ?? 0) > 0
               ? '· ${formatSetDuration(entry.value.durationSeconds!)}'
               : '× ${entry.value.reps}',
           diffKg: entry.value.loadKg - prev.lastLoadKg,
@@ -1405,7 +1405,7 @@ class _SetLogSection extends StatelessWidget {
                             ? log.reps * 60
                             : null);
                     return Text(
-                      seconds != null
+                      seconds != null && seconds > 0
                           ? log.loadKg > 0
                                 ? '$load kg · ${formatSetDuration(seconds)}$effort'
                                 : '${formatSetDuration(seconds)}$effort'

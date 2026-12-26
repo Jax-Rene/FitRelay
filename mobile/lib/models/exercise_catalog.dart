@@ -77,6 +77,8 @@ class ExerciseCatalogEntry {
   final int repsMax;
   final int restSeconds;
 
+  String get workoutName => _curatedExerciseDisplayNames[slug] ?? name;
+
   String get thumbnailAsset => images.first;
 
   String? get animationAsset =>
@@ -90,6 +92,22 @@ class ExerciseCatalogEntry {
     'ex_weighted_front_plank': 30,
   };
 
+  // Cardio machines classified by bodyweight resistance upstream but shown
+  // and filtered under cardio equipment in the exercise library.
+  static const _cardioMachineSlugs = <String>{
+    'ex_run_equipment',
+    'ex_cycle_cross_trainer',
+    'ex_stationary_bike_walk',
+    'ex_walk_elliptical_cross_trainer',
+    'ex_walking_on_incline_treadmill',
+  };
+
+  // Equipment used for exercise library display, search, and filtering only.
+  ExerciseEquipment get libraryEquipment =>
+      _cardioMachineSlugs.contains(_canonicalDetailAliasSlugs[slug] ?? slug)
+      ? ExerciseEquipment.cardio
+      : equipment;
+
   bool get hasLoopAnimation => animationAsset != null;
 
   // Editable starting hold duration (seconds) when newly chosen from catalog.
@@ -101,7 +119,7 @@ class ExerciseCatalogEntry {
     return WorkoutExercise(
       itemId: current.itemId,
       slug: slug,
-      name: name,
+      name: workoutName,
       blockType: cardio ? 'cardio' : 'strength',
       sets: cardio
           ? 1
@@ -491,7 +509,7 @@ const _commonChineseNameByKeyword = <String, String>{
   'dumbbell lateral raise': '哑铃侧平举',
   'cable seated row': '坐姿绳索划船',
   'seated cable row': '坐姿绳索划船',
-  'stationary bike walk': '固定单车有氧',
+  'stationary bike walk': '固定单车慢骑',
   'stationary bike': '固定单车有氧',
   'dumbbell alternate biceps curl': '交替哑铃弯举',
   'dumbbell bicep curl': '哑铃二头弯举',
@@ -548,6 +566,7 @@ String? _localizedChineseName(String rawName) {
 const _curatedExerciseDisplayNames = <String, String>{
   'ex_run': '原地跑步',
   'ex_stationary_bike_walk': '固定单车慢骑',
+  'ex_stationary_bike_run_v_3': '固定单车有氧',
   'ex_run_equipment': '跑步机跑步',
   'ex_short_stride_run': '小步跑',
   'ex_cycle_cross_trainer': '交叉训练单车',
@@ -576,10 +595,14 @@ const _curatedExerciseSearchAliases = <String, List<String>>{
   ],
 };
 
-bool hasChineseDisplayName(ExerciseCatalogEntry entry) =>
+// Newly translated search results should not alter plan selection scores.
+bool hasPlannerNameBonus(ExerciseCatalogEntry entry) =>
     isHomeBodyweightExerciseSlug(entry.slug) ||
-    _curatedExerciseDisplayNames.containsKey(entry.slug) ||
     _localizedChineseName(entry.name) != null;
+
+bool hasChineseDisplayName(ExerciseCatalogEntry entry) =>
+    _curatedExerciseDisplayNames.containsKey(entry.slug) ||
+    hasPlannerNameBonus(entry);
 
 String exerciseDisplayNameForEntry(ExerciseCatalogEntry entry) =>
     _homeBodyweightExerciseNames[entry.slug] ??
@@ -598,7 +621,7 @@ bool matchesExerciseSearchQuery(ExerciseCatalogEntry entry, String rawQuery) {
       entry.sourceId.toLowerCase().contains(query) ||
       entry.targetMuscle.toLowerCase().contains(query) ||
       entry.muscle.toLowerCase().contains(query) ||
-      entry.equipment.label.toLowerCase().contains(query) ||
+      entry.libraryEquipment.label.toLowerCase().contains(query) ||
       entry.category.label.toLowerCase().contains(query)) {
     return true;
   }
@@ -636,8 +659,15 @@ final _runningWordPattern = RegExp(
 
 // Match standalone run/runs/running tokens across slug separators so words
 // like "crunch" or "trunk" are not misclassified as running exercises.
-bool containsRunningWord(String rawText) =>
-    _runningWordPattern.hasMatch(rawText.toLowerCase());
+bool containsRunningWord(String rawText) {
+  final text = rawText.trim().toLowerCase();
+  // The catalog uses "run" to identify a variant of a stationary bike.
+  if (text == 'ex_stationary_bike_run_v_3' ||
+      text == 'stationary bike run v. 3') {
+    return false;
+  }
+  return _runningWordPattern.hasMatch(text);
+}
 
 Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
   final text = rawText.toLowerCase();
@@ -672,7 +702,8 @@ Set<String> _riskTagsForText(String rawText, {ExerciseCategory? category}) {
       normalized.contains('hamstring curl') ||
       normalized.contains('leg press') ||
       text.contains('jump') ||
-      containsRunningWord(text) ||
+      // Movement preferences must never relax the existing safety filter.
+      _runningWordPattern.hasMatch(text) ||
       text.contains('sprint') ||
       text.contains('step_up') ||
       text.contains('step-up') ||
@@ -867,7 +898,7 @@ List<String> selectCandidateExerciseSlugs({
     var s = 0;
     if (frequentSlugs.contains(entry.slug)) s += 40;
     if (curatedSlugs.contains(entry.slug)) s += 30;
-    if (hasChineseDisplayName(entry)) s += 22;
+    if (hasPlannerNameBonus(entry)) s += 22;
     if (preferMachine && entry.equipment == ExerciseEquipment.machine) s += 15;
     if (!preferMachine &&
         (entry.equipment == ExerciseEquipment.machine ||

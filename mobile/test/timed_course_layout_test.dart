@@ -72,4 +72,149 @@ void main() {
       },
     );
   }
+
+  test(
+    'formatCoursePackExerciseSummary formats timed holds, cardio, and strength entries',
+    () {
+      expect(
+        formatCoursePackExerciseSummary(
+          const WorkoutExercise(
+            itemId: 'a',
+            slug: 'ex_weighted_front_plank',
+            name: '负重平板支撑',
+            sets: 4,
+            loadKg: 10,
+            repsMin: 12,
+            repsMax: 12,
+            targetDurationSeconds: 30,
+            restSeconds: 60,
+            cue: '',
+          ),
+        ),
+        '4 组 × 30 秒 · 10 kg',
+      );
+      expect(
+        formatCoursePackExerciseSummary(
+          const WorkoutExercise(
+            itemId: 'b',
+            slug: 'ex_bodyweight_incline_side_plank',
+            name: '上斜侧平板支撑',
+            sets: 4,
+            loadKg: 0,
+            repsMin: 12,
+            repsMax: 12,
+            targetDurationSeconds: 30,
+            restSeconds: 60,
+            cue: '',
+          ),
+        ),
+        '4 组 × 30 秒',
+      );
+      expect(
+        formatCoursePackExerciseSummary(
+          const WorkoutExercise(
+            itemId: 'c',
+            slug: 'ex_bodyweight_incline_side_plank',
+            name: '上斜侧平板支撑',
+            sets: 1,
+            loadKg: 0,
+            repsMin: 12,
+            repsMax: 12,
+            targetDurationSeconds: 30,
+            restSeconds: 60,
+            cue: '',
+          ),
+        ),
+        '30 秒',
+      );
+      expect(
+        formatCoursePackExerciseSummary(
+          const WorkoutExercise(
+            itemId: 'd',
+            slug: 'ex_run',
+            name: '原地跑步',
+            blockType: 'cardio',
+            sets: 1,
+            loadKg: 10,
+            repsMin: 15,
+            repsMax: 15,
+            targetDurationSeconds: 900,
+            restSeconds: 0,
+            cue: '',
+          ),
+        ),
+        '15 分钟',
+      );
+      expect(
+        formatCoursePackExerciseSummary(
+          const WorkoutExercise(
+            itemId: 'e',
+            slug: 'ex_run',
+            name: '原地跑步',
+            blockType: 'cardio',
+            sets: 3,
+            loadKg: 10,
+            repsMin: 2,
+            repsMax: 2,
+            targetDurationSeconds: 90,
+            restSeconds: 30,
+            cue: '',
+          ),
+        ),
+        '3 组 × 1 分 30 秒',
+      );
+      expect(
+        formatCoursePackExerciseSummary(
+          const WorkoutExercise(
+            itemId: 'f',
+            slug: 'leg_press',
+            name: '腿举',
+            sets: 4,
+            loadKg: 30,
+            repsMin: 12,
+            repsMax: 12,
+            restSeconds: 90,
+            cue: '',
+          ),
+        ),
+        '4 组 × 12 次 · 30 kg',
+      );
+      expect(
+        formatCoursePackExerciseSummary(
+          const WorkoutExercise(
+            itemId: 'g',
+            slug: 'push_up',
+            name: '标准俯卧撑',
+            sets: 4,
+            loadKg: 0,
+            repsMin: 10,
+            repsMax: 12,
+            restSeconds: 75,
+            cue: '',
+          ),
+        ),
+        '4 组 × 10–12 次',
+      );
+    },
+  );
+
+  testWidgets('new course sheet instructions cover timed and regular moves', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = FitRelayStore();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: CoursePacksScreen(store: store),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('新建 +'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('从动作库添加动作。计时动作按时长记录，其他动作会带入常用重量和组数。'), findsOneWidget);
+    expect(find.textContaining('4 组 × 12 次'), findsNothing);
+  });
 }

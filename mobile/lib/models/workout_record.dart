@@ -240,6 +240,7 @@ class ActiveWorkoutSession {
     required this.updatedAtMs,
     this.restEndsAtMs,
     this.setTimer,
+    this.customCardioSlugs = const {},
   });
 
   final String sessionId;
@@ -260,6 +261,9 @@ class ActiveWorkoutSession {
   final List<int> skippedExerciseIndices;
   final int? restEndsAtMs;
   final SetTimer? setTimer;
+  // Session-local metadata for logged cardio outside the bundled catalog.
+  // A replaced slot can no longer provide the former exercise's type.
+  final Set<String> customCardioSlugs;
   final int updatedAtMs;
 
   int get completedSets => completedSetLogs.length;
@@ -296,6 +300,7 @@ class ActiveWorkoutSession {
     skippedExerciseIndices:
         skippedExerciseIndices ?? this.skippedExerciseIndices,
     restEndsAtMs: clearRestEndsAt ? null : (restEndsAtMs ?? this.restEndsAtMs),
+    customCardioSlugs: customCardioSlugs,
     setTimer: clearSetTimer ? null : (setTimer ?? this.setTimer),
     updatedAtMs: updatedAtMs ?? DateTime.now().millisecondsSinceEpoch,
   );
@@ -325,6 +330,8 @@ class ActiveWorkoutSession {
     'skipped_exercise_indices': skippedExerciseIndices,
     if (restEndsAtMs != null) 'rest_ends_at_ms': restEndsAtMs,
     if (setTimer != null) 'set_timer': setTimer!.toJson(),
+    if (customCardioSlugs.isNotEmpty)
+      'custom_cardio_slugs': customCardioSlugs.toList(),
     'updated_at_ms': updatedAtMs,
   };
 
@@ -391,6 +398,11 @@ class ActiveWorkoutSession {
               .toList(),
       restEndsAtMs: (json['rest_ends_at_ms'] as num?)?.toInt(),
       setTimer: SetTimer.tryParse(json['set_timer']),
+      customCardioSlugs: switch (json['custom_cardio_slugs']) {
+        final List<dynamic> values =>
+          values.whereType<String>().where((s) => s.isNotEmpty).toSet(),
+        _ => const <String>{},
+      },
       updatedAtMs:
           (json['updated_at_ms'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,

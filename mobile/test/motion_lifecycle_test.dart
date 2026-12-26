@@ -60,10 +60,12 @@ void main() {
         tester,
         mountedFinders: [
           find.byType(CompletionSparkBurst),
+          find.byType(CompletionFeedbackButton),
           find.byType(ErrorShake),
         ],
         page: const Column(
           children: [
+            CompletionFeedbackButton(label: '记录', onPressed: null),
             CompletionSparkBurst(
               playOnMount: true,
               color: Colors.orange,

@@ -500,7 +500,7 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: Text(
-                  '点击右侧「添加动作」从动作库挑选训练内容，将自动带出常用重量与默认 4 组 × 12 次。',
+                  '从动作库添加动作。计时动作按时长记录，其他动作会带入常用重量和组数。',
                   style: TextStyle(
                     color: context.colors.muted,
                     fontSize: 12.5,
@@ -532,14 +532,9 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
                               ),
                             ),
                             Text(
-                              _selectedExercises[i].isTimed
-                                  ? formatSetDuration(
-                                      _selectedExercises[i].timedSeconds(
-                                        _selectedExercises[i].initialReps,
-                                      ),
-                                    )
-                                  : '${_selectedExercises[i].sets} 组 × ${_selectedExercises[i].repsLabel}'
-                                        '${_selectedExercises[i].loadKg > 0 ? ' · ${_fmtPackWeight(_selectedExercises[i].loadKg)} kg' : ''}',
+                              formatCoursePackExerciseSummary(
+                                _selectedExercises[i],
+                              ),
                               style: TextStyle(
                                 fontSize: 12,
                                 color: context.colors.muted,
@@ -1126,6 +1121,23 @@ class _CoursePackRow extends StatelessWidget {
       ),
     );
   }
+}
+
+// Formats compact set/duration/load summary for selected course pack rows.
+String formatCoursePackExerciseSummary(WorkoutExercise exercise) {
+  final loadSuffix = !exercise.isCardio && exercise.loadKg > 0
+      ? ' · ${_fmtPackWeight(exercise.loadKg)} kg'
+      : '';
+  if (exercise.isTimed) {
+    final duration = formatSetDuration(
+      exercise.timedSeconds(exercise.initialReps),
+    );
+    final base = exercise.sets > 1
+        ? '${exercise.sets} 组 × $duration'
+        : duration;
+    return '$base$loadSuffix';
+  }
+  return '${exercise.sets} 组 × ${exercise.repsLabel}$loadSuffix';
 }
 
 String _fmtPackWeight(double value) =>

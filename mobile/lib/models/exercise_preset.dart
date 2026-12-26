@@ -139,7 +139,7 @@ WorkoutExercise buildExerciseFromCatalog(
     return WorkoutExercise(
       itemId: itemId,
       slug: entry.slug,
-      name: entry.name,
+      name: entry.workoutName,
       blockType: 'cardio',
       sets: 1,
       repsMin: 15,
@@ -177,7 +177,7 @@ WorkoutExercise buildExerciseFromCatalog(
   return WorkoutExercise(
     itemId: itemId,
     slug: entry.slug,
-    name: entry.name,
+    name: entry.workoutName,
     blockType: 'strength',
     sets: sets,
     repsMin: defaultStrengthReps,

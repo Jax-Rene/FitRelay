@@ -136,8 +136,20 @@ class AccountPreferences {
 
   static final _epochNotifier = ValueNotifier<int>(0);
   static int get _sessionEpoch => _epochNotifier.value;
-  static int _advanceEpoch() => ++_epochNotifier.value;
-  static int _transitionDepth = 0;
+  static int _nextTransitionId = 0;
+  static final Set<int> _currentEpochTransitions = <int>{};
+
+  static int _advanceEpoch(int transitionId) {
+    final nextEpoch = _sessionEpoch + 1;
+    // Evict transitions from older epochs before notifying listeners so stale
+    // async work cannot keep the new epoch blocked after its own transition
+    // finishes, while keeping the new epoch fail-closed for its owner.
+    _currentEpochTransitions
+      ..clear()
+      ..add(transitionId);
+    _epochNotifier.value = nextEpoch;
+    return nextEpoch;
+  }
 
   /// Invalidate in-memory sessions and native alarms before asynchronous I/O.
   static ValueListenable<int> get epochChanges => _epochNotifier;
@@ -147,15 +159,19 @@ class AccountPreferences {
   /// Monotonic counter incremented on logout and account switches.
   static int get currentEpoch => _sessionEpoch;
 
-  /// Whether a login, restore, or sign-out is updating persisted scope state.
-  static bool get isTransitioning => _transitionDepth > 0;
+  /// Whether a login, restore, or sign-out is updating persisted scope state
+  /// for the current session epoch.
+  static bool get isTransitioning => _currentEpochTransitions.isNotEmpty;
 
-  static Future<T> _runTransition<T>(Future<T> Function() action) async {
-    _transitionDepth++;
+  static Future<T> _runTransition<T>(
+    Future<T> Function(int transitionId) action,
+  ) async {
+    final transitionId = ++_nextTransitionId;
+    _currentEpochTransitions.add(transitionId);
     try {
-      return await action();
+      return await action(transitionId);
     } finally {
-      _transitionDepth--;
+      _currentEpochTransitions.remove(transitionId);
     }
   }
 
@@ -234,12 +250,17 @@ class AccountPreferences {
     String? expectedOrigin,
     String? defaultOrigin,
     CredentialStore? credentialStore,
-  }) => _runTransition(() async {
+  }) => _runTransition((transitionId) async {
     final entryEpoch = _sessionEpoch;
     final store = credentialStore ?? CredentialStore.instance;
     final localSessionActive = prefs.getBool('local_session_active') ?? false;
     if (!localSessionActive) {
-      await _finalizeSignedOutRestore(prefs, credentialStore: store);
+      await _finalizeSignedOutRestore(
+        prefs,
+        credentialStore: store,
+        entryEpoch: entryEpoch,
+        transitionId: transitionId,
+      );
       return _signedOutHandle(prefs, _sessionEpoch);
     }
 
@@ -259,7 +280,12 @@ class AccountPreferences {
             (normalizedExpectedOrigin == null ||
                 normalizedExpectedOrigin.isEmpty ||
                 normalizedStoredOrigin != normalizedExpectedOrigin))) {
-      await _finalizeSignedOutRestore(prefs, credentialStore: store);
+      await _finalizeSignedOutRestore(
+        prefs,
+        credentialStore: store,
+        entryEpoch: entryEpoch,
+        transitionId: transitionId,
+      );
       return _signedOutHandle(prefs, _sessionEpoch);
     }
 
@@ -273,13 +299,16 @@ class AccountPreferences {
     if (credential.status == CredentialReadStatus.storageError) {
       // Fail closed to signed-out UI on secure storage plugin failure without
       // crashing startup or wiping/quarantining persisted user data.
+      var epoch = entryEpoch;
       if (_lastManagedAccountId != null ||
           _lastManagedState != _stateSignedOut) {
         _lastManagedAccountId = null;
         _lastManagedState = _stateSignedOut;
-        _advanceEpoch();
+        epoch = _advanceEpoch(transitionId);
       }
-      final epoch = _sessionEpoch;
+      if (epoch != _sessionEpoch) {
+        return _signedOutHandle(prefs, epoch);
+      }
       await prefs.setString(
         AccountIdentity.sessionStatePrefKey,
         _stateSignedOut,
@@ -289,7 +318,12 @@ class AccountPreferences {
 
     final accessToken = credential.token?.trim();
     if (!credential.hasToken || accessToken == null || accessToken.isEmpty) {
-      await _finalizeSignedOutRestore(prefs, credentialStore: store);
+      await _finalizeSignedOutRestore(
+        prefs,
+        credentialStore: store,
+        entryEpoch: entryEpoch,
+        transitionId: transitionId,
+      );
       return _signedOutHandle(prefs, _sessionEpoch);
     }
 
@@ -314,13 +348,16 @@ class AccountPreferences {
       );
     }
 
+    var epoch = entryEpoch;
     if (_lastManagedAccountId != targetId ||
         _lastManagedState != _stateActive) {
       _lastManagedAccountId = targetId;
       _lastManagedState = _stateActive;
-      _advanceEpoch();
+      epoch = _advanceEpoch(transitionId);
     }
-    final epoch = _sessionEpoch;
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
 
     // Only adopt unprefixed legacy keys on an active upgrade where no scoped
     // account had been recorded yet; otherwise quarantine any stray keys.
@@ -416,11 +453,14 @@ class AccountPreferences {
     SharedPreferences prefs, {
     required String origin,
     required String apiKey,
-  }) => _runTransition(() async {
+  }) => _runTransition((transitionId) async {
     final targetId = AccountIdentity.deriveId(origin: origin, apiKey: apiKey);
     _lastManagedAccountId = targetId;
     _lastManagedState = _stateActive;
-    final epoch = _advanceEpoch();
+    final epoch = _advanceEpoch(transitionId);
+    if (epoch != _sessionEpoch) {
+      return _signedOutHandle(prefs, epoch);
+    }
 
     await _quarantineLegacyUnownedData(prefs);
     if (epoch != _sessionEpoch) {
@@ -463,13 +503,16 @@ class AccountPreferences {
   static Future<void> _finalizeSignedOutRestore(
     SharedPreferences prefs, {
     required CredentialStore credentialStore,
+    required int entryEpoch,
+    required int transitionId,
   }) async {
+    var epoch = entryEpoch;
     if (_lastManagedAccountId != null || _lastManagedState != _stateSignedOut) {
       _lastManagedAccountId = null;
       _lastManagedState = _stateSignedOut;
-      _advanceEpoch();
+      epoch = _advanceEpoch(transitionId);
     }
-    final epoch = _sessionEpoch;
+    if (epoch != _sessionEpoch) return;
     await prefs.setBool('local_session_active', false);
     if (epoch != _sessionEpoch) return;
     await prefs.remove('saved_api_key');
@@ -492,10 +535,11 @@ class AccountPreferences {
     SharedPreferences prefs, {
     CredentialStore? credentialStore,
     bool clearCredentials = true,
-  }) => _runTransition(() async {
+  }) => _runTransition((transitionId) async {
     _lastManagedAccountId = null;
     _lastManagedState = _stateSignedOut;
-    final epoch = _advanceEpoch();
+    final epoch = _advanceEpoch(transitionId);
+    if (epoch != _sessionEpoch) return;
     await prefs.setBool('local_session_active', false);
     if (epoch != _sessionEpoch) return;
     await prefs.remove('saved_api_key');

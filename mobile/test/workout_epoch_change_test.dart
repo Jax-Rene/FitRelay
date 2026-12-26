@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +13,7 @@ import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
+import 'package:suilian_ai/services/credential_store.dart';
 import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/services/update_service.dart';
@@ -350,6 +353,180 @@ void main() {
     },
   );
 
+  test(
+    'obsolete restoreSession blocked in readToken does not block login B and cannot overwrite B when released',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(coordinator.resetForTest);
+      final prefs = await SharedPreferences.getInstance();
+      final idA = AccountIdentity.deriveId(
+        origin: origin,
+        apiKey: 'stale-restore-a',
+      );
+      final idB = AccountIdentity.deriveId(
+        origin: origin,
+        apiKey: 'stale-restore-b',
+      );
+
+      final secureStorage = _BlockingSecureStorage();
+      final blockingStore = CredentialStore(storage: secureStorage);
+
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'stale-restore-a',
+      );
+      final handleA = await AccountPreferences.resolve(prefs);
+      expect(await handleA.setString('profile_note', 'from-a'), isTrue);
+      await blockingStore.saveToken(prefs, token: 'token-a', origin: origin);
+
+      final readStarted = Completer<void>();
+      final releaseRead = Completer<void>();
+      addTearDown(() {
+        if (!releaseRead.isCompleted) releaseRead.complete();
+      });
+      secureStorage.readStarted = readStarted;
+      secureStorage.readGate = releaseRead;
+
+      final staleRestoreFuture = AccountPreferences.restoreSession(
+        prefs,
+        expectedOrigin: origin,
+        credentialStore: blockingStore,
+      );
+      await readStarted.future;
+
+      // While restoreSession is still the active epoch transition, resolve
+      // must fail closed.
+      expect(AccountPreferences.isTransitioning, isTrue);
+      expect((await AccountPreferences.resolve(prefs)).isSignedOut, isTrue);
+
+      // Login B supersedes the suspended restore immediately; B must resolve
+      // and accept writes without waiting for the obsolete readToken to finish.
+      final loginB = await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'stale-restore-b',
+      );
+      expect(loginB.isScoped, isTrue);
+      expect(loginB.accountId, idB);
+      expect(AccountPreferences.isTransitioning, isFalse);
+
+      final resolvedB = await AccountPreferences.resolve(prefs);
+      expect(resolvedB.isScoped, isTrue);
+      expect(resolvedB.accountId, idB);
+      expect(resolvedB.isStillActive(), isTrue);
+      expect(await resolvedB.setString('profile_note', 'written-by-b'), isTrue);
+      expect(resolvedB.getString('profile_note'), 'written-by-b');
+      expect(
+        prefs.getString(AccountIdentity.scopedKey(idB, 'profile_note')),
+        'written-by-b',
+      );
+
+      final resolvedBAsync = await AccountPreferences.resolve();
+      expect(resolvedBAsync.isScoped, isTrue);
+      expect(resolvedBAsync.accountId, idB);
+      expect(resolvedBAsync.getString('profile_note'), 'written-by-b');
+
+      // Release the stale restore and verify it fails closed without touching B.
+      releaseRead.complete();
+      final staleRestored = await staleRestoreFuture;
+      expect(staleRestored.mode, AccountStorageMode.signedOut);
+      expect(staleRestored.isScoped, isFalse);
+      expect(staleRestored.isStillActive(), isFalse);
+      expect(
+        await staleRestored.setString('profile_note', 'stale-overwrite'),
+        isFalse,
+      );
+
+      expect(AccountPreferences.isTransitioning, isFalse);
+      expect(prefs.getString(AccountIdentity.activeAccountIdPrefKey), idB);
+      expect(prefs.getString(AccountIdentity.sessionStatePrefKey), 'active');
+      expect(resolvedB.isStillActive(), isTrue);
+      expect(resolvedB.getString('profile_note'), 'written-by-b');
+      final resolvedBAfter = await AccountPreferences.resolve(prefs);
+      expect(resolvedBAfter.isScoped, isTrue);
+      expect(resolvedBAfter.accountId, idB);
+      expect(resolvedBAfter.getString('profile_note'), 'written-by-b');
+      expect(
+        prefs.getString(AccountIdentity.scopedKey(idA, 'profile_note')),
+        'from-a',
+      );
+    },
+  );
+
+  test(
+    'same-epoch restore exiting early cannot release an active login transition',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(coordinator.resetForTest);
+      final prefs = await SharedPreferences.getInstance();
+      final idB = AccountIdentity.deriveId(
+        origin: origin,
+        apiKey: 'same-epoch-b',
+      );
+
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'same-epoch-a',
+      );
+      await prefs.setString(CredentialStore.prefKeyOrigin, origin);
+
+      var loginDone = false;
+      var loginDoneAtRestoreExit = true;
+      bool? transitioningAfterSameEpochRestore;
+      Future<AccountPreferences>? midLoginResolve;
+      Future<void>? sameEpochRestoreDone;
+      var listenerTriggered = false;
+
+      void onLoginEpoch() {
+        if (listenerTriggered) return;
+        listenerTriggered = true;
+        sameEpochRestoreDone =
+            AccountPreferences.restoreSession(
+              prefs,
+              expectedOrigin: origin,
+              credentialStore: _ThrowingCredentialStore(),
+            ).then<void>(
+              (_) {},
+              onError: (Object _) {
+                loginDoneAtRestoreExit = loginDone;
+                transitioningAfterSameEpochRestore =
+                    AccountPreferences.isTransitioning;
+                midLoginResolve = AccountPreferences.resolve(prefs);
+              },
+            );
+      }
+
+      AccountPreferences.epochChanges.addListener(onLoginEpoch);
+      addTearDown(
+        () => AccountPreferences.epochChanges.removeListener(onLoginEpoch),
+      );
+
+      final loginB = await AccountPreferences.activateForLogin(
+        prefs,
+        origin: origin,
+        apiKey: 'same-epoch-b',
+      );
+      loginDone = true;
+      AccountPreferences.epochChanges.removeListener(onLoginEpoch);
+
+      await sameEpochRestoreDone!;
+
+      expect(loginDoneAtRestoreExit, isFalse);
+      expect(transitioningAfterSameEpochRestore, isTrue);
+      expect((await midLoginResolve!).mode, AccountStorageMode.signedOut);
+      expect(AccountPreferences.isTransitioning, isFalse);
+      expect(loginB.isScoped, isTrue);
+      expect(loginB.accountId, idB);
+      final resolvedB = await AccountPreferences.resolve(prefs);
+      expect(resolvedB.isScoped, isTrue);
+      expect(resolvedB.accountId, idB);
+    },
+  );
+
   testWidgets(
     'coordinator epoch reset clears stale weather without mid-transition reads and reloads on store revision',
     (tester) async {
@@ -459,5 +636,46 @@ class _CountingEnvironment implements EnvironmentService {
       humidity: 55,
       updatedAt: DateTime(2026, 7, 24, 12),
     );
+  }
+}
+
+class _BlockingSecureStorage implements SecureKeyValueStorage {
+  final Map<String, String> _values = <String, String>{};
+  Completer<void>? readStarted;
+  Completer<void>? readGate;
+
+  @override
+  Future<String?> read(String key) async {
+    final gate = readGate;
+    if (gate != null) {
+      readGate = null;
+      final started = readStarted;
+      readStarted = null;
+      if (started != null && !started.isCompleted) {
+        started.complete();
+      }
+      await gate.future;
+    }
+    return _values[key];
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _values.remove(key);
+  }
+}
+
+class _ThrowingCredentialStore extends CredentialStore {
+  @override
+  Future<CredentialReadResult> readToken(
+    SharedPreferences prefs, {
+    String? expectedOrigin,
+  }) {
+    throw StateError('simulated restore read failure');
   }
 }

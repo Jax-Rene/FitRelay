@@ -48,10 +48,14 @@ class CompletionFeedbackButton extends StatefulWidget {
 
 class _CompletionFeedbackButtonState extends State<CompletionFeedbackButton>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: widget.duration,
-  );
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: widget.duration);
+  }
+
   bool _animating = false;
   bool _completedHeld = false;
 

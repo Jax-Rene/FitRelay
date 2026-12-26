@@ -12,6 +12,59 @@ import 'package:suilian_ai/theme/app_theme.dart';
 import 'package:suilian_ai/widgets/editorial_widgets.dart';
 
 void main() {
+  for (final seconds in [0, 42]) {
+    testWidgets(
+      'weighted personal record reports only positive durations ($seconds)',
+      (t) async {
+        const key = 'ex_weighted_front_plank';
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'exercise_capabilities_v1',
+          '{"ex_weighted_front_plank":{"exercise_slug":"ex_weighted_front_plank","last_load_kg":5,"last_reps":1,"last_performed_at_ms":500}}',
+        );
+        final history = FitRelayStore();
+        final client = ApiClient(
+          baseUrl: 'https://offline.fitrelay.test',
+          store: history,
+          client: MockClient((_) async => http.Response('{}', 503)),
+        );
+        await t.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: SummaryScreen(
+              store: history,
+              apiClient: client,
+              completedSets: 1,
+              durationSeconds: 87,
+              completedSetsByExercise: const {key: 1},
+              setLogs: [
+                CompletedSetLog(
+                  exerciseSlug: key,
+                  exerciseName: '负重平板支撑',
+                  setIndex: 1,
+                  loadKg: 10,
+                  reps: 1,
+                  durationSeconds: seconds,
+                  completedAtMs: 1700000000000,
+                ),
+              ],
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(find.textContaining('新纪录 · 负重平板支撑 10 kg'), findsOneWidget);
+        if (seconds > 0) {
+          expect(
+            find.textContaining('新纪录 · 负重平板支撑 10 kg · 42 秒'),
+            findsOneWidget,
+          );
+        }
+        expect(find.textContaining('· 0 秒'), findsNothing);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
   late FitRelayStore store;
   late ApiClient apiClient;
 

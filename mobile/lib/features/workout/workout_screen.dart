@@ -309,6 +309,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _repsByExercise = Map<int, int>.from(resume.perExerciseReps);
       _restByExercise = Map<int, int>.from(resume.perExerciseRestSeconds);
       _completedSetLogs = [...resume.completedSetLogs];
+      _explicitCardioSlugs.addAll(resume.customCardioSlugs);
       final savedCounts = resume.completedSetsBySlot;
       _completedSetsBySlot = savedCounts != null
           ? Map<int, int>.from(savedCounts)
@@ -484,6 +485,12 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     skippedExerciseIndices: _skippedIndices.toList(),
     restEndsAtMs: _restActive ? _restEndsAtMs : null,
     setTimer: _setTimer,
+    customCardioSlugs: {
+      for (final log in _completedSetLogs)
+        if (_explicitCardioSlugs.contains(log.exerciseSlug) &&
+            !isCardioExercise(log.exerciseSlug))
+          log.exerciseSlug,
+    },
     updatedAtMs: _nowMs,
   );
 

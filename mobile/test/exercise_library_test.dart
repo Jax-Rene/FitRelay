@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/exercise_library/exercise_library_screen.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
+import 'package:suilian_ai/models/exercise_preset.dart';
+import 'package:suilian_ai/services/local_planner.dart';
 import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/local_store.dart';
@@ -831,6 +833,7 @@ void main() {
         expect(exerciseDisplayNameForEntry(entry), pair.value);
         expect(exerciseDisplayName(pair.key), pair.value);
         expect(hasChineseDisplayName(entry), isTrue);
+        expect(buildExerciseFromCatalog(entry).name, pair.value);
       }
 
       // Curated slugs must not be added to no-equipment home-only allowlist.
@@ -846,6 +849,21 @@ void main() {
         expect(isHomeBodyweightExerciseSlug(slug), isFalse);
       }
 
+      final bike = catalogEntryForSlug('ex_stationary_bike_run_v_3')!;
+      expect(isRunningCatalogEntry(bike), isFalse);
+      expect(isRunningExercise(buildExerciseFromCatalog(bike)), isFalse);
+      expect(
+        isRunningExercise(
+          buildExerciseFromCatalog(bike).copyWith(name: bike.name),
+        ),
+        isFalse,
+      );
+      expect(
+        hasPlannerNameBonus(catalogEntryForSlug('ex_run_equipment')!),
+        isFalse,
+      );
+      expect(hasPlannerNameBonus(bike), isTrue);
+      expect(riskTagsForEntry(bike), contains('knee_stress'));
       // Running risk tags remain unchanged.
       expect(riskTagsForSlug('ex_run'), contains('knee_stress'));
       expect(riskTagsForSlug('ex_run_equipment'), contains('knee_stress'));
@@ -1002,6 +1020,126 @@ void main() {
 
       await pickByQuery('平板', '负重平板支撑');
       expect(selection?.slug, 'ex_weighted_front_plank');
+    },
+  );
+
+  test(
+    'classifies cardio machines under cardio libraryEquipment while keeping ex_run bodyweight',
+    () {
+      final run = catalogEntryForSlug('ex_run')!;
+      expect(run.equipment, ExerciseEquipment.bodyweight);
+      expect(run.libraryEquipment, ExerciseEquipment.bodyweight);
+      expect(matchesExerciseSearchQuery(run, '自重'), isTrue);
+      expect(matchesExerciseSearchQuery(run, '有氧器械'), isFalse);
+
+      final treadmill = catalogEntryForSlug('ex_run_equipment')!;
+      expect(treadmill.equipment, ExerciseEquipment.bodyweight);
+      expect(treadmill.libraryEquipment, ExerciseEquipment.cardio);
+
+      for (final slug in const [
+        'ex_run_equipment',
+        'ex_cycle_cross_trainer',
+        'ex_stationary_bike_walk',
+        'ex_walk_elliptical_cross_trainer',
+        'ex_walking_on_incline_treadmill',
+      ]) {
+        final entry = catalogEntryForSlug(slug)!;
+        expect(entry.libraryEquipment, ExerciseEquipment.cardio);
+        expect(entry.libraryEquipment, isNot(ExerciseEquipment.bodyweight));
+        expect(matchesExerciseSearchQuery(entry, '有氧器械'), isTrue);
+        expect(matchesExerciseSearchQuery(entry, '自重'), isFalse);
+      }
+    },
+  );
+
+  testWidgets(
+    'filters treadmill running under cardio equipment while keeping ex_run bodyweight',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(theme: AppTheme.light, home: const ExerciseLibraryScreen()),
+      );
+      await tester.pumpAndSettle();
+
+      Finder listItem(String text) => find.descendant(
+        of: find.byType(SliverList),
+        matching: find.text(text),
+      );
+
+      await tester.enterText(find.byType(TextField), '跑步');
+      await tester.pumpAndSettle();
+
+      final bodyweightChip = find.widgetWithText(FilterChip, '自重');
+      await tester.ensureVisible(bodyweightChip);
+      await tester.pumpAndSettle();
+      await tester.tap(bodyweightChip);
+      await tester.pumpAndSettle();
+
+      expect(listItem('原地跑步'), findsOneWidget);
+      expect(listItem('跑步机跑步'), findsNothing);
+
+      final cardioEquipChip = find.widgetWithText(FilterChip, '有氧器械');
+      await tester.ensureVisible(cardioEquipChip);
+      await tester.pumpAndSettle();
+      await tester.tap(cardioEquipChip);
+      await tester.pumpAndSettle();
+
+      expect(listItem('跑步机跑步'), findsOneWidget);
+      expect(listItem('跑步机坡度快走'), findsOneWidget);
+      expect(listItem('原地跑步'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(SliverList),
+          matching: find.textContaining('有氧器械 · '),
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(SliverList),
+          matching: find.textContaining('自重 · '),
+        ),
+        findsNothing,
+      );
+    },
+  );
+  testWidgets(
+    'translated running and cycling respect cardio exclusion in the picker',
+    (t) async {
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: const ExerciseLibraryScreen(
+            selectionMode: true,
+            excludeCardio: true,
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      for (final slug in const [
+        'ex_run',
+        'ex_run_equipment',
+        'ex_short_stride_run',
+        'ex_stationary_bike_run_v_3',
+        'ex_stationary_bike_walk',
+        'ex_cycle_cross_trainer',
+        'ex_hands_bike',
+      ]) {
+        final e = catalogEntryForSlug(slug)!;
+        expect(isCardioExercise(slug), isTrue, reason: slug);
+        expect(isCardioCatalogEntry(e), isTrue, reason: slug);
+        await t.enterText(find.byType(TextField), e.sourceId);
+        await t.pumpAndSettle();
+        final name = exerciseDisplayNameForEntry(e);
+        expect(find.byTooltip('选择 $name'), findsNothing);
+        expect(
+          find.byTooltip('$name不可添加：训练限制已排除有氧'),
+          findsOneWidget,
+          reason: slug,
+        );
+      }
     },
   );
 }

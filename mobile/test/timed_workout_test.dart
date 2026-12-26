@@ -59,6 +59,7 @@ void main() {
   Future<void> open(
     WidgetTester tester, {
     String slug = 'ex_stationary_bike_run_v_3',
+    String? blockType,
     int seconds = 90,
     int sets = 1,
     int rest = 0,
@@ -79,6 +80,7 @@ void main() {
             <String, dynamic>{
               'item_id': 'timed',
               'exercise_slug': slug,
+              'block_type': ?blockType,
               'sets': sets,
               'rest_seconds': rest,
               'target_duration_seconds': seconds,
@@ -999,84 +1001,90 @@ void main() {
     },
   );
 
-  testWidgets(
-    'replacing a partially logged multi-set cardio slot still counts original cardio minutes while excluding timed strength',
-    (t) async {
-      await open(
-        t,
-        slug: 'ex_stationary_bike_run_v_3',
-        seconds: 600,
-        sets: 2,
-        rest: 0,
-      );
-      await tap(t, log);
-      await t.pumpAndSettle();
-      final before = (await store.loadActiveSession())!;
-      expect(before.completedSets, 1);
-      expect(before.completedSetLogs.single.durationSeconds, 600);
+  for (final sourceSlug in [
+    'ex_stationary_bike_run_v_3',
+    'custom_rowing_interval',
+  ]) {
+    testWidgets(
+      'replacing a partially logged multi-set cardio slot keeps its minutes after restoring $sourceSlug',
+      (t) async {
+        await open(
+          t,
+          slug: sourceSlug,
+          blockType: 'cardio',
+          seconds: 600,
+          sets: 2,
+          rest: 0,
+        );
+        await tap(t, log);
+        await t.pumpAndSettle();
+        final before = (await store.loadActiveSession())!;
+        expect(before.completedSets, 1);
+        expect(before.completedSetLogs.single.durationSeconds, 600);
 
-      // Simulate slot 0 replaced with strength and slot 1 as timed non-cardio strength.
-      final replacedPlan = before.plan.copyWith(
-        exercises: const [
-          WorkoutExercise(
-            itemId: 'timed',
-            slug: 'leg_press',
-            name: '腿举',
-            blockType: 'strength',
-            sets: 1,
-            repsMin: 12,
-            repsMax: 12,
-            restSeconds: 0,
-            loadKg: 40,
-            cue: '',
-          ),
-          WorkoutExercise(
-            itemId: 'plank_timed',
-            slug: 'ex_weighted_front_plank',
-            name: '负重平板支撑',
-            blockType: 'strength',
-            sets: 1,
-            repsMin: 12,
-            repsMax: 12,
-            targetDurationSeconds: 180,
-            restSeconds: 0,
-            loadKg: 10,
-            cue: '',
-          ),
-        ],
-      );
-      final replaced = before.copyWith(
-        plan: replacedPlan,
-        currentExerciseIndex: 0,
-        perExerciseSetIndex: const {0: 1, 1: 1},
-        completedSetsBySlot: const {},
-        lastLogIndexBySlot: const {},
-        perExerciseLoadKg: const {0: 40, 1: 10},
-        perExerciseReps: const {0: 12, 1: 3},
-        perExerciseRestSeconds: const {0: 0, 1: 0},
-        skippedExerciseIndices: const [],
-      );
-      await store.saveActiveSession(replaced);
+        // Simulate slot 0 replaced with strength and slot 1 as timed non-cardio strength.
+        final replacedPlan = before.plan.copyWith(
+          exercises: const [
+            WorkoutExercise(
+              itemId: 'timed',
+              slug: 'leg_press',
+              name: '腿举',
+              blockType: 'strength',
+              sets: 1,
+              repsMin: 12,
+              repsMax: 12,
+              restSeconds: 0,
+              loadKg: 40,
+              cue: '',
+            ),
+            WorkoutExercise(
+              itemId: 'plank_timed',
+              slug: 'ex_weighted_front_plank',
+              name: '负重平板支撑',
+              blockType: 'strength',
+              sets: 1,
+              repsMin: 12,
+              repsMax: 12,
+              targetDurationSeconds: 180,
+              restSeconds: 0,
+              loadKg: 10,
+              cue: '',
+            ),
+          ],
+        );
+        final replaced = before.copyWith(
+          plan: replacedPlan,
+          currentExerciseIndex: 0,
+          perExerciseSetIndex: const {0: 1, 1: 1},
+          completedSetsBySlot: const {},
+          lastLogIndexBySlot: const {},
+          perExerciseLoadKg: const {0: 40, 1: 10},
+          perExerciseReps: const {0: 12, 1: 3},
+          perExerciseRestSeconds: const {0: 0, 1: 0},
+          skippedExerciseIndices: const [],
+        );
+        await store.saveActiveSession(replaced);
 
-      await t.pumpWidget(const SizedBox.shrink());
-      await t.pumpAndSettle();
-      await open(t, resume: replaced);
-      await tap(t, log);
-      await t.pump(const Duration(milliseconds: 500));
-      await t.pumpAndSettle();
-      await tap(t, log);
-      await t.pumpAndSettle();
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pumpAndSettle();
+        await open(t, resume: (await store.loadActiveSession())!);
+        await tap(t, log);
+        await t.pump(const Duration(milliseconds: 500));
+        await t.pumpAndSettle();
+        await tap(t, log);
+        await t.pumpAndSettle();
 
-      final summary = t.widget<SummaryScreen>(find.byType(SummaryScreen));
-      expect(summary.completedSets, 3);
-      expect(summary.cardioMinutes, 10);
-      expect(summary.setLogs.map((row) => row.exerciseSlug).toList(), [
-        'ex_stationary_bike_run_v_3',
-        'leg_press',
-        'ex_weighted_front_plank',
-      ]);
-    },
-  );
+        final summary = t.widget<SummaryScreen>(find.byType(SummaryScreen));
+        expect(summary.completedSets, 3);
+        expect(summary.cardioMinutes, 10);
+        expect(summary.setLogs.map((row) => row.exerciseSlug).toList(), [
+          sourceSlug,
+          'leg_press',
+          'ex_weighted_front_plank',
+        ]);
+      },
+    );
+  }
 
   testWidgets(
     'cardioMinutes combines explicit non-catalog cardio slugs and replaced catalog cardio logs without counting timed strength',
