@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/course_pack.dart';
+import '../../models/course_pack_filter.dart';
 import '../../models/set_timer.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
@@ -19,6 +21,7 @@ import '../../widgets/motion_widgets.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../plan/plan_screen.dart';
 import '../workout/workout_screen.dart';
+import 'course_import_screen.dart';
 
 const _quickPackNames = ['推胸日', '练背日', '腿臀日', '全身力量', '下班快练'];
 
@@ -235,7 +238,7 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
                 key: const Key('course_pack_name_input'),
                 controller: _controller,
                 autofocus: false,
-                maxLength: 24,
+                maxLength: 60,
                 decoration: InputDecoration(
                   labelText: '课程包名称',
                   hintText: '例如：周三推胸 / 上班族 30 分钟',
@@ -333,7 +336,7 @@ class _RenameCoursePackDialogState extends State<_RenameCoursePackDialog> {
     content: TextField(
       controller: _controller,
       autofocus: true,
-      maxLength: 24,
+      maxLength: 60,
       decoration: const InputDecoration(hintText: '输入新名称'),
     ),
     actions: [
@@ -449,7 +452,7 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
             const SizedBox(height: 12),
             TextField(
               controller: _nameController,
-              maxLength: 24,
+              maxLength: 60,
               decoration: InputDecoration(
                 labelText: '课程包名称',
                 hintText: '例如：胸肩组合 / 周末全身',
@@ -589,9 +592,11 @@ class CoursePacksScreen extends StatefulWidget {
 
 class _CoursePacksScreenState extends State<CoursePacksScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
+  final ScrollController _scrollController = ScrollController();
   List<WorkoutCoursePack> _packs = const [];
   Map<String, ExerciseTrainingPreset> _presets = const {};
   Map<String, ExerciseCapability> _capabilities = const {};
+  CoursePackFilter _filter = CoursePackFilter.empty;
   bool _syncing = false;
   bool _launchingPack = false;
   late final List<WorkoutCoursePack> _starterPacks = buildStarterCoursePacks();
@@ -611,6 +616,7 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
   void dispose() {
     FitRelayStore.revision.removeListener(_load);
     _store.lastSyncSucceeded.removeListener(_onSyncChanged);
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -675,6 +681,103 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
     }
   }
 
+  bool _openingImport = false;
+
+  Future<void> _openImport() async {
+    if (_openingImport || AccountPreferences.isTransitioning) return;
+    final client = widget.apiClient;
+    if (client == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请先连接服务端，再导入课程')));
+      return;
+    }
+    final epoch = AccountPreferences.currentEpoch;
+    _openingImport = true;
+    var pendingSync = false;
+    int? count;
+    try {
+      count = await Navigator.of(context).push<int>(
+        MaterialPageRoute(
+          builder: (_) => CourseImportScreen(
+            client: client,
+            store: _store,
+            onPendingSync: () => pendingSync = true,
+          ),
+        ),
+      );
+    } finally {
+      _openingImport = false;
+    }
+    if (!mounted ||
+        epoch != AccountPreferences.currentEpoch ||
+        count == null ||
+        count < 1) {
+      return;
+    }
+    _resetFilter();
+    await _load();
+    if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已保存 $count 个课程包${pendingSync ? '，部分待同步' : ''}'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Widget _importButton() {
+    final c = context.colors;
+    return Material(
+      color: c.accentSoft,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: c.accentBorder),
+      ),
+      child: InkWell(
+        onTap: _openImport,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          child: Row(
+            children: [
+              Icon(Icons.auto_awesome_rounded, size: 20, color: c.accent),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 3,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'AI 导入',
+                      style: TextStyle(
+                        color: c.text,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                      ),
+                    ),
+                    Text(
+                      '从截图或文字整理课程',
+                      style: TextStyle(color: c.textSecondary, fontSize: 12.5),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: c.textSecondary,
+                size: 20,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openCreatePackSheet() async {
     final created = await showModalBottomSheet<WorkoutCoursePack>(
       context: context,
@@ -703,9 +806,11 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
   Future<void> _showPackMenu(WorkoutCoursePack pack) async {
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: context.colors.panel,
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -850,8 +955,111 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
     );
   }
 
+  void _resetFilter() {
+    if (!_filter.isActive) return;
+    HapticFeedback.selectionClick();
+    setState(() => _filter = CoursePackFilter.empty);
+  }
+
+  Future<void> _pickMuscleFilter(List<WorkoutCoursePack> allPacks) async {
+    HapticFeedback.selectionClick();
+    final muscles = availableCoursePackMuscles(
+      allPacks,
+      includeMuscle: _filter.muscle,
+    );
+    final options = <_FilterOption<String?>>[
+      _FilterOption<String?>(
+        value: null,
+        label: '全部部位',
+        count: _filter.copyWith(clearMuscle: true).apply(allPacks).length,
+        icon: Icons.apps_rounded,
+      ),
+      for (final muscle in muscles)
+        _FilterOption<String?>(
+          value: muscle,
+          label: muscle,
+          count: _filter.copyWith(muscle: muscle).apply(allPacks).length,
+        ),
+    ];
+    final picked = await showModalBottomSheet<_FilterPickResult<String?>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.colors.panel,
+      builder: (_) => _CoursePackFilterSheet<String?>(
+        title: '训练部位',
+        selectedValue: _filter.muscle,
+        options: options,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final nextMuscle = picked.value == _filter.muscle ? null : picked.value;
+    setState(() {
+      _filter = nextMuscle == null
+          ? _filter.copyWith(clearMuscle: true)
+          : _filter.copyWith(muscle: nextMuscle);
+    });
+  }
+
+  Future<void> _pickTypeFilter(List<WorkoutCoursePack> allPacks) async {
+    HapticFeedback.selectionClick();
+    final options = <_FilterOption<CoursePackTypeFilter?>>[
+      _FilterOption<CoursePackTypeFilter?>(
+        value: null,
+        label: '全部类型',
+        subtitle: '显示全部课程包',
+        count: _filter.copyWith(clearType: true).apply(allPacks).length,
+        icon: Icons.apps_rounded,
+      ),
+      for (final type in CoursePackTypeFilter.values)
+        _FilterOption<CoursePackTypeFilter?>(
+          value: type,
+          label: type.label,
+          subtitle: type.description,
+          count: _filter.copyWith(type: type).apply(allPacks).length,
+          icon: _iconForPackType(type),
+        ),
+    ];
+    final picked =
+        await showModalBottomSheet<_FilterPickResult<CoursePackTypeFilter?>>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: context.colors.panel,
+          builder: (_) => _CoursePackFilterSheet<CoursePackTypeFilter?>(
+            title: '训练类型',
+            selectedValue: _filter.type,
+            options: options,
+          ),
+        );
+    if (picked == null || !mounted) return;
+    final nextType = picked.value == _filter.type ? null : picked.value;
+    setState(() {
+      _filter = nextType == null
+          ? _filter.copyWith(clearType: true)
+          : _filter.copyWith(type: nextType);
+    });
+  }
+
+  IconData _iconForPackType(CoursePackTypeFilter type) => switch (type) {
+    CoursePackTypeFilter.strength => Icons.fitness_center_rounded,
+    CoursePackTypeFilter.cardio => Icons.directions_run_rounded,
+    CoursePackTypeFilter.mixed => Icons.layers_rounded,
+    CoursePackTypeFilter.timed => Icons.timer_outlined,
+  };
+
+  double _horizontalPaddingForWidth(double width) {
+    final base = width < 360 ? 14.0 : 20.0;
+    if (width <= coursePackMaxContentWidth) return base;
+    return math.max(base, (width - coursePackMaxContentWidth) / 2);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final allPacks = <WorkoutCoursePack>[..._packs, ..._starterPacks];
+    final visibleMyPacks = _filter.apply(_packs);
+    final visibleStarterPacks = _filter.apply(_starterPacks);
+    final totalMatched = visibleMyPacks.length + visibleStarterPacks.length;
+    final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('课程包'),
@@ -875,117 +1083,143 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
       ),
       body: SafeArea(
         top: false,
-        child: RefreshIndicator(
-          onRefresh: () => _syncNow(),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 32),
-            children: [
-              if (_store.hasRemoteSync) ...[
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _store.lastSyncSucceeded.value
-                            ? Icons.cloud_done_outlined
-                            : Icons.cloud_off_outlined,
-                        size: 14,
-                        color: _store.lastSyncSucceeded.value
-                            ? context.colors.sage
-                            : context.colors.muted,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          _store.lastSyncSucceeded.value
-                              ? '已同步服务端，换机或重装登录同一访问密钥自动恢复'
-                              : '当前离线缓存，联网后自动同步至服务端',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: context.colors.muted,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final contentWidth = constraints.maxWidth;
+            final columns = resolveCoursePackColumns(
+              contentWidth: contentWidth,
+              textScale: textScale,
+            );
+            final horizontalPadding = _horizontalPaddingForWidth(contentWidth);
+            // A section with one item uses a row even on a multi-column screen.
+            final stackedRow = contentWidth < 360 || textScale >= 1.4;
+
+            return RefreshIndicator(
+              onRefresh: () => _syncNow(),
+              child: ListView(
+                key: const PageStorageKey<String>('course_packs_list'),
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPadding,
+                  10,
+                  horizontalPadding,
+                  32,
                 ),
-              ],
-              StaggeredEntrance(
-                index: 0,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    EditorialSectionHeader(
-                      title: '我的课程包',
-                      meta: '${_packs.length} 个',
-                    ),
-                    const SizedBox(height: 8),
-                    Divider(height: 1, color: context.colors.line),
-                    if (_packs.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        child: Text(
-                          '还没有自定义课程包。每次练完可在复盘页保存，或点右上角「新建 +」编排常用训练。',
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 13,
-                            height: 1.5,
+                children: [
+                  if (_store.hasRemoteSync) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _store.lastSyncSucceeded.value
+                                ? Icons.cloud_done_outlined
+                                : Icons.cloud_off_outlined,
+                            size: 14,
+                            color: _store.lastSyncSucceeded.value
+                                ? context.colors.sage
+                                : context.colors.muted,
                           ),
-                        ),
-                      )
-                    else
-                      for (var i = 0; i < _packs.length; i++) ...[
-                        if (i > 0)
-                          Divider(height: 1, color: context.colors.line),
-                        _CoursePackRow(
-                          pack: _packs[i],
-                          onTap: () =>
-                              _launchPack(_packs[i], startImmediately: false),
-                          onStart: _packs[i].exercises.isEmpty
-                              ? null
-                              : () => _launchPack(
-                                  _packs[i],
-                                  startImmediately: true,
-                                ),
-                          onMore: () => _showPackMenu(_packs[i]),
-                        ),
-                      ],
-                    Divider(height: 1, color: context.colors.line),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 26),
-              StaggeredEntrance(
-                index: 1,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const EditorialSectionHeader(title: '常见训练模板', meta: '快速开练'),
-                    const SizedBox(height: 8),
-                    Divider(height: 1, color: context.colors.line),
-                    for (var i = 0; i < _starterPacks.length; i++) ...[
-                      if (i > 0) Divider(height: 1, color: context.colors.line),
-                      _CoursePackRow(
-                        pack: _starterPacks[i],
-                        onTap: () => _launchPack(
-                          _starterPacks[i],
-                          startImmediately: false,
-                        ),
-                        onStart: _starterPacks[i].exercises.isEmpty
-                            ? null
-                            : () => _launchPack(
-                                _starterPacks[i],
-                                startImmediately: true,
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _store.lastSyncSucceeded.value
+                                  ? '已同步云端'
+                                  : '已存本机，联网后自动同步',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: context.colors.muted,
                               ),
-                        onMore: () => _showPackMenu(_starterPacks[i]),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                    Divider(height: 1, color: context.colors.line),
+                    ),
                   ],
-                ),
+                  if (contentWidth >= 800 && textScale < 1.3)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: _CoursePackFilterBar(
+                            filter: _filter,
+                            matchedCount: totalMatched,
+                            totalCount: allPacks.length,
+                            onSelectMuscle: () => _pickMuscleFilter(allPacks),
+                            onSelectType: () => _pickTypeFilter(allPacks),
+                            onReset: _resetFilter,
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        SizedBox(width: 292, child: _importButton()),
+                      ],
+                    )
+                  else ...[
+                    _importButton(),
+                    const SizedBox(height: 12),
+                    _CoursePackFilterBar(
+                      filter: _filter,
+                      matchedCount: totalMatched,
+                      totalCount: allPacks.length,
+                      onSelectMuscle: () => _pickMuscleFilter(allPacks),
+                      onSelectType: () => _pickTypeFilter(allPacks),
+                      onReset: _resetFilter,
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  if (_filter.isActive && totalMatched == 0)
+                    _CoursePackEmptyFilterState(
+                      filter: _filter,
+                      onReset: _resetFilter,
+                    )
+                  else ...[
+                    StaggeredEntrance(
+                      index: 0,
+                      child: _CoursePackSection(
+                        key: const Key('course_pack_my_section'),
+                        title: '我的课程包',
+                        meta: _filter.isActive
+                            ? '${visibleMyPacks.length} / ${_packs.length} 个'
+                            : '${_packs.length} 个',
+                        packs: visibleMyPacks,
+                        columns: columns,
+                        stackedRow: stackedRow,
+                        emptyMessage: _packs.isEmpty
+                            ? '可以导入教练发来的课程截图，也可以从训练复盘中保存。'
+                            : '当前筛选下暂无匹配的我的课程包。',
+                        onTapPack: (pack) =>
+                            _launchPack(pack, startImmediately: false),
+                        onStartPack: (pack) =>
+                            _launchPack(pack, startImmediately: true),
+                        onMorePack: _showPackMenu,
+                      ),
+                    ),
+                    const SizedBox(height: 26),
+                    StaggeredEntrance(
+                      index: 1,
+                      child: _CoursePackSection(
+                        key: const Key('course_pack_starter_section'),
+                        title: '常见训练模板',
+                        meta: _filter.isActive
+                            ? '${visibleStarterPacks.length} / ${_starterPacks.length} 个'
+                            : '快速开练',
+                        packs: visibleStarterPacks,
+                        columns: columns,
+                        stackedRow: stackedRow,
+                        emptyMessage: '当前筛选下暂无匹配的训练模板。',
+                        onTapPack: (pack) =>
+                            _launchPack(pack, startImmediately: false),
+                        onStartPack: (pack) =>
+                            _launchPack(pack, startImmediately: true),
+                        onMorePack: _showPackMenu,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -994,19 +1228,25 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
 
 class _CoursePackRow extends StatelessWidget {
   const _CoursePackRow({
+    super.key,
     required this.pack,
     required this.onTap,
     required this.onStart,
     required this.onMore,
+    this.cardLayout = false,
+    this.stackedRow = false,
   });
 
   final WorkoutCoursePack pack;
   final VoidCallback onTap;
   final VoidCallback? onStart;
   final VoidCallback onMore;
+  final bool cardLayout;
+  final bool stackedRow;
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     final metaParts = [
       '${pack.exercises.length} 个动作',
       if (pack.strengthSets > 0) '${pack.strengthSets} 组',
@@ -1014,109 +1254,665 @@ class _CoursePackRow extends StatelessWidget {
       '约 ${pack.estimatedMinutes} 分钟',
       if (!pack.isBuiltIn && pack.usageCount > 0) '已练 ${pack.usageCount} 次',
     ];
+
+    final infoColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Flexible(
+              child: Text(
+                pack.name,
+                maxLines: (cardLayout || stackedRow) ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w800,
+                  color: c.text,
+                ),
+              ),
+            ),
+            if (pack.isBuiltIn) ...[
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 5,
+                  vertical: 1.5,
+                ),
+                decoration: BoxDecoration(
+                  color: c.accentSoft,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '模板',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: c.accent,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 3),
+        Wrap(
+          spacing: 11,
+          runSpacing: 3,
+          children: [
+            for (final part in metaParts)
+              Text(
+                part,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: c.textSecondary,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+          ],
+        ),
+        if (pack.exercisePreview.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Text(
+            pack.exercisePreview,
+            maxLines: (cardLayout || stackedRow) ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: c.muted),
+          ),
+        ],
+      ],
+    );
+
+    final startButton = TactilePress(
+      haptic: true,
+      child: FilledButton(
+        onPressed: onStart,
+        style: FilledButton.styleFrom(
+          backgroundColor: c.accent,
+          foregroundColor: c.onAccent,
+          minimumSize: const Size(48, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          tapTargetSize: MaterialTapTargetSize.padded,
+          textStyle: const TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        child: const Text('开练'),
+      ),
+    );
+
+    final moreButton = IconButton(
+      tooltip: '更多操作 ${pack.name}',
+      onPressed: onMore,
+      visualDensity: VisualDensity.standard,
+      icon: Icon(Icons.more_horiz_rounded, size: 20, color: c.muted),
+    );
+
+    if (cardLayout) {
+      final radius = BorderRadius.circular(AppRadius.sm);
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: c.panel,
+          borderRadius: radius,
+          border: Border.all(color: c.cardBorder, width: 0.75),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: radius,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: radius,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 14, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  infoColumn,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Row(
+                      children: [startButton, const Spacer(), moreButton],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (stackedRow) {
+      return InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              infoColumn,
+              const SizedBox(height: 8),
+              Row(children: [startButton, const Spacer(), moreButton]),
+            ],
+          ),
+        ),
+      );
+    }
+
     return InkWell(
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 12),
         child: Row(
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Expanded(child: infoColumn),
+            const SizedBox(width: 8),
+            startButton,
+            moreButton,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CoursePackSection extends StatelessWidget {
+  const _CoursePackSection({
+    super.key,
+    required this.title,
+    required this.meta,
+    required this.packs,
+    required this.columns,
+    required this.stackedRow,
+    required this.emptyMessage,
+    required this.onTapPack,
+    required this.onStartPack,
+    required this.onMorePack,
+  });
+
+  final String title;
+  final String meta;
+  final List<WorkoutCoursePack> packs;
+  final int columns;
+  final bool stackedRow;
+  final String emptyMessage;
+  final ValueChanged<WorkoutCoursePack> onTapPack;
+  final ValueChanged<WorkoutCoursePack> onStartPack;
+  final ValueChanged<WorkoutCoursePack> onMorePack;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    // Fit each section to its item count, including before a filter is set.
+    final visibleColumns = packs.length.clamp(1, columns);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        EditorialSectionHeader(title: title, meta: meta),
+        SizedBox(height: visibleColumns > 1 && packs.isNotEmpty ? 10 : 8),
+        if (packs.isEmpty) ...[
+          Divider(height: 1, color: c.line),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Text(
+              emptyMessage,
+              style: TextStyle(color: c.muted, fontSize: 13, height: 1.5),
+            ),
+          ),
+          Divider(height: 1, color: c.line),
+        ] else if (visibleColumns == 1) ...[
+          Divider(height: 1, color: c.line),
+          for (var i = 0; i < packs.length; i++) ...[
+            if (i > 0) Divider(height: 1, color: c.line),
+            _buildRow(packs[i], cardLayout: false),
+          ],
+          Divider(height: 1, color: c.line),
+        ] else ...[
+          for (
+            var start = 0;
+            start < packs.length;
+            start += visibleColumns
+          ) ...[
+            if (start > 0) const SizedBox(height: 12),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          pack.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w800,
-                            color: context.colors.text,
-                          ),
-                        ),
+                  for (var col = 0; col < visibleColumns; col++) ...[
+                    if (col > 0) const SizedBox(width: 12),
+                    Expanded(
+                      child: start + col < packs.length
+                          ? _buildRow(packs[start + col], cardLayout: true)
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _buildRow(WorkoutCoursePack pack, {required bool cardLayout}) {
+    final keyPrefix = pack.isBuiltIn ? 'template' : 'mine';
+    return _CoursePackRow(
+      key: ValueKey('course_pack_row_${keyPrefix}_${pack.id}'),
+      pack: pack,
+      cardLayout: cardLayout,
+      stackedRow: stackedRow,
+      onTap: () => onTapPack(pack),
+      onStart: pack.exercises.isEmpty ? null : () => onStartPack(pack),
+      onMore: () => onMorePack(pack),
+    );
+  }
+}
+
+class _CoursePackFilterBar extends StatelessWidget {
+  const _CoursePackFilterBar({
+    required this.filter,
+    required this.matchedCount,
+    required this.totalCount,
+    required this.onSelectMuscle,
+    required this.onSelectType,
+    required this.onReset,
+  });
+
+  final CoursePackFilter filter;
+  final int matchedCount;
+  final int totalCount;
+  final VoidCallback onSelectMuscle;
+  final VoidCallback onSelectType;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            _FilterTriggerButton(
+              key: const Key('course_pack_muscle_filter_button'),
+              icon: Icons.accessibility_new_rounded,
+              label: filter.muscle == null ? '训练部位' : '训练部位 · ${filter.muscle}',
+              selected: filter.muscle != null,
+              onPressed: onSelectMuscle,
+            ),
+            _FilterTriggerButton(
+              key: const Key('course_pack_type_filter_button'),
+              icon: Icons.fitness_center_rounded,
+              label: filter.type == null
+                  ? '训练类型'
+                  : '训练类型 · ${filter.type!.label}',
+              selected: filter.type != null,
+              onPressed: onSelectType,
+            ),
+            if (filter.isActive)
+              _FilterResetButton(
+                key: const Key('course_pack_filter_reset_button'),
+                onPressed: onReset,
+              ),
+          ],
+        ),
+        if (filter.isActive) ...[
+          const SizedBox(height: 8),
+          Text(
+            '已筛选 · 共 $matchedCount / $totalCount 个课程包',
+            style: TextStyle(
+              fontSize: 12,
+              color: c.muted,
+              fontFeatures: AppTextStyles.tabular,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _FilterTriggerButton extends StatelessWidget {
+  const _FilterTriggerButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final radius = BorderRadius.circular(AppRadius.sm);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected ? c.accentSoft : c.panel,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(
+            color: selected ? c.accentBorder : c.lineStrong,
+            width: selected ? 1.1 : 0.85,
+          ),
+        ),
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: radius,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 15, color: selected ? c.accent : c.muted),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w600,
+                        color: selected ? c.accent : c.text,
                       ),
-                      if (pack.isBuiltIn) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: context.colors.accentSoft,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            '模板',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: context.colors.accent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 3),
-                  Wrap(
-                    spacing: 11,
-                    runSpacing: 3,
-                    children: [
-                      for (final part in metaParts)
-                        Text(
-                          part,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: context.colors.textSecondary,
-                            fontFeatures: AppTextStyles.tabular,
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    pack.exercisePreview,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: context.colors.muted),
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: selected ? c.accent : c.muted,
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            TactilePress(
-              haptic: true,
-              child: FilledButton(
-                onPressed: onStart,
-                style: FilledButton.styleFrom(
-                  backgroundColor: context.colors.accent,
-                  foregroundColor: context.colors.onAccent,
-                  minimumSize: const Size(48, 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  tapTargetSize: MaterialTapTargetSize.padded,
-                  textStyle: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterResetButton extends StatelessWidget {
+  const _FilterResetButton({super.key, required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final radius = BorderRadius.circular(AppRadius.sm);
+    return Semantics(
+      button: true,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: radius,
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: radius,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.refresh_rounded, size: 15, color: c.muted),
+                  const SizedBox(width: 4),
+                  Text(
+                    '重置',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: c.textSecondary,
+                    ),
                   ),
-                ),
-                child: const Text('开练'),
+                ],
               ),
             ),
-            IconButton(
-              tooltip: '更多操作 ${pack.name}',
-              onPressed: onMore,
-              visualDensity: VisualDensity.standard,
-              icon: Icon(
-                Icons.more_horiz_rounded,
-                size: 20,
-                color: context.colors.muted,
-              ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CoursePackEmptyFilterState extends StatelessWidget {
+  const _CoursePackEmptyFilterState({
+    required this.filter,
+    required this.onReset,
+  });
+
+  final CoursePackFilter filter;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final activeLabels = <String>[
+      if (filter.muscle != null) filter.muscle!,
+      if (filter.type != null) filter.type!.label,
+    ];
+    return SoftCard(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(Icons.search_off_rounded, size: 28, color: c.muted),
+          const SizedBox(height: 10),
+          Text(
+            '没有符合条件的课程包',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: c.text,
+            ),
+          ),
+          if (activeLabels.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              '当前筛选：${activeLabels.join(' · ')}',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: c.muted),
             ),
           ],
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            key: const Key('course_pack_empty_clear_filter_button'),
+            onPressed: onReset,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: c.accent,
+              side: BorderSide(color: c.accentBorder),
+              backgroundColor: c.accentSoft,
+              minimumSize: const Size(116, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+            icon: const Icon(Icons.refresh_rounded, size: 17),
+            label: const Text('清空筛选'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FilterOption<T> {
+  const _FilterOption({
+    required this.value,
+    required this.label,
+    required this.count,
+    this.subtitle,
+    this.icon,
+  });
+
+  final T value;
+  final String label;
+  final int count;
+  final String? subtitle;
+  final IconData? icon;
+}
+
+class _FilterPickResult<T> {
+  const _FilterPickResult(this.value);
+
+  final T value;
+}
+
+class _CoursePackFilterSheet<T> extends StatelessWidget {
+  const _CoursePackFilterSheet({
+    required this.title,
+    required this.selectedValue,
+    required this.options,
+  });
+
+  final String title;
+  final T selectedValue;
+  final List<_FilterOption<T>> options;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.72;
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: c.text,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Divider(height: 1, color: c.line),
+              for (var i = 0; i < options.length; i++) ...[
+                if (i > 0) Divider(height: 1, color: c.line),
+                _FilterOptionTile<T>(
+                  option: options[i],
+                  selected: options[i].value == selectedValue,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    Navigator.pop(
+                      context,
+                      _FilterPickResult<T>(options[i].value),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterOptionTile<T> extends StatelessWidget {
+  const _FilterOptionTile({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _FilterOption<T> option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final countColor = selected
+        ? c.accent
+        : (option.count == 0 ? c.muted.withValues(alpha: 0.7) : c.muted);
+    return InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+          child: Row(
+            children: [
+              if (option.icon != null) ...[
+                Icon(
+                  option.icon,
+                  size: 18,
+                  color: selected ? c.accent : c.muted,
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      option.label,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w600,
+                        color: selected ? c.accent : c.text,
+                      ),
+                    ),
+                    if (option.subtitle != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        option.subtitle!,
+                        style: TextStyle(fontSize: 12, color: c.muted),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                '${option.count} 个',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: countColor,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 18,
+                child: selected
+                    ? Icon(Icons.check_rounded, size: 18, color: c.accent)
+                    : null,
+              ),
+            ],
+          ),
         ),
       ),
     );

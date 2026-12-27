@@ -63,6 +63,7 @@ void main() {
     String slug = 'ex_stationary_bike_run_v_3',
     String? blockType,
     int seconds = 90,
+    String? courseNote,
     int sets = 1,
     int rest = 0,
     double load = 0,
@@ -81,6 +82,10 @@ void main() {
           'exercises': [
             <String, dynamic>{
               'item_id': 'timed',
+              if (courseNote != null) ...{
+                'cue': courseNote,
+                'cue_is_course_note': true,
+              },
               'exercise_slug': slug,
               'block_type': ?blockType,
               'sets': sets,
@@ -129,6 +134,86 @@ void main() {
     await t.tap(target);
     await t.pump();
   }
+
+  testWidgets(
+    'imported hold notes appear on a plan and during a short-screen timer',
+    (tester) async {
+      final plan = WorkoutPlan.fromJson({
+        'title': '周四课堂',
+        'source': 'course_pack',
+        'exercises': [
+          {
+            'item_id': 'timed',
+            'exercise_slug': 'custom_bridge',
+            'name': '侧桥',
+            'sets': 3,
+            'target_duration_seconds': 35,
+            'cue': '左右各 3 组',
+            'cue_is_course_note': true,
+            'custom_muscle': '核心',
+          },
+        ],
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: PlanScreen(plan: plan, store: store),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('左右各 3 组'), findsOneWidget);
+      await open(
+        tester,
+        slug: 'custom_bridge',
+        seconds: 35,
+        sets: 3,
+        blockType: 'strength',
+        courseNote: '左右各 3 组',
+        size: const Size(334, 580),
+        scale: 1.4,
+      );
+      expect(find.text('左右各 3 组'), findsOneWidget);
+      await tap(tester, toggle);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('暂停计时'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'rest picker keeps custom values and permits no rest on small screens',
+    (tester) async {
+      await open(
+        tester,
+        slug: 'ex_weighted_front_plank',
+        seconds: 35,
+        sets: 2,
+        rest: 360,
+        size: const Size(360, 650),
+        scale: 1.3,
+      );
+      await tap(tester, find.byKey(const ValueKey('workout_adjust_button')));
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('休息 360 秒'));
+      await tester.pumpAndSettle();
+      expect(find.text('15 秒'), findsOneWidget);
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '360 秒'))
+            .selected,
+        isTrue,
+      );
+      await tap(tester, find.text('0 秒'));
+      await tester.pumpAndSettle();
+      expect((await store.loadActiveSession())!.perExerciseRestSeconds[0], 0);
+      expect(
+        (await store.loadExercisePresets())['ex_weighted_front_plank']
+            ?.restSeconds,
+        0,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test('quick swap badges agree with machine labels in the library', () {
     const pool = {'ex_stationary_bike_walk', 'ex_run_equipment'};
@@ -1283,7 +1368,7 @@ void main() {
       expect(updated.sets, 8);
       expect(updated.loadKg, 0);
       expect(updated.loadBasis, 'explore');
-      expect(updated.restSeconds, 15);
+      expect(updated.restSeconds, 5);
       expect(updated.targetDurationSeconds, SetTimer.maxTargetSeconds);
       expect(updated.repsMin, 10);
       expect(updated.repsMax, 12);

@@ -710,7 +710,15 @@ class _AccountScreenState extends State<AccountScreen>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => _page(
+      context,
+      ((box.maxWidth - MediaQuery.paddingOf(context).horizontal - 760) / 2)
+          .clamp(0.0, double.infinity),
+    ),
+  );
+
+  Widget _page(BuildContext context, double inset) {
     final profile = _profile;
     final c = context.colors;
     return Scaffold(
@@ -718,7 +726,7 @@ class _AccountScreenState extends State<AccountScreen>
       body: SafeArea(
         top: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 32),
+          padding: EdgeInsets.fromLTRB(inset + 20, 10, inset + 20, 32),
           children: [
             // Flat Profile Header
             StaggeredEntrance(

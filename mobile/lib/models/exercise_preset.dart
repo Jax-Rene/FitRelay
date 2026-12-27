@@ -51,8 +51,8 @@ class ExerciseTrainingPreset {
       exerciseSlug: (json['exercise_slug'] as String?)?.trim() ?? '',
       loadKg: rawLoad?.clamp(0.0, 500.0).toDouble(),
       sets: rawSets != null && rawSets > 0 ? rawSets.clamp(1, 8) : null,
-      restSeconds: rawRest != null && rawRest > 0
-          ? rawRest.clamp(15, 300)
+      restSeconds: rawRest != null && rawRest >= 0
+          ? rawRest.clamp(0, 600)
           : null,
       updatedAtMs:
           (json['updated_at_ms'] as num?)?.toInt() ??
@@ -89,7 +89,7 @@ WorkoutExercise applyExercisePresetToExercise(
   }
 
   final nextRestSeconds = preset?.restSeconds != null
-      ? preset!.restSeconds!.clamp(15, 300)
+      ? preset!.restSeconds!.clamp(0, 600)
       : exercise.restSeconds;
 
   return exercise.copyWith(
@@ -183,7 +183,7 @@ WorkoutExercise buildExerciseFromCatalog(
     repsMin: defaultStrengthReps,
     repsMax: defaultStrengthReps,
     targetDurationSeconds: entry.defaultHoldDurationSeconds,
-    restSeconds: (preset?.restSeconds ?? entry.restSeconds).clamp(15, 300),
+    restSeconds: (preset?.restSeconds ?? entry.restSeconds).clamp(0, 600),
     loadKg: loadKg,
     loadBasis: loadBasis,
     cue: entry.cue,

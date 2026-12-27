@@ -117,7 +117,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => _page(
+      context,
+      ((box.maxWidth - MediaQuery.paddingOf(context).horizontal - 760) / 2)
+          .clamp(0.0, double.infinity),
+    ),
+  );
+
+  Widget _page(BuildContext context, double inset) {
     final sortedCaps = _capabilities.values.toList()
       ..sort((a, b) => b.lastPerformedAtMs.compareTo(a.lastPerformedAtMs));
 
@@ -151,7 +159,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 : Column(
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 10, 16, 4),
+                        padding: EdgeInsets.fromLTRB(
+                          inset + 20,
+                          10,
+                          inset + 16,
+                          4,
+                        ),
                         child: Row(
                           children: [
                             RollingDigitText(
@@ -202,10 +215,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       Expanded(
                         child: _timelineView
                             ? Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  10,
+                                padding: EdgeInsets.fromLTRB(
+                                  inset + 10,
                                   4,
-                                  20,
+                                  inset + 20,
                                   12,
                                 ),
                                 child: SnapTimelineCards(
@@ -228,10 +241,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 ),
                               )
                             : ListView.separated(
-                                padding: const EdgeInsets.fromLTRB(
-                                  20,
+                                padding: EdgeInsets.fromLTRB(
+                                  inset + 20,
                                   10,
-                                  20,
+                                  inset + 20,
                                   28,
                                 ),
                                 itemCount: _records.length,
@@ -257,7 +270,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+                    padding: EdgeInsets.fromLTRB(
+                      inset + 20,
+                      14,
+                      inset + 20,
+                      28,
+                    ),
                     itemCount: sortedCaps.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {

@@ -952,7 +952,7 @@ class FitRelayStore {
     final int? nextRestSeconds = clearRestSeconds
         ? null
         : (restSeconds != null
-              ? restSeconds.clamp(15, 300)
+              ? restSeconds.clamp(0, 600)
               : existing?.restSeconds);
 
     ExerciseTrainingPreset? saved;

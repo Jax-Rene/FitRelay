@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/coach_chat.dart';
 import '../models/coach_memory.dart';
+import '../models/course_import.dart';
 import '../models/course_pack.dart';
 import '../models/exercise_catalog.dart';
 import '../models/exercise_preset.dart';
@@ -1221,6 +1222,68 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         remainingMinutes: minutes,
         rawText: '临时只剩 $minutes 分钟。',
       );
+
+  /// Only transcribe. A later user action saves individual reviewed drafts.
+  Future<List<ImportDraft>> recognizeCourses({
+    required String text,
+    required List<String> jpegImages,
+  }) async {
+    final epoch = AccountPreferences.currentEpoch;
+    final cred = await _readAuthCredential();
+    if (epoch != AccountPreferences.currentEpoch) {
+      throw const ApiException('登录账号已变化，请重新导入', 401);
+    }
+    http.Response response;
+    try {
+      response = await _client
+          .post(
+            _endpointUri(const ['v1', 'course-packs', 'preview']),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ${cred.token}',
+            },
+            body: jsonEncode({
+              'text': text.trim(),
+              'images': [
+                for (final data in jpegImages)
+                  {'mime_type': 'image/jpeg', 'data': data},
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 55));
+    } catch (_) {
+      throw const ApiException('识别超时或网络不可用，可保留内容重试', 0);
+    }
+    if (epoch != AccountPreferences.currentEpoch) {
+      throw const ApiException('登录账号已变化，请重新导入', 401);
+    }
+    if (response.statusCode == 401) {
+      await _handleUnauthorized(cred.token, cred.tokenRef);
+      throw const ApiException('登录已失效，请重新登录', 401);
+    }
+    if (response.statusCode != 200) {
+      final message = switch (response.statusCode) {
+        413 => '图片过大，请裁剪后重试',
+        429 => '识别请求较多，请稍后重试',
+        404 || 405 => '服务端暂未支持导入，请更新服务后重试',
+        _ => '本次识别未完成，请重试或分次导入',
+      };
+      String? hint;
+      try {
+        final body = jsonDecode(utf8.decode(response.bodyBytes));
+        if (body['error']['message'] is String) hint = body['error']['message'];
+      } catch (_) {}
+      throw ApiException(
+        hint != null && hint.isNotEmpty && hint.length < 160 ? hint : message,
+        response.statusCode,
+      );
+    }
+    try {
+      return ImportDraft.parse(jsonDecode(utf8.decode(response.bodyBytes)));
+    } catch (_) {
+      throw const ApiException('识别结果不完整，请重试或换一张截图', 502);
+    }
+  }
 
   @override
   Future<List<WorkoutCoursePack>> fetchCoursePacks() async {

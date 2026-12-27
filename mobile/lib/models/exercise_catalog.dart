@@ -476,7 +476,7 @@ ExerciseCatalogEntry resolveExerciseDetailEntry(WorkoutExercise exercise) {
     name: trimmedName.isNotEmpty
         ? trimmedName
         : exerciseNameForSlug(exercise.slug),
-    muscle: muscleForExercise(exercise.slug),
+    muscle: exercise.primaryMuscle,
     equipment: exercise.isCardio
         ? ExerciseEquipment.cardio
         : ExerciseEquipment.other,
@@ -498,10 +498,11 @@ ExerciseCatalogEntry resolveExerciseDetailEntry(WorkoutExercise exercise) {
   );
 }
 
-String exerciseImageAsset(String slug) =>
-    exerciseAssets[slug] ??
-    catalogEntryForSlug(slug)?.images.first ??
-    exerciseAssets['leg_press']!;
+String exerciseImageAsset(String slug) => slug.startsWith('custom_')
+    ? 'assets/branding/logo.png'
+    : exerciseAssets[slug] ??
+          catalogEntryForSlug(slug)?.images.first ??
+          exerciseAssets['leg_press']!;
 
 const _commonChineseNameByKeyword = <String, String>{
   'dumbbell bench seated press': '坐姿哑铃推举',
@@ -777,8 +778,7 @@ bool isExerciseBlocked(
   Set<String> dislikedSlugs = const {},
 }) {
   if (dislikedSlugs.contains(exercise.slug)) return true;
-  final muscle = exercise.isCardio ? '有氧' : muscleForExercise(exercise.slug);
-  if (avoidedMuscles.contains(muscle)) return true;
+  if (avoidedMuscles.contains(exercise.primaryMuscle)) return true;
   if (blockedTags.isEmpty) return false;
   final tags = {
     ...riskTagsForSlug(exercise.slug),

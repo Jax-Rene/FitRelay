@@ -403,11 +403,11 @@ func (s *server) upsertExercisePreset(w http.ResponseWriter, r *http.Request) {
 	if !req.ClearRestSeconds {
 		if req.RestSeconds != nil {
 			v := *req.RestSeconds
-			if v < 15 {
-				v = 15
+			if v < 0 {
+				v = 0
 			}
-			if v > 300 {
-				v = 300
+			if v > 600 {
+				v = 600
 			}
 			nextRest = &v
 		} else if existingRest.Valid {

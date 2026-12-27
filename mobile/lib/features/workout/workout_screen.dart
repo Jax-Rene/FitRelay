@@ -697,7 +697,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       _restFullScreen = fullScreen;
       _restRemainingSeconds = clamped;
       _restTotalSeconds = total;
-      _restConfiguredSeconds = _currentRest.clamp(15, 300);
+      _restConfiguredSeconds = _currentRest.clamp(1, 600);
       _restEndsAtMs = end;
       _restCustomized = false;
       if (_focusBannerIsRestReady) {
@@ -839,7 +839,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       return;
     }
     AppHaptics.selection();
-    final nextConfigured = (_restConfiguredSeconds + delta).clamp(15, 300);
+    final nextConfigured = (_restConfiguredSeconds + delta).clamp(1, 600);
     final nextRemaining = (currentRemaining + delta).clamp(1, 600);
     final nextTotal = math
         .max(_restTotalSeconds + delta, nextRemaining)
@@ -869,7 +869,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       return;
     }
     AppHaptics.selection();
-    final clamped = seconds.clamp(15, 300);
+    final clamped = seconds.clamp(1, 600);
     final nextEndsAt = _now().millisecondsSinceEpoch + clamped * 1000;
     final runId = ++_restRunId;
     setState(() {
@@ -1375,7 +1375,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         _exercises.isEmpty) {
       return;
     }
-    final clamped = nextRest.clamp(15, 300);
+    final clamped = nextRest.clamp(0, 600);
     setState(() {
       _markStateMutated();
       _restByExercise[_exerciseIndex] = clamped;
@@ -2443,13 +2443,14 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final snapshot = _swapState;
     final targetSlot = _exerciseIndex;
     var handled = false;
-    const options = <int>[30, 45, 60, 75, 90, 120, 150, 180];
+    final options = restDurationOptions(_currentRest);
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       builder: (sheetContext) {
         final c = sheetContext.colors;
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 6, 20, 22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -3107,7 +3108,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => _page(context, constraints.maxWidth),
+  );
+
+  Widget _page(BuildContext context, double viewportWidth) {
     final c = context.colors;
 
     if (_exercises.isEmpty) {
@@ -3159,6 +3164,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         ? const ValueKey('workout_rest_fullscreen')
         : const ValueKey('workout_focus_view');
 
+    final contentInset = EdgeInsets.symmetric(
+      horizontal: ((viewportWidth - 720) / 2).clamp(0.0, double.infinity),
+    );
     return PopScope(
       canPop: _allowPop,
       onPopInvokedWithResult: (didPop, _) {
@@ -3172,6 +3180,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       child: Scaffold(
         backgroundColor: c.focusBackground,
         body: SafeArea(
+          minimum: contentInset,
           child: AnimatedSwitcher(
             duration: disableAnimations ? Duration.zero : AppMotion.medium,
             reverseDuration: disableAnimations
@@ -3220,6 +3229,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   Widget _buildFocusSetView(AppPalette c, {required bool disableAnimations}) {
     final cap = _capabilities[_exercise.slug];
+    final courseNote = _exercise.courseNote;
     final currentSet = _currentSetIndex;
     final currentLoad = _currentLoad;
     final currentReps = _currentReps;
@@ -3493,104 +3503,141 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                         : MainAxisAlignment.spaceEvenly,
                     children: [
                       // Exercise identity pill (thumbnail tappable -> demo)
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Semantics(
-                            button: true,
-                            label: '查看$_exerciseDisplayName动作详情',
-                            child: Tooltip(
-                              message: '查看$_exerciseDisplayName动作详情',
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(10),
-                                child: SizedBox(
-                                  width: 42,
-                                  height: 42,
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      ColoredBox(
-                                        color: Colors.white,
-                                        child: Image.asset(
-                                          exerciseImageAsset(_exercise.slug),
-                                          width: 42,
-                                          height: 42,
-                                          fit: BoxFit.cover,
-                                        ),
-                                      ),
-                                      Positioned.fill(
-                                        child: Material(
-                                          type: MaterialType.transparency,
-                                          child: InkWell(
-                                            onTap: _openCurrentExerciseDetail,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Flexible(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _exerciseDisplayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: c.text,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                AnimatedSwitcher(
-                                  duration: disableAnimations
-                                      ? Duration.zero
-                                      : AppMotion.short,
-                                  reverseDuration: disableAnimations
-                                      ? Duration.zero
-                                      : AppMotion.short,
-                                  switchInCurve: Curves.easeOutCubic,
-                                  switchOutCurve: Curves.easeInCubic,
-                                  layoutBuilder:
-                                      (currentChild, previousChildren) => Stack(
-                                        alignment: Alignment.centerLeft,
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Semantics(
+                                button: true,
+                                label: '查看$_exerciseDisplayName动作详情',
+                                child: Tooltip(
+                                  message: '查看$_exerciseDisplayName动作详情',
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: SizedBox(
+                                      width: 42,
+                                      height: 42,
+                                      child: Stack(
+                                        fit: StackFit.expand,
                                         children: [
-                                          ...previousChildren,
-                                          ?currentChild,
+                                          ColoredBox(
+                                            color: Colors.white,
+                                            child: Image.asset(
+                                              exerciseImageAsset(
+                                                _exercise.slug,
+                                              ),
+                                              width: 42,
+                                              height: 42,
+                                              fit: BoxFit.cover,
+                                            ),
+                                          ),
+                                          Positioned.fill(
+                                            child: Material(
+                                              type: MaterialType.transparency,
+                                              child: InkWell(
+                                                onTap:
+                                                    _openCurrentExerciseDetail,
+                                              ),
+                                            ),
+                                          ),
                                         ],
                                       ),
-                                  transitionBuilder: (child, animation) =>
-                                      disableAnimations
-                                      ? child
-                                      : FadeTransition(
-                                          opacity: animation,
-                                          child: SlideTransition(
-                                            position: Tween<Offset>(
-                                              begin: const Offset(0, 0.14),
-                                              end: Offset.zero,
-                                            ).animate(animation),
-                                            child: child,
-                                          ),
-                                        ),
-                                  child: Text(
-                                    setSubtitle,
-                                    key: ValueKey(setSubtitle),
-                                    style: TextStyle(
-                                      color: isCompletedSlot ? c.sage : c.muted,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      fontFeatures: AppTextStyles.tabular,
                                     ),
                                   ),
                                 ),
-                              ],
-                            ),
+                              ),
+                              const SizedBox(width: 12),
+                              Flexible(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _exerciseDisplayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: c.text,
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    AnimatedSwitcher(
+                                      duration: disableAnimations
+                                          ? Duration.zero
+                                          : AppMotion.short,
+                                      reverseDuration: disableAnimations
+                                          ? Duration.zero
+                                          : AppMotion.short,
+                                      switchInCurve: Curves.easeOutCubic,
+                                      switchOutCurve: Curves.easeInCubic,
+                                      layoutBuilder:
+                                          (currentChild, previousChildren) =>
+                                              Stack(
+                                                alignment: Alignment.centerLeft,
+                                                children: [
+                                                  ...previousChildren,
+                                                  ?currentChild,
+                                                ],
+                                              ),
+                                      transitionBuilder: (child, animation) =>
+                                          disableAnimations
+                                          ? child
+                                          : FadeTransition(
+                                              opacity: animation,
+                                              child: SlideTransition(
+                                                position: Tween<Offset>(
+                                                  begin: const Offset(0, 0.14),
+                                                  end: Offset.zero,
+                                                ).animate(animation),
+                                                child: child,
+                                              ),
+                                            ),
+                                      child: Text(
+                                        setSubtitle,
+                                        key: ValueKey(setSubtitle),
+                                        style: TextStyle(
+                                          color: isCompletedSlot
+                                              ? c.sage
+                                              : c.muted,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          fontFeatures: AppTextStyles.tabular,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
+                          if (courseNote.isNotEmpty) ...[
+                            SizedBox(height: compact ? 6 : 8),
+                            Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: compact ? 4 : 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.panelSoft,
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.md,
+                                ),
+                              ),
+                              child: Text(
+                                courseNote,
+                                textAlign: TextAlign.center,
+                                maxLines: compact ? 2 : 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: c.textSecondary,
+                                  fontSize: compact ? 12 : 12.5,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
 

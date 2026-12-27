@@ -159,15 +159,26 @@ func (c *geminiClient) modelName() string {
 }
 
 func (c *geminiClient) completeJSON(ctx context.Context, operation string, input any, output any) error {
-	inputJSON, err := json.Marshal(input)
-	if err != nil {
-		return fmt.Errorf("marshal %s input: %w", operation, err)
+	var userContent any
+	instruction := deepSeekSystemPrompt
+	if source, ok := input.(courseSource); ok && operation == importOperation {
+		instruction = importPrompt
+		parts := []geminiInputItem{{Type: "text", Text: "请抄录以下课程资料。\n" + source.Text}}
+		for _, img := range source.Images {
+			parts = append(parts, geminiInputItem{Type: "image", Data: img.Data, MimeType: img.MimeType})
+		}
+		userContent = parts
+	} else {
+		inputJSON, err := json.Marshal(input)
+		if err != nil {
+			return fmt.Errorf("marshal %s input: %w", operation, err)
+		}
+		userContent = fmt.Sprintf("任务：%s。请根据以下输入返回符合约定的 JSON：\n%s", operation, inputJSON)
 	}
-	prompt := fmt.Sprintf("任务：%s。请根据以下输入返回符合约定的 JSON：\n%s", operation, inputJSON)
 	payload, err := json.Marshal(geminiInteractionRequest{
 		Model:             c.model,
-		SystemInstruction: deepSeekSystemPrompt,
-		Input:             prompt,
+		SystemInstruction: instruction,
+		Input:             userContent,
 		Store:             false,
 		ResponseFormat: &geminiResponseFormat{
 			Type:     "text",
@@ -186,7 +197,7 @@ func (c *geminiClient) completeJSON(ctx context.Context, operation string, input
 	req.Header.Set("x-goog-api-key", c.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	response, err := c.client.Do(req)
+	response, err := clientForOperation(c.client, operation).Do(req)
 	if err != nil {
 		return fmt.Errorf("call Gemini: %w", err)
 	}
@@ -243,13 +254,13 @@ func extractGeminiOutputText(steps []geminiStep) string {
 }
 
 type geminiTranscriber struct {
-	apiKey             string
-	baseURL            string
-	primaryVersion     string
-	primaryModel       string
-	fallbackVersion    string
-	fallbackModel      string
-	client             *http.Client
+	apiKey          string
+	baseURL         string
+	primaryVersion  string
+	primaryModel    string
+	fallbackVersion string
+	fallbackModel   string
+	client          *http.Client
 }
 
 func newGeminiTranscriberFromEnv() audioTranscriber {
@@ -382,6 +393,9 @@ func (t *geminiTranscriber) callTranscribe(ctx context.Context, apiVersion, mode
 }
 
 func geminiSchemaForOperation(operation string) map[string]any {
+	if operation == importOperation {
+		return importSchema()
+	}
 	if operation == "coach_chat" {
 		return map[string]any{
 			"type": "object",

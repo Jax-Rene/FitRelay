@@ -110,7 +110,7 @@ WorkoutExercise applyTimedStrengthAdjustment(
     sets: sets.clamp(1, 8),
     loadKg: clampedLoad,
     loadBasis: clampedLoad > 0 ? 'user_input' : 'explore',
-    restSeconds: restSeconds.clamp(15, 300),
+    restSeconds: restSeconds.clamp(0, 600),
     targetDurationSeconds: durationSeconds.clamp(
       SetTimer.minTargetSeconds,
       SetTimer.maxTargetSeconds,
@@ -751,7 +751,11 @@ class _PlanScreenState extends State<PlanScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => _page(context, constraints.maxWidth),
+  );
+
+  Widget _page(BuildContext context, double viewportWidth) {
     final c = context.colors;
     final planSnapshot = _plan;
     final shortenTarget = _shortenTargetMinutes();
@@ -778,6 +782,9 @@ class _PlanScreenState extends State<PlanScreen> {
       if (isLocalPlan) '本地规则',
     ];
 
+    final contentInset = EdgeInsets.symmetric(
+      horizontal: ((viewportWidth - 720) / 2).clamp(0.0, double.infinity),
+    );
     return Scaffold(
       appBar: AppBar(
         backgroundColor: c.background,
@@ -792,6 +799,7 @@ class _PlanScreenState extends State<PlanScreen> {
         ],
       ),
       body: SafeArea(
+        minimum: contentInset,
         top: false,
         bottom: false,
         child: Column(
@@ -1004,6 +1012,7 @@ class _PlanScreenState extends State<PlanScreen> {
       ),
       // Keep primary CTA in bottomNavigationBar so error SnackBars render above it.
       bottomNavigationBar: SafeArea(
+        minimum: contentInset,
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
@@ -1353,6 +1362,7 @@ class _TimelineExerciseRow extends StatelessWidget {
       exercise.slug,
       fallbackName: exercise.name,
     );
+    final courseNote = exercise.courseNote;
     final subtitle = exercise.isTimed
         ? [
             '${exercise.sets > 1 ? '${exercise.sets} 组 × ' : ''}${formatSetDuration(exercise.timedSeconds(exercise.initialReps))}',
@@ -1465,6 +1475,19 @@ class _TimelineExerciseRow extends StatelessWidget {
                         fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
+                    if (courseNote.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        courseNote,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.textSecondary,
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1649,8 +1672,8 @@ class _TimelineExerciseRow extends StatelessWidget {
     var sets = exercise.sets;
     var load = exercise.loadKg;
     var step = load < 20 ? 2.5 : 5.0;
-    var restSeconds = exercise.restSeconds.clamp(15, 300);
-    const restOptions = <int>[30, 45, 60, 75, 90, 120, 150, 180];
+    var restSeconds = exercise.restSeconds.clamp(0, 600);
+    final restOptions = restDurationOptions(restSeconds);
     final updated = await showModalBottomSheet<WorkoutExercise>(
       context: pageContext,
       isScrollControlled: true,

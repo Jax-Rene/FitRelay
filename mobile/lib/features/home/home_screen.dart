@@ -1554,7 +1554,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => _page(context, constraints.maxWidth),
+  );
+
+  Widget _page(BuildContext context, double viewportWidth) {
     final c = context.colors;
     final today = widget.date ?? DateTime.now();
     final latest = _records.firstOrNull;
@@ -1601,10 +1605,222 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         '静息心率 ${authorizedHealth!.restingHeartRateBpm} bpm',
     ];
 
+    // Keep the same workout state as the device folds and unfolds.
+    final width = viewportWidth - MediaQuery.paddingOf(context).horizontal;
+    final split =
+        width >= 740 && MediaQuery.textScalerOf(context).scale(14) <= 18.2;
+    final inset = ((width - (split ? 1120 : 680)) / 2).clamp(
+      20.0,
+      double.infinity,
+    );
+    final training = activeSession != null
+        ? _buildResumeHero(
+            c,
+            activeSession,
+            status: activeStatus!,
+            isMinimized: isMinimizedActive,
+          )
+        : hasTodayRecord
+        ? _buildCompletedHero(c, todayRecord)
+        : _buildReadyHero(c, hero, today, latest, daysSince);
+    final utilities = <Widget>[
+      // Quick course packs row
+      Row(
+        children: [
+          Text(
+            usingCustomPacks ? '我的课程包' : '常用训练',
+            style: TextStyle(
+              color: c.text,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const Spacer(),
+          TextButton(
+            onPressed: () async {
+              if (widget.embeddedInShell && widget.onSwitchTab != null) {
+                widget.onSwitchTab!(1);
+                return;
+              }
+              await Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      CoursePacksScreen(store: _store, apiClient: _apiClient),
+                ),
+              );
+              await _loadLocalState();
+            },
+            style: TextButton.styleFrom(
+              foregroundColor: c.muted,
+              minimumSize: const Size(48, 36),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+            ),
+            child: const Text('全部 ›', style: TextStyle(fontSize: 13)),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      if (split)
+        Column(
+          key: const ValueKey('home_pack_list'),
+          children: [
+            for (final (index, pack) in displayPacks.indexed) ...[
+              if (index > 0) const SizedBox(height: 10),
+              _WidePackTile(
+                key: ValueKey('home_pack_tile_$index'),
+                index: index,
+                pack: pack,
+                onOpen: () => _launchCoursePack(pack, startImmediately: false),
+                onStart: pack.exercises.isEmpty
+                    ? null
+                    : () => _launchCoursePack(pack, startImmediately: true),
+              ),
+            ],
+          ],
+        )
+      else
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const tileGap = 10.0;
+            final availableWidth = constraints.maxWidth;
+            final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14)
+                .clamp(1.0, 3.0);
+            final safeMax = availableWidth > 0
+                ? availableWidth.floorToDouble()
+                : 0.0;
+            // Show two complete tiles across common 360-460dp phones while
+            // preserving readability on very narrow displays or large text.
+            final twoUpWidth = ((availableWidth - tileGap) / 2).floorToDouble();
+            final minReadableWidth = textScale > 1.35 ? 168.0 : 148.0;
+            final tileWidth = twoUpWidth
+                .clamp(minReadableWidth, 212.0)
+                .clamp(0.0, safeMax)
+                .toDouble();
+            final tileHeight = 56.0 + 74.0 * textScale;
+            return SizedBox(
+              height: tileHeight,
+              child: ListView.separated(
+                key: const ValueKey('home_pack_list'),
+                scrollDirection: Axis.horizontal,
+                itemCount: displayPacks.length,
+                separatorBuilder: (_, _) => const SizedBox(width: tileGap),
+                itemBuilder: (context, index) {
+                  final pack = displayPacks[index];
+                  return _CompactPackTile(
+                    key: ValueKey('home_pack_tile_$index'),
+                    openKey: ValueKey('home_pack_open_$index'),
+                    startKey: ValueKey('home_pack_start_$index'),
+                    width: tileWidth,
+                    pack: pack,
+                    onTap: () =>
+                        _launchCoursePack(pack, startImmediately: false),
+                    onStart: pack.exercises.isEmpty
+                        ? null
+                        : () => _launchCoursePack(pack, startImmediately: true),
+                  );
+                },
+              ),
+            );
+          },
+        ),
+
+      const SizedBox(height: 18),
+      // Exercise Library single clean row
+      InkWell(
+        onTap: () => Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => ExerciseLibraryScreen(store: _store),
+          ),
+        ),
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          decoration: BoxDecoration(
+            color: c.panel,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: c.line),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.menu_book_outlined, size: 20, color: c.muted),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '动作库',
+                      style: TextStyle(
+                        color: c.text,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      '${exerciseCatalog.length} 个动作演示与个人重量记忆',
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 12,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, color: c.muted),
+            ],
+          ),
+        ),
+      ),
+
+      if (latest != null && !hasTodayRecord) ...[
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            Text(
+              '最近一次',
+              style: TextStyle(
+                color: c.text,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const Spacer(),
+            TextButton(
+              onPressed: () {
+                if (widget.embeddedInShell && widget.onSwitchTab != null) {
+                  widget.onSwitchTab!(2);
+                  return;
+                }
+                Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => HistoryScreen(
+                      records: _records,
+                      store: _store,
+                      apiClient: _apiClient,
+                    ),
+                  ),
+                );
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: c.muted,
+                minimumSize: const Size(48, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: const Text('全部 ›', style: TextStyle(fontSize: 13)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        _RecentSessionTile(record: latest, onTap: () => _openRecord(latest)),
+      ],
+    ];
+
     return Scaffold(
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 32),
+          padding: EdgeInsets.fromLTRB(inset, 14, inset, 32),
           children: [
             // Non-modal update banner (never blocks login or active workout)
             if (pendingUpdate != null) ...[
@@ -1804,215 +2020,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
             const SizedBox(height: 18),
 
-            // Unified State Machine:
-            // 1) Active session (minimized live session takes priority over persisted recovery)
-            // 2) Completed today (no active session)
-            // 3) Ready to train (Direction B conclusion-first + voice orb)
-            if (activeSession != null) ...[
-              _buildResumeHero(
-                c,
-                activeSession,
-                status: activeStatus!,
-                isMinimized: isMinimizedActive,
-              ),
-            ] else if (hasTodayRecord) ...[
-              _buildCompletedHero(c, todayRecord),
-            ] else ...[
-              _buildReadyHero(c, hero, today, latest, daysSince),
-            ],
-
-            // Below-the-fold calm utilities (Course Packs + Exercise Library + Last Record)
-            const SizedBox(height: 28),
-            Divider(height: 1, color: c.line),
-            const SizedBox(height: 18),
-
-            // Quick course packs row
-            Row(
-              children: [
-                Text(
-                  usingCustomPacks ? '我的课程包' : '常用训练',
-                  style: TextStyle(
-                    color: c.text,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const Spacer(),
-                TextButton(
-                  onPressed: () async {
-                    if (widget.embeddedInShell && widget.onSwitchTab != null) {
-                      widget.onSwitchTab!(1);
-                      return;
-                    }
-                    await Navigator.of(context).push<void>(
-                      MaterialPageRoute(
-                        builder: (_) => CoursePacksScreen(
-                          store: _store,
-                          apiClient: _apiClient,
-                        ),
-                      ),
-                    );
-                    await _loadLocalState();
-                  },
-                  style: TextButton.styleFrom(
-                    foregroundColor: c.muted,
-                    minimumSize: const Size(48, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                  ),
-                  child: const Text('全部 ›', style: TextStyle(fontSize: 13)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                const tileGap = 10.0;
-                final availableWidth = constraints.maxWidth;
-                final textScale =
-                    (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(
-                      1.0,
-                      3.0,
-                    );
-                final safeMax = availableWidth > 0
-                    ? availableWidth.floorToDouble()
-                    : 0.0;
-                // Show two complete tiles across common 360-460dp phones while
-                // preserving readability on very narrow displays or large text.
-                final twoUpWidth = ((availableWidth - tileGap) / 2)
-                    .floorToDouble();
-                final minReadableWidth = textScale > 1.35 ? 168.0 : 148.0;
-                final tileWidth = twoUpWidth
-                    .clamp(minReadableWidth, 212.0)
-                    .clamp(0.0, safeMax)
-                    .toDouble();
-                final tileHeight = 56.0 + 74.0 * textScale;
-                return SizedBox(
-                  height: tileHeight,
-                  child: ListView.separated(
-                    key: const ValueKey('home_pack_list'),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: displayPacks.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: tileGap),
-                    itemBuilder: (context, index) {
-                      final pack = displayPacks[index];
-                      return _CompactPackTile(
-                        key: ValueKey('home_pack_tile_$index'),
-                        openKey: ValueKey('home_pack_open_$index'),
-                        startKey: ValueKey('home_pack_start_$index'),
-                        width: tileWidth,
-                        pack: pack,
-                        onTap: () =>
-                            _launchCoursePack(pack, startImmediately: false),
-                        onStart: pack.exercises.isEmpty
-                            ? null
-                            : () => _launchCoursePack(
-                                pack,
-                                startImmediately: true,
-                              ),
-                      );
-                    },
-                  ),
-                );
-              },
-            ),
-
-            const SizedBox(height: 18),
-            // Exercise Library single clean row
-            InkWell(
-              onTap: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                  builder: (_) => ExerciseLibraryScreen(store: _store),
-                ),
-              ),
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 14,
-                ),
-                decoration: BoxDecoration(
-                  color: c.panel,
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(color: c.line),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.menu_book_outlined, size: 20, color: c.muted),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '动作库',
-                            style: TextStyle(
-                              color: c.text,
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 1),
-                          Text(
-                            '${exerciseCatalog.length} 个动作演示与个人重量记忆',
-                            style: TextStyle(
-                              color: c.muted,
-                              fontSize: 12,
-                              fontFeatures: AppTextStyles.tabular,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Icon(Icons.chevron_right_rounded, color: c.muted),
-                  ],
-                ),
-              ),
-            ),
-
-            if (latest != null && !hasTodayRecord) ...[
-              const SizedBox(height: 18),
+            if (split)
               Row(
+                key: const ValueKey('home_wide_layout'),
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    '最近一次',
-                    style: TextStyle(
-                      color: c.text,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
+                  Expanded(child: Semantics(container: true, child: training)),
+                  const SizedBox(width: 32),
+                  Expanded(
+                    child: Semantics(
+                      container: true,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: utilities,
+                      ),
                     ),
-                  ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () {
-                      if (widget.embeddedInShell &&
-                          widget.onSwitchTab != null) {
-                        widget.onSwitchTab!(2);
-                        return;
-                      }
-                      Navigator.of(context).push<void>(
-                        MaterialPageRoute(
-                          builder: (_) => HistoryScreen(
-                            records: _records,
-                            store: _store,
-                            apiClient: _apiClient,
-                          ),
-                        ),
-                      );
-                    },
-                    style: TextButton.styleFrom(
-                      foregroundColor: c.muted,
-                      minimumSize: const Size(48, 36),
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    child: const Text('全部 ›', style: TextStyle(fontSize: 13)),
                   ),
                 ],
-              ),
-              const SizedBox(height: 6),
-              _RecentSessionTile(
-                record: latest,
-                onTap: () => _openRecord(latest),
-              ),
+              )
+            else ...[
+              training,
+              const SizedBox(height: 28),
+              Divider(height: 1, color: c.line),
+              const SizedBox(height: 18),
+              ...utilities,
             ],
           ],
         ),
@@ -2912,6 +2943,84 @@ class _UpdateBanner extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _WidePackTile extends StatelessWidget {
+  const _WidePackTile({
+    super.key,
+    required this.index,
+    required this.pack,
+    required this.onOpen,
+    required this.onStart,
+  });
+
+  final int index;
+  final WorkoutCoursePack pack;
+  final VoidCallback onOpen;
+  final VoidCallback? onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: c.panel,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        side: BorderSide(color: c.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              key: ValueKey('home_pack_open_$index'),
+              onTap: onOpen,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 15, 8, 15),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      pack.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.text,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      '${pack.exercises.length} 个动作 · 约 ${pack.estimatedMinutes} 分钟',
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 13,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Semantics(
+            label: pack.name,
+            child: TextButton(
+              key: ValueKey('home_pack_start_$index'),
+              onPressed: onStart,
+              style: TextButton.styleFrom(
+                foregroundColor: c.accent,
+                minimumSize: const Size(64, 48),
+              ),
+              child: const Text('开练 ›'),
+            ),
+          ),
+          const SizedBox(width: 6),
+        ],
       ),
     );
   }

@@ -340,6 +340,54 @@ void main() {
   );
 
   testWidgets(
+    'HomeScreen keeps the selected duration and course actions across a fold',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      addTearDown(() {
+        ActiveWorkoutCoordinator.instance.resetForTest();
+        tester.binding.setSurfaceSize(null);
+      });
+      await tester.binding.setSurfaceSize(const Size(390, 840));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: HomeScreen(
+            date: DateTime(2026, 12, 26, 10),
+            store: FitRelayStore(),
+            autoCheckUpdate: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('60'));
+      await tester.pumpAndSettle();
+      final wide = find.byKey(const ValueKey('home_wide_layout'));
+      expect(wide, findsNothing);
+      for (final width in [740.0, 852.0, 1280.0]) {
+        await tester.binding.setSurfaceSize(Size(width, 880));
+        await tester.pumpAndSettle();
+        expect(wide, findsOneWidget);
+        expect(find.text('60 分钟'), findsOneWidget);
+        final open = tester.getRect(
+          find.byKey(const ValueKey('home_pack_open_0')),
+        );
+        final start = tester.getRect(
+          find.byKey(const ValueKey('home_pack_start_0')),
+        );
+        expect(open.left, greaterThan(width / 2));
+        expect(open.right, lessThanOrEqualTo(start.left));
+        expect(start.height, greaterThanOrEqualTo(44));
+        expect(tester.takeException(), isNull);
+      }
+      await tester.binding.setSurfaceSize(const Size(360, 780));
+      await tester.pumpAndSettle();
+      expect(wide, findsNothing);
+      expect(find.text('60 分钟'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'HomeScreen 常用训练 shows two complete tiles on 411dp & 360dp@1.3x, scrolls, and separates tap actions',
     (tester) async {
       SharedPreferences.setMockInitialValues({});

@@ -404,7 +404,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           repsMin: defaultStrengthReps,
           repsMax: defaultStrengthReps,
           restSeconds:
-              preset?.restSeconds?.clamp(15, 300) ??
+              preset?.restSeconds?.clamp(0, 600) ??
               (minutes <= 30 ? 60 : pick.restSeconds),
           loadKg: loadInfo.$1,
           loadBasis: loadInfo.$2,
@@ -444,7 +444,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
               sets: (preset?.sets ?? defaultStrengthSets).clamp(1, 8),
               repsMin: defaultStrengthReps,
               repsMax: defaultStrengthReps,
-              restSeconds: preset?.restSeconds?.clamp(15, 300) ?? 75,
+              restSeconds: preset?.restSeconds?.clamp(0, 600) ?? 75,
               loadKg: loadInfo.$1,
               loadBasis: loadInfo.$2,
               targetRir: 3,

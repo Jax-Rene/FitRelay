@@ -1431,21 +1431,58 @@ func TestExercisePresetsCRUDAndOwnerSharingAcrossInstallations(t *testing.T) {
 		t.Fatalf("PUT sets status=%d body=%s", r2.Code, r2.Body.String())
 	}
 
-	// Merge rest_seconds while keeping load and sets, clamping low/high values
-	putRestLow := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"rest_seconds":5}`))
-	putRestLow.Header.Set("Authorization", "Bearer "+tokenA1)
-	rRestLow := httptest.NewRecorder()
-	handler.ServeHTTP(rRestLow, putRestLow)
-	if rRestLow.Code != http.StatusOK || !bytes.Contains(rRestLow.Body.Bytes(), []byte(`"rest_seconds":15`)) {
-		t.Fatalf("expected rest_seconds clamped to 15, got status=%d body=%s", rRestLow.Code, rRestLow.Body.String())
+	// Merge rest_seconds while keeping load and sets, clamping to [0, 600]
+	restCases := []struct {
+		body    string
+		want    int
+		checkA2 bool
+	}{
+		{body: `{"rest_seconds":-1}`, want: 0},
+		{body: `{"rest_seconds":5}`, want: 5},
+		{body: `{"rest_seconds":0}`, want: 0, checkA2: true},
+		{body: `{"rest_seconds":600}`, want: 600},
+		{body: `{"rest_seconds":360}`, want: 360},
+		{body: `{"rest_seconds":999}`, want: 600},
 	}
-
-	putRestHigh := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"rest_seconds":999}`))
-	putRestHigh.Header.Set("Authorization", "Bearer "+tokenA1)
-	rRestHigh := httptest.NewRecorder()
-	handler.ServeHTTP(rRestHigh, putRestHigh)
-	if rRestHigh.Code != http.StatusOK || !bytes.Contains(rRestHigh.Body.Bytes(), []byte(`"rest_seconds":300`)) {
-		t.Fatalf("expected rest_seconds clamped to 300, got status=%d body=%s", rRestHigh.Code, rRestHigh.Body.String())
+	for _, tc := range restCases {
+		putRestCase := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(tc.body))
+		putRestCase.Header.Set("Authorization", "Bearer "+tokenA1)
+		rRestCase := httptest.NewRecorder()
+		handler.ServeHTTP(rRestCase, putRestCase)
+		if rRestCase.Code != http.StatusOK {
+			t.Fatalf("PUT %s status=%d body=%s", tc.body, rRestCase.Code, rRestCase.Body.String())
+		}
+		var putOut struct {
+			Preset *exercisePresetPayload `json:"exercise_preset"`
+		}
+		if err := json.Unmarshal(rRestCase.Body.Bytes(), &putOut); err != nil {
+			t.Fatalf("PUT %s unmarshal error: %v body=%s", tc.body, err, rRestCase.Body.String())
+		}
+		if putOut.Preset == nil || putOut.Preset.LoadKG == nil || *putOut.Preset.LoadKG != 40 ||
+			putOut.Preset.Sets == nil || *putOut.Preset.Sets != 5 ||
+			putOut.Preset.RestSeconds == nil || *putOut.Preset.RestSeconds != tc.want {
+			t.Fatalf("PUT %s expected load=40 sets=5 rest_seconds=%d, got %#v body=%s", tc.body, tc.want, putOut.Preset, rRestCase.Body.String())
+		}
+		if tc.checkA2 {
+			getZeroA2 := httptest.NewRequest(http.MethodGet, "/v1/exercise-presets", nil)
+			getZeroA2.Header.Set("Authorization", "Bearer "+tokenA2)
+			respZeroA2 := httptest.NewRecorder()
+			handler.ServeHTTP(respZeroA2, getZeroA2)
+			if respZeroA2.Code != http.StatusOK {
+				t.Fatalf("GET on A2 after %s status=%d body=%s", tc.body, respZeroA2.Code, respZeroA2.Body.String())
+			}
+			var outZeroA2 struct {
+				Presets map[string]exercisePresetPayload `json:"exercise_presets"`
+			}
+			if err := json.Unmarshal(respZeroA2.Body.Bytes(), &outZeroA2); err != nil {
+				t.Fatal(err)
+			}
+			pZero := outZeroA2.Presets["machine_chest_press"]
+			if pZero.LoadKG == nil || *pZero.LoadKG != 40 || pZero.Sets == nil || *pZero.Sets != 5 ||
+				pZero.RestSeconds == nil || *pZero.RestSeconds != 0 {
+				t.Fatalf("expected explicit rest_seconds=0 readable on A2, got %#v body=%s", pZero, respZeroA2.Body.String())
+			}
+		}
 	}
 
 	putRest := httptest.NewRequest(http.MethodPut, "/v1/exercise-presets/machine_chest_press", bytes.NewBufferString(`{"rest_seconds":120}`))

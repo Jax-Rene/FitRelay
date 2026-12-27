@@ -25,6 +25,7 @@ import (
 type server struct {
 	db             *sql.DB
 	ai             aiClient
+	courseVision   aiClient
 	transcriber    audioTranscriber
 	installLimiter installRateLimiter
 }
@@ -155,6 +156,7 @@ func main() {
 	}
 
 	s := &server{db: db, ai: newAIClientFromEnv(), transcriber: newGeminiTranscriberFromEnv()}
+	s.courseVision = newImportVisionClient(s.ai)
 	if s.ai != nil {
 		log.Printf("suilian api ai provider=%s model=%s", s.ai.providerName(), s.ai.modelName())
 	} else {
@@ -199,6 +201,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("DELETE /v1/coach/memories/{id}", s.withAuth(s.deleteCoachMemory))
 	mux.HandleFunc("POST /v1/coach/transcribe", s.withAuth(s.transcribe))
 	mux.HandleFunc("GET /v1/coach/transcribe/live", s.liveTranscribe)
+	mux.HandleFunc("POST /v1/course-packs/preview", s.withAuth(s.previewCoursePacks))
 	mux.HandleFunc("GET /v1/course-packs", s.withAuth(s.listCoursePacks))
 	mux.HandleFunc("PUT /v1/course-packs/{id}", s.withAuth(s.upsertCoursePack))
 	mux.HandleFunc("PATCH /v1/course-packs/{id}", s.withAuth(s.patchCoursePack))

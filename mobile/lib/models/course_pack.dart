@@ -39,7 +39,7 @@ class WorkoutCoursePack {
     final seen = <String>{};
     final result = <String>[];
     for (final ex in exercises) {
-      final muscle = muscleForExercise(ex.slug);
+      final muscle = ex.primaryMuscle;
       if (muscle == '有氧' || muscle == '全身') continue;
       if (seen.add(muscle)) {
         result.add(muscle);
@@ -139,7 +139,7 @@ class WorkoutCoursePack {
           preset: preset,
           capability: cap,
         );
-      } else if (ex.loadKg <= 0) {
+      } else if (ex.loadKg <= 0 && ex.loadBasis != 'user_input') {
         if (preset?.loadKg != null && preset!.loadKg! > 0) {
           next = ex.copyWith(loadKg: preset.loadKg!, loadBasis: 'user_input');
         } else if (cap != null && cap.lastLoadKg > 0) {
@@ -328,7 +328,7 @@ String suggestCoursePackName({
 
   final muscles = <String>{};
   for (final ex in exercises) {
-    final muscle = muscleForExercise(ex.slug);
+    final muscle = ex.primaryMuscle;
     if (muscle != '有氧' && muscle != '全身') {
       muscles.add(muscle);
     }

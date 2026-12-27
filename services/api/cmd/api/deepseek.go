@@ -121,6 +121,16 @@ func (c *deepSeekClient) modelName() string {
 }
 
 func (c *deepSeekClient) completeJSON(ctx context.Context, operation string, input any, output any) error {
+	instruction := deepSeekSystemPrompt
+	maxTokens := 2048
+	if operation == importOperation {
+		source, ok := input.(courseSource)
+		if !ok || len(source.Images) != 0 {
+			return fmt.Errorf("expected text course input")
+		}
+		instruction = importPrompt
+		maxTokens = 8192
+	}
 	inputJSON, err := json.Marshal(input)
 	if err != nil {
 		return fmt.Errorf("marshal %s input: %w", operation, err)
@@ -129,12 +139,12 @@ func (c *deepSeekClient) completeJSON(ctx context.Context, operation string, inp
 	payload, err := json.Marshal(chatCompletionRequest{
 		Model: c.model,
 		Messages: []chatMessage{
-			{Role: "system", Content: deepSeekSystemPrompt},
+			{Role: "system", Content: instruction},
 			{Role: "user", Content: prompt},
 		},
 		ResponseFormat: map[string]string{"type": "json_object"},
 		Thinking:       map[string]string{"type": "disabled"},
-		MaxTokens:      2048,
+		MaxTokens:      maxTokens,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal DeepSeek request: %w", err)
@@ -145,7 +155,7 @@ func (c *deepSeekClient) completeJSON(ctx context.Context, operation string, inp
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Content-Type", "application/json")
-	response, err := c.client.Do(req)
+	response, err := clientForOperation(c.client, operation).Do(req)
 	if err != nil {
 		return fmt.Errorf("call DeepSeek: %w", err)
 	}

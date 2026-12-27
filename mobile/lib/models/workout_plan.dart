@@ -3,6 +3,21 @@ import 'exercise_catalog.dart';
 const int defaultStrengthSets = 4;
 const int defaultStrengthReps = 12;
 
+/// Keep the exact imported duration selectable alongside the common choices.
+List<int> restDurationOptions(int current) => <int>{
+  0,
+  15,
+  30,
+  45,
+  60,
+  75,
+  90,
+  120,
+  150,
+  180,
+  current.clamp(0, 600),
+}.toList()..sort();
+
 class WorkoutExercise {
   const WorkoutExercise({
     required this.slug,
@@ -13,11 +28,13 @@ class WorkoutExercise {
     required this.restSeconds,
     required this.loadKg,
     required this.cue,
+    this.cueIsCourseNote = false,
     this.itemId,
     this.blockType = 'strength',
     this.targetDurationSeconds,
     this.targetRir = 3,
     this.loadBasis = 'explore',
+    this.customMuscle,
     this.alternativeSlugs = const [],
   });
 
@@ -29,16 +46,31 @@ class WorkoutExercise {
   final int restSeconds;
   final double loadKg;
   final String cue;
+  final bool cueIsCourseNote;
   final String? itemId;
   final String blockType;
   final int? targetDurationSeconds;
   final int targetRir;
   final String loadBasis;
+  final String? customMuscle;
+
   final List<String> alternativeSlugs;
+
+  String get primaryMuscle {
+    if (isCardio) return '有氧';
+    if (slug.startsWith('custom_') &&
+        exerciseMuscleOrder.contains(customMuscle)) {
+      return customMuscle!;
+    }
+    return muscleForExercise(slug);
+  }
 
   bool get isCardio => blockType == 'cardio' || isCardioExercise(slug);
 
   bool get isTimed => isCardio || (targetDurationSeconds ?? 0) > 0;
+
+  /// Only surface cue text in plan/workout views when it came from an imported course note.
+  String get courseNote => cueIsCourseNote ? cue.trim() : '';
 
   /// Preserve second-based targets even when older plans keep a minutes field.
   int timedSeconds(int minutes) {
@@ -79,6 +111,7 @@ class WorkoutExercise {
     int? restSeconds,
     double? loadKg,
     String? cue,
+    bool? cueIsCourseNote,
     String? itemId,
     String? blockType,
     int? targetDurationSeconds,
@@ -94,11 +127,17 @@ class WorkoutExercise {
     restSeconds: restSeconds ?? this.restSeconds,
     loadKg: loadKg ?? this.loadKg,
     cue: cue ?? this.cue,
+    cueIsCourseNote:
+        cueIsCourseNote ??
+        ((slug == null || slug == this.slug) && cue == null
+            ? this.cueIsCourseNote
+            : false),
     itemId: itemId ?? this.itemId,
     blockType: blockType ?? this.blockType,
     targetDurationSeconds: targetDurationSeconds ?? this.targetDurationSeconds,
     targetRir: targetRir ?? this.targetRir,
     loadBasis: loadBasis ?? this.loadBasis,
+    customMuscle: slug == null || slug == this.slug ? customMuscle : null,
     alternativeSlugs: alternativeSlugs ?? this.alternativeSlugs,
   );
 
@@ -116,7 +155,9 @@ class WorkoutExercise {
     'rest_seconds': restSeconds,
     if (loadKg > 0) 'suggested_load_kg': loadKg,
     'load_basis': loadBasis,
+    if (customMuscle != null) 'custom_muscle': customMuscle,
     'cue': cue,
+    if (cueIsCourseNote) 'cue_is_course_note': true,
     if (alternativeSlugs.isNotEmpty) 'alternative_slugs': alternativeSlugs,
   };
 
@@ -149,11 +190,15 @@ class WorkoutExercise {
           (blockType == 'cardio' ? 0 : 90),
       loadKg: (json['suggested_load_kg'] as num?)?.toDouble() ?? 0,
       cue: json['cue'] as String? ?? '',
+      cueIsCourseNote: json['cue_is_course_note'] == true,
       itemId: json['item_id']?.toString(),
       blockType: blockType,
       targetDurationSeconds: targetDuration,
       targetRir: (json['target_rir'] as num?)?.toInt() ?? 3,
       loadBasis: (json['load_basis'] as String?) ?? 'explore',
+      customMuscle: json['custom_muscle'] is String
+          ? json['custom_muscle'] as String
+          : null,
       alternativeSlugs:
           (json['alternative_slugs'] as List<dynamic>?)
               ?.map((item) => item.toString())
