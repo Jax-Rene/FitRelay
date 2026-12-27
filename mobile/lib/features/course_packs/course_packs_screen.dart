@@ -1061,10 +1061,23 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
     final totalMatched = visibleMyPacks.length + visibleStarterPacks.length;
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
 
+    final compact = MediaQuery.sizeOf(context).width < 380 || textScale >= 1.3;
+    void openPrograms() {
+      Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(builder: (_) => ProgramScreen(store: _store)),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('课程包'),
+        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('课程包')),
         actions: [
+          if (compact)
+            IconButton(
+              tooltip: '专项训练',
+              onPressed: openPrograms,
+              icon: const Icon(Icons.track_changes),
+            ),
           if (_store.hasRemoteSync)
             IconButton(
               tooltip: '同步云端',
@@ -1108,18 +1121,15 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                   32,
                 ),
                 children: [
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.track_changes, color: context.colors.accent),
-                    title: const Text('专项训练'),
-                    subtitle: const Text('分阶段计划 · 间歇跟练 · 成绩复测'),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push<void>(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ProgramScreen(store: _store),
-                      ),
+                  if (!compact)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.track_changes, color: context.colors.accent),
+                      title: const Text('专项训练'),
+                      subtitle: const Text('分阶段计划 · 间歇跟练 · 成绩复测'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: openPrograms,
                     ),
-                  ),
                   if (_store.hasRemoteSync) ...[
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
