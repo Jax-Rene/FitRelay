@@ -106,6 +106,7 @@ class AccountPreferences {
     'exercise_preferences_v1',
     'exercise_presets_v1',
     // Course packs & offline sync queues / dirty flags
+    'training_programs_v1',
     'workout_course_packs_v1',
     'dirty_course_packs_v1',
     'deleted_course_packs_v1',

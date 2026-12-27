@@ -15,6 +15,7 @@ import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
+import '../programs/program_screen.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
@@ -1107,6 +1108,18 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                   32,
                 ),
                 children: [
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.track_changes, color: context.colors.accent),
+                    title: const Text('专项训练'),
+                    subtitle: const Text('分阶段计划 · 间歇跟练 · 成绩复测'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ProgramScreen(store: _store),
+                      ),
+                    ),
+                  ),
                   if (_store.hasRemoteSync) ...[
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),

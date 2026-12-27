@@ -96,6 +96,27 @@ class MainActivity : FlutterActivity() {
         HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
     )
 
+    private var programSpeech: android.speech.tts.TextToSpeech? = null
+    private var programReady = false
+    private var pendingCue: String? = null
+
+    private fun programCue(text: String) {
+        pendingCue = text
+        if (programSpeech == null) {
+            programSpeech = android.speech.tts.TextToSpeech(applicationContext) { status ->
+                runOnUiThread {
+                    val engine = programSpeech ?: return@runOnUiThread
+                    programReady = status == android.speech.tts.TextToSpeech.SUCCESS &&
+                        engine.setLanguage(java.util.Locale.SIMPLIFIED_CHINESE) >= 0
+                    if (programReady) pendingCue?.let { programCue(it) }
+                }
+            }
+        } else if (programReady) {
+            pendingCue = null
+            programSpeech?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "program")
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
@@ -216,6 +237,15 @@ class MainActivity : FlutterActivity() {
             "ai.suilian.suilian_ai/device",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "programCue" -> {
+                    call.argument<String>("text")?.let { programCue(it) }
+                    result.success(null)
+                }
+                "programStop" -> {
+                    pendingCue = null
+                    programSpeech?.stop()
+                    result.success(null)
+                }
                 "setWakelock" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     runOnUiThread {
@@ -1328,6 +1358,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        pendingCue = null
+        programSpeech?.shutdown()
+        programSpeech = null
         workoutDeadline.cancel()
         cueGate.clear()
         WorkoutNotificationManager.onAction = null
