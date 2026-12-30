@@ -17,6 +17,7 @@ import '../widgets/coach_companion.dart';
 import 'account_preferences.dart';
 import 'checkin_parser.dart';
 import 'credential_store.dart';
+import 'deep_core.dart';
 import 'health_connect_service.dart';
 import 'live_adjustment.dart';
 import 'local_planner.dart';
@@ -579,18 +580,6 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       return true;
     }).toList();
 
-    final candidateSlugs = selectCandidateExerciseSlugs(
-      avoidedAreas: parsed.painAreas.toSet(),
-      constraints: constraints,
-      preferences: candidatePreferences,
-      wantedFocus: outboundCheckIn.wantedFocus,
-      avoidedFocus: effectiveAvoidedFocus,
-      frequentSlugs: frequent.toSet(),
-      dislikedSlugs: exercisePrefs.dislikedSlugs,
-      homeOnly: homeOnly,
-      maxCount: 50,
-    );
-
     final healthGate = await _resolveHealthForRequest(
       healthSnapshot != null && healthSnapshot.hasAnyData
           ? healthSnapshot.toApiContext()
@@ -606,6 +595,25 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final effectiveEnergy = hasLowSleep
         ? (parsed.energyLevel > 2 ? 2 : parsed.energyLevel)
         : parsed.energyLevel;
+    final style = trainingStyleFor(parsed);
+    final candidateSlugs = style != null
+        ? deepCoreCandidates(
+            blockedTags: blockedTags,
+            avoidedMuscles: avoidedMuscles,
+            excluded: exercisePrefs.dislikedSlugs,
+            gentle: effectiveEnergy <= 2 || (daysSinceLast ?? 0) >= 7,
+          )
+        : selectCandidateExerciseSlugs(
+            avoidedAreas: parsed.painAreas.toSet(),
+            constraints: constraints,
+            preferences: candidatePreferences,
+            wantedFocus: outboundCheckIn.wantedFocus,
+            avoidedFocus: effectiveAvoidedFocus,
+            frequentSlugs: frequent.toSet(),
+            dislikedSlugs: exercisePrefs.dislikedSlugs,
+            homeOnly: homeOnly,
+            maxCount: 50,
+          );
 
     WorkoutPlanningContext buildPlanningContext(String notice) =>
         WorkoutPlanningContext(
@@ -621,6 +629,9 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
           fallbackNotice: notice,
         );
 
+    if (style != null && !hasCoreMovement(candidateSlugs)) {
+      return _localPlanner.generate(buildPlanningContext('当前限制下没有匹配的深层核心动作。'));
+    }
     var serverResponded = false;
     try {
       final response = await _sendAuthed((token) {
@@ -639,24 +650,27 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
                 'timezone': 'Asia/Shanghai',
                 'catalog_version': 2,
                 'profile': profileContext,
-                'checkin': outboundCheckIn.toCheckInJson(daysSinceLast),
+                'checkin': {
+                  ...outboundCheckIn.toCheckInJson(daysSinceLast),
+                  'training_style': ?style?.code,
+                },
                 'muscle_states': muscleStates
                     .map((state) => state.toApiJson(now))
                     .toList(),
-                'exercise_capabilities': _buildApiCapabilities(
-                  capabilities,
-                  exercisePresets,
-                  now,
-                ),
+                'exercise_capabilities': style != null
+                    ? []
+                    : _buildApiCapabilities(capabilities, exercisePresets, now),
                 'health_context': ?health,
-                if (frequent.isNotEmpty)
+                if (style == null && frequent.isNotEmpty)
                   'frequent_exercise_slugs': frequent.take(30).toList(),
                 if (exercisePrefs.dislikedSlugs.isNotEmpty)
                   'disliked_exercise_slugs': exercisePrefs.dislikedSlugs
                       .take(100)
                       .toList(),
-                'preferred_sets_per_exercise': defaultStrengthSets,
-                'preferred_reps_per_set': defaultStrengthReps,
+                if (style == null) ...{
+                  'preferred_sets_per_exercise': defaultStrengthSets,
+                  'preferred_reps_per_set': defaultStrengthReps,
+                },
                 'available_exercise_slugs': candidateSlugs,
               }),
             )
@@ -686,11 +700,22 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         onFallback?.call(ApiException(notice, 200));
         return fallback;
       }
-      final hydrated = applyExercisePresetsToPlan(
-        plan,
-        presets: exercisePresets,
-        capabilities: capabilities,
-      );
+      if (style != null && !matchesDeepCorePlan(plan, candidateSlugs)) {
+        const notice = '云端动作与本次深层核心目标不符，已改用垫上专项方案。';
+        onFallback?.call(const ApiException(notice, 200));
+        return _localPlanner.generate(buildPlanningContext(notice));
+      }
+      final hydrated = style != null
+          ? plan.copyWith(
+              title: style.title,
+              trainingStyle: style,
+              estimatedMinutes: estimatePlanMinutes(plan.exercises),
+            )
+          : applyExercisePresetsToPlan(
+              plan,
+              presets: exercisePresets,
+              capabilities: capabilities,
+            );
       final violation = _planViolationKind(
         hydrated,
         dislikedSlugs: exercisePrefs.dislikedSlugs,
@@ -1052,6 +1077,23 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
         explicitMaxMinutes ??
         normalizeSessionMaxMinutes(current.sessionMaxMinutes);
     final isShortenRequest = type == 'shorten' || explicitMaxMinutes != null;
+    // Keep timed mat exercises and completed slots intact during edits. The
+    // generic adjustment API accepts the entire strength catalog.
+    if (current.trainingStyle != null || trainingStyleFor(parsedRaw) != null) {
+      return _localPlanner.adjust(
+        current,
+        WorkoutAdjustmentRequest(
+          type: type,
+          remainingMinutes: explicitMaxMinutes ?? remainingMinutes,
+          targetItemId: targetItemId,
+          avoidArea: avoidArea,
+          rawText: rawText,
+        ),
+        completedExerciseIndices: effectiveCompletedIndices,
+        constraints: constraints,
+        dislikedSlugs: exercisePrefs.dislikedSlugs,
+      );
+    }
     final frequent = exercisePrefs.frequentSlugsOrdered.where((slug) {
       if (homeOnly && !isHomeBodyweightExerciseSlug(slug)) return false;
       if (avoidRunning && isRunningText(slug)) return false;

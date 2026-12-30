@@ -915,9 +915,9 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
             const EditorialSectionHeader(title: '动作步骤'),
             const SizedBox(height: 8),
             Divider(height: 1, color: context.colors.line),
-            for (var i = 0; i < entry.instructions.length; i++) ...[
+            for (final (i, step) in entry.displayInstructions.indexed) ...[
               if (i > 0) Divider(height: 1, color: context.colors.line),
-              _Instruction(index: i + 1, text: entry.instructions[i]),
+              _Instruction(index: i + 1, text: step),
             ],
             Divider(height: 1, color: context.colors.line),
             const SizedBox(height: 16),

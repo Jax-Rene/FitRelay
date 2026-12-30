@@ -294,6 +294,16 @@ int? normalizeSessionMaxMinutes(num? rawMinutes) {
   return value.clamp(5, 180);
 }
 
+/// A specific request stays with this session, not the user's permanent profile.
+enum TrainingStyle {
+  matPilates('mat_pilates', '垫上普拉提 · 深层核心'),
+  deepCore('deep_core', '深层核心稳定训练');
+
+  const TrainingStyle(this.code, this.title);
+  final String code;
+  final String title;
+}
+
 class WorkoutPlan {
   const WorkoutPlan({
     required this.id,
@@ -304,6 +314,7 @@ class WorkoutPlan {
     required this.source,
     required this.exercises,
     this.sessionType = 'full_body',
+    this.trainingStyle,
     this.intensityGuidance = '',
     this.fallbackNotice,
     this.sessionAvoidedFocus = const [],
@@ -320,6 +331,7 @@ class WorkoutPlan {
   final String source;
   final List<WorkoutExercise> exercises;
   final String sessionType;
+  final TrainingStyle? trainingStyle;
   final String intensityGuidance;
   final String? fallbackNotice;
   // Local-only session context persisted in cache and excluded from HTTP payloads.
@@ -337,6 +349,7 @@ class WorkoutPlan {
     String? source,
     List<WorkoutExercise>? exercises,
     String? sessionType,
+    TrainingStyle? trainingStyle,
     String? intensityGuidance,
     String? fallbackNotice,
     List<String>? sessionAvoidedFocus,
@@ -353,6 +366,7 @@ class WorkoutPlan {
     source: source ?? this.source,
     exercises: exercises ?? this.exercises,
     sessionType: sessionType ?? this.sessionType,
+    trainingStyle: trainingStyle ?? this.trainingStyle,
     intensityGuidance: intensityGuidance ?? this.intensityGuidance,
     fallbackNotice: fallbackNotice ?? this.fallbackNotice,
     sessionAvoidedFocus: sessionAvoidedFocus == null
@@ -393,10 +407,12 @@ class WorkoutPlan {
       'exercises': exercises.map((item) => item.toJson()).toList(),
       if (includeLocal &&
           (avoidedFocus.isNotEmpty ||
+              trainingStyle != null ||
               blockedRiskTags.isNotEmpty ||
               maxMinutes != null ||
               avoidRunning))
         'local_context': {
+          'training_style': ?trainingStyle?.code,
           if (avoidedFocus.isNotEmpty) 'avoided_focus': avoidedFocus,
           if (blockedRiskTags.isNotEmpty) 'blocked_risk_tags': blockedRiskTags,
           'max_minutes': ?maxMinutes,
@@ -406,6 +422,7 @@ class WorkoutPlan {
   }
 
   static ({
+    TrainingStyle? trainingStyle,
     List<String> avoidedFocus,
     List<String> blockedRiskTags,
     int? maxMinutes,
@@ -414,6 +431,7 @@ class WorkoutPlan {
   _parseLocalContext(Object? rawContext) {
     if (rawContext is! Map) {
       return (
+        trainingStyle: null,
         avoidedFocus: const [],
         blockedRiskTags: const [],
         maxMinutes: null,
@@ -452,6 +470,9 @@ class WorkoutPlan {
         : null;
     final avoidRunning = rawContext['avoid_running'] == true;
     return (
+      trainingStyle: TrainingStyle.values
+          .where((style) => style.code == rawContext['training_style'])
+          .firstOrNull,
       avoidedFocus: avoidedFocus,
       blockedRiskTags: blockedRiskTags,
       maxMinutes: maxMinutes,
@@ -475,6 +496,7 @@ class WorkoutPlan {
           .map((item) => WorkoutExercise.fromJson(item as Map<String, dynamic>))
           .toList(),
       sessionAvoidedFocus: localContext.avoidedFocus,
+      trainingStyle: localContext.trainingStyle,
       sessionBlockedRiskTags: localContext.blockedRiskTags,
       sessionMaxMinutes: localContext.maxMinutes,
       sessionAvoidRunning: localContext.avoidRunning,

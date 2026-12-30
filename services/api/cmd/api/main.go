@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -49,6 +50,7 @@ type planRequest struct {
 	Profile   map[string]any `json:"profile"`
 	Checkin   struct {
 		RawText              string           `json:"raw_text"`
+		TrainingStyle        string           `json:"training_style,omitempty"`
 		AvailableMinutes     int              `json:"available_minutes"`
 		EnergyLevel          int              `json:"energy_level"`
 		DaysSinceLastWorkout *int             `json:"days_since_last_workout,omitempty"`
@@ -455,25 +457,37 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dislikedSet := makeSlugSet(request.DislikedExerciseSlugs)
-	filteredCandidates := filterOutSlugs(request.AvailableExerciseSlugs, dislikedSet)
-	request.AvailableExerciseSlugs = filteredCandidates
-	if len(request.FrequentExerciseSlugs) > 0 {
+	request.AvailableExerciseSlugs = filterOutSlugs(request.AvailableExerciseSlugs, dislikedSet)
+	allowed := makeSlugSet(request.AvailableExerciseSlugs)
+	timedCore := request.Checkin.TrainingStyle != ""
+	if timedCore {
+		if request.Checkin.TrainingStyle != "mat_pilates" && request.Checkin.TrainingStyle != "deep_core" {
+			writeError(w, http.StatusUnprocessableEntity, "unsupported_training_style", "暂不支持该训练方式。", request.RequestID, false)
+			return
+		}
+		if len(allowed) == 0 || slices.Contains(request.Checkin.AvoidedFocus, "core") {
+			writeError(w, http.StatusUnprocessableEntity, "no_matching_exercises", "没有符合本次核心训练要求的动作。", request.RequestID, false)
+			return
+		}
+		// Strength history must not reintroduce weights or rep targets into timed sessions.
+		request.ExerciseCapabilities = []exerciseCapabilityInput{}
+		request.FrequentExerciseSlugs = nil
+		request.PreferredSetsPerExercise = 0
+		request.PreferredRepsPerSet = 0
+	} else if len(request.FrequentExerciseSlugs) > 0 {
 		request.FrequentExerciseSlugs = filterOutSlugs(request.FrequentExerciseSlugs, dislikedSet)
 	}
-	if s.ai != nil && len(request.AvailableExerciseSlugs) > 0 {
+	if s.ai != nil && len(allowed) > 0 {
 		started := time.Now()
 		var aiPlan workoutPlan
 		aiInput := request
 		aiInput.HealthContext = healthForAI(r, request.HealthContext)
 		err := s.ai.completeJSON(r.Context(), "generate_workout_plan", aiInput, &aiPlan)
-		allowed := make(map[string]bool, len(request.AvailableExerciseSlugs))
-		for _, slug := range request.AvailableExerciseSlugs {
-			if slug != "" && !dislikedSet[slug] {
-				allowed[slug] = true
-			}
-		}
 		knownCaps := buildKnownCapabilities(request.ExerciseCapabilities)
 		repaired := false
+		if err == nil && timedCore {
+			err = validateTimedCorePlan(&aiPlan, request.Checkin.AvailableMinutes)
+		}
 		if err == nil {
 			repaired, err = validateAIPlan(&aiPlan, request.Checkin.AvailableMinutes, allowed, knownCaps)
 		}
@@ -488,6 +502,11 @@ func (s *server) plan(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("AI plan fallback request_id=%s reason=%v", request.RequestID, err)
 		s.recordAIRun(r, request.RequestID, "plans", "fallback", time.Since(started))
+	}
+	if timedCore {
+		// Only the client has the style-specific catalog and offline planner.
+		writeError(w, http.StatusServiceUnavailable, "training_style_unavailable", "在线专项计划暂不可用，请使用本地专项计划。", request.RequestID, true)
+		return
 	}
 	plan := deterministicPlanForRequest(request)
 	writeJSON(w, http.StatusOK, map[string]any{"result_type": "workout_plan", "request_id": request.RequestID, "source": "deterministic_fallback", "plan": plan})

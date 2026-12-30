@@ -1,4 +1,4 @@
-final _avoidCardioClauseSplitPattern = RegExp(r'[，。,.；;！？!?\n]');
+final _clauseSplitPattern = RegExp(r'[，。,.；;！？!?\n]');
 
 const _avoidedDegreeModifierPattern =
     r'(?:得|的)?(?:太|过|很|那么|这么|挺|蛮|特别|非常|过于|更|重|久|长|累|猛|狠|难|强|快|高|深|酸|大重量|高强度|超过|多(?![练做]))'
@@ -19,7 +19,7 @@ final _avoidCardioPreferencePattern = RegExp(
 bool isAvoidCardioPreference(String rawText) {
   final text = rawText.trim();
   if (text.isEmpty) return false;
-  for (final rawClause in text.split(_avoidCardioClauseSplitPattern)) {
+  for (final rawClause in text.split(_clauseSplitPattern)) {
     final clause = rawClause.trim();
     if (clause.isEmpty) continue;
     if (_avoidCardioPreferencePattern.hasMatch(clause)) {
@@ -27,6 +27,48 @@ bool isAvoidCardioPreference(String rawText) {
     }
   }
   return false;
+}
+
+enum _CoreIntent { pilates, deepCore }
+
+// Treat the style and a following target as one mention, so a negation in
+// “不练普拉提深层核心” applies to both. “深层肌肉” alone has no body area.
+const _deepCoreTarget = r'深层的?(?:核心|腹肌)|(?:核心|腹部)深层|腹横肌|\bdeep[ -]core\b';
+final _coreMention = RegExp(
+  r'(普拉提|\bpilates\b)(?:式|的)?(?:\s*(?:'
+  '$_deepCoreTarget|深层肌肉|深层肌群))?|$_deepCoreTarget',
+  caseSensitive: false,
+);
+final _coreHistory = RegExp(
+  r'昨天|昨日|前天|上次|上周|之前|以前|刚刚|刚才|已经|(?:练|做|上)(?:过|了|完)|\byesterday\b',
+);
+final _currentRequest = RegExp(r'今天|今晚|现在|这次|改练|改成|\btoday\b');
+final _coreRejectedBefore = RegExp(
+  r'(?:不(?:太想|想|要|能|用|喜欢|需要|适合|是)?|(?<![特区个分告])别|避开|跳过|去掉|取消|讨厌)'
+  r'(?:再|继续|给我|安排|做|练|训练|任何|垫上)*\s*$|\b(?:no|not|avoid|skip)\s+$',
+);
+final _coreRejectedAfter = RegExp(
+  r'^\s*(?:训练|课)?(?:今天|这次|先|暂时|已经)?'
+  r'(?:(?:练|做|上)(?:过|完|了)|不适合|跳过|(?:不想?|不要|别)(?:练|做)?(?=\s*$|了|吧|改))',
+);
+
+_CoreIntent? _coreIntent(String text) {
+  _CoreIntent? intent;
+  for (final clause in text.toLowerCase().split(_clauseSplitPattern)) {
+    for (final mention in _coreMention.allMatches(clause)) {
+      final before = clause.substring(0, mention.start);
+      final after = clause.substring(mention.end);
+      if (before.lastIndexOf(_coreHistory) >
+              before.lastIndexOf(_currentRequest) ||
+          _coreRejectedBefore.hasMatch(before) ||
+          _coreRejectedAfter.hasMatch(after)) {
+        continue;
+      }
+      if (mention.group(1) != null) return _CoreIntent.pilates;
+      intent = _CoreIntent.deepCore;
+    }
+  }
+  return intent;
 }
 
 class ParsedCheckIn {
@@ -51,6 +93,9 @@ class ParsedCheckIn {
   final String? highRiskMessage;
 
   bool get isHighRisk => highRiskReason != null;
+  bool get wantsPilates => _coreIntent(rawText) == _CoreIntent.pilates;
+  bool get wantsDeepCore =>
+      !avoidedFocus.contains('core') && _coreIntent(rawText) != null;
 
   ParsedCheckIn copyWith({
     String? rawText,
@@ -87,8 +132,17 @@ class ParsedCheckIn {
 
   String toSummaryText() {
     final parts = <String>['约 $availableMinutes 分钟'];
+    if (wantsPilates) parts.add('普拉提');
     if (wantedFocus.isNotEmpty) {
-      parts.add(wantedFocus.map(_focusLabel).join(' + '));
+      parts.add(
+        wantedFocus
+            .map(
+              (focus) => focus == 'core' && wantsDeepCore
+                  ? '深层核心'
+                  : _focusLabel(focus),
+            )
+            .join(' + '),
+      );
     }
     if (avoidedFocus.isNotEmpty) {
       parts.add('避开${avoidedFocus.map(_focusLabel).join('、')}');
@@ -230,9 +284,9 @@ class CheckInParser {
     '核心': 'core',
     '腹': 'core',
   };
-  static final _avoidedClauseSplitPattern = _avoidCardioClauseSplitPattern;
   static const _focusTermPattern =
-      r'(?:(?:大|小)?腿部?|胸部?|胸肌|背部?|背肌|肩膀|肩部?|手臂|核心|腹部?|腹肌|有氧(?:运动|训练)?|跑步)';
+      r'(?:(?:大|小)?腿部?|胸部?|胸肌|背部?|背肌|肩膀|肩部?|手臂|'
+      '$_deepCoreTarget|核心|腹部?|腹肌|有氧(?:运动|训练)?|跑步)';
   static const _focusListPattern =
       '$_focusTermPattern(?:\\s*(?:和|跟|与|以及|及|或|或者|还有|、)\\s*$_focusTermPattern)*';
   static const _avoidedVerbPattern = r'(?:安排|加|排|做|训练|练)';
@@ -702,7 +756,7 @@ class CheckInParser {
 
   static List<String> _parseAvoidedFocus(String text) {
     final avoided = <String>{};
-    for (final rawClause in text.split(_avoidedClauseSplitPattern)) {
+    for (final rawClause in text.split(_clauseSplitPattern)) {
       final clause = rawClause.trim();
       if (clause.isEmpty) continue;
       for (final match in _prefixAvoidedFocusPattern.allMatches(clause)) {
@@ -736,8 +790,13 @@ class CheckInParser {
       wanted.add('shoulders');
     }
     if (text.contains('手臂') && !avoided.contains('arms')) wanted.add('arms');
-    if ((text.contains('核心') || text.contains('腹')) &&
-        !avoided.contains('core')) {
+    // A rejected or historical deep-core phrase must not be reclassified
+    // as a generic “核心” or “腹” request by the substring check.
+    final otherFocus = text.replaceAll(_coreMention, '');
+    if (!avoided.contains('core') &&
+        (_coreIntent(text) != null ||
+            otherFocus.contains('核心') ||
+            otherFocus.contains('腹'))) {
       wanted.add('core');
     }
     if (text.contains('有氧') && !avoided.contains('cardio')) {

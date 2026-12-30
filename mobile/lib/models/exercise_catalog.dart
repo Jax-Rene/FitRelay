@@ -79,6 +79,17 @@ class ExerciseCatalogEntry {
 
   String get workoutName => _curatedExerciseDisplayNames[slug] ?? name;
 
+  // The imported text describes upper-leg abduction, but the catalog
+  // demonstration shows lower-leg adduction.
+  List<String> get displayInstructions =>
+      slug == 'ex_side_lying_hip_adduction_male'
+      ? const [
+          '侧卧，下侧腿伸直，上侧腿屈膝，脚掌踩在下侧腿前方。',
+          '骨盆保持稳定，呼气轻抬下侧腿，吸气慢慢放下。',
+          '避免身体后仰，两侧练习时间相同。',
+        ]
+      : instructions;
+
   String get thumbnailAsset => images.first;
 
   String? get animationAsset =>
@@ -401,6 +412,10 @@ const _homeBodyweightExerciseNames = <String, String>{
   'ex_bodyweight_standing_calf_raise': '站姿提踵',
   'ex_side_lying_hip_adduction_male': '侧卧髋内收',
   'ex_dead_bug': '死虫式',
+  'ex_pelvic_tilt': '仰卧骨盆倾斜',
+  'ex_pelvic_tilt_into_bridge': '骨盆卷动桥式',
+  'ex_spine_twist': '坐姿脊柱旋转',
+  'ex_side_bridge_v_2': '侧桥',
   'ex_crunch_floor': '仰卧卷腹',
   'ex_alternate_heel_touchers': '仰卧交替摸踵',
   'ex_scapula_push_up': '肩胛俯卧撑',

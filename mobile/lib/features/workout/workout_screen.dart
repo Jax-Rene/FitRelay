@@ -13,6 +13,7 @@ import '../../models/workout_record.dart';
 import '../../services/account_preferences.dart';
 import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
+import '../../services/deep_core.dart';
 import '../../services/device_service.dart';
 import '../../services/local_planner.dart';
 import '../../services/live_adjustment.dart';
@@ -141,7 +142,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   late final int _accountEpoch;
   late String _sessionId;
-  late String _planTitle;
+  late WorkoutPlan _plan;
   late List<WorkoutExercise> _exercises;
   late int _exerciseIndex;
   late Map<int, int> _setIndexByExercise;
@@ -298,7 +299,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final resume = widget.resumeSession;
     if (resume != null && resume.plan.exercises.isNotEmpty) {
       _sessionId = resume.sessionId;
-      _planTitle = resume.plan.title;
+      _plan = resume.plan;
       _exercises = ensureUniqueWorkoutItemIds(resume.plan.exercises);
       _exerciseIndex = resume.currentExerciseIndex.clamp(
         0,
@@ -331,7 +332,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     } else {
       final now = _now();
       _sessionId = 'sess_${now.millisecondsSinceEpoch}';
-      _planTitle = widget.plan.title;
+      _plan = widget.plan;
       _exercises = ensureUniqueWorkoutItemIds(widget.plan.exercises);
       _exerciseIndex = 0;
       _setIndexByExercise = {for (var i = 0; i < _exercises.length; i++) i: 1};
@@ -472,7 +473,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   ActiveWorkoutSession _snapshotSession() => ActiveWorkoutSession(
     sessionId: _sessionId,
-    plan: widget.plan.copyWith(title: _planTitle, exercises: _exercises),
+    plan: _plan.copyWith(exercises: _exercises),
     startedAtMs: _startedAt.millisecondsSinceEpoch,
     currentExerciseIndex: _exerciseIndex,
     perExerciseSetIndex: Map<int, int>.from(_setIndexByExercise),
@@ -1636,7 +1637,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           completedSetsByExercise: Map.unmodifiable(setsBySlug),
           setLogs: List.unmodifiable(_completedSetLogs),
           performedExercises: List.unmodifiable(performedExercises),
-          planTitle: _planTitle,
+          planTitle: _plan.title,
           cardioMinutes: cardioMinutes,
           endedEarly: endedEarly,
           store: _store,
@@ -1919,6 +1920,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final isHome = isHomeTrainingEnvironment(profile.defaultEnvironment);
     final avoidRunning = hasAvoidRunningPreference(profile, memories);
     final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
+      plan: _plan.copyWith(exercises: _exercises),
       current: current,
       excludeSlugs: exclude,
       frequentSlugs: prefs.frequentSlugs,
@@ -2099,13 +2101,18 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     if (!mounted || !_canReplace(snapshot)) return;
     final current = _exercise;
     unawaited(_store.recordExerciseChoice(selected.slug));
-    final replacement = buildExerciseFromCatalog(
-      selected,
-      preset: presets[selected.slug],
-      capability: _capabilities[selected.slug],
-      fallbackSets: current.isCardio ? defaultStrengthSets : current.sets,
-      itemId: current.itemId,
-    );
+    final coreReplacement = _plan.trainingStyle == null
+        ? null
+        : deepCoreSwap(current, selected.slug);
+    final replacement =
+        coreReplacement ??
+        buildExerciseFromCatalog(
+          selected,
+          preset: presets[selected.slug],
+          capability: _capabilities[selected.slug],
+          fallbackSets: current.isCardio ? defaultStrengthSets : current.sets,
+          itemId: current.itemId,
+        );
     setState(() {
       _markStateMutated();
       _resetPrimaryActionCooldown();
@@ -2777,6 +2784,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final constraints = collectProfileConstraints(profile, memories);
     final exclude = {..._exercises.map((e) => e.slug), ...prefs.dislikedSlugs};
     final replacement = const LocalWorkoutPlanner().pickReplacementExercise(
+      plan: _plan.copyWith(exercises: _exercises),
       current: current,
       excludeSlugs: exclude,
       frequentSlugs: prefs.frequentSlugs,
@@ -2989,10 +2997,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final oldRestByExercise = Map<int, int>.from(_restByExercise);
     final oldSkippedIndices = Set<int>.from(_skippedIndices);
 
-    final currentPlan = widget.plan.copyWith(
-      title: _planTitle,
-      exercises: sentExercises,
-    );
+    final currentPlan = _plan.copyWith(exercises: sentExercises);
     WorkoutPlan adjusted;
     try {
       adjusted = await _apiClient.adjustPlan(
@@ -3064,7 +3069,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     setState(() {
       _markStateMutated();
       _resetPrimaryActionCooldown();
-      _planTitle = adjusted.title;
+      _plan = adjusted;
       _exercises = reconciled.exercises;
       _exerciseIndex = reconciled.exerciseIndex;
       _setIndexByExercise = reconciled.setIndexByExercise;
@@ -3229,7 +3234,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   Widget _buildFocusSetView(AppPalette c, {required bool disableAnimations}) {
     final cap = _capabilities[_exercise.slug];
-    final courseNote = _exercise.courseNote;
+    final note = _plan.trainingStyle != null && _exercise.blockType == 'core'
+        ? _exercise.cue.trim()
+        : _exercise.courseNote;
     final currentSet = _currentSetIndex;
     final currentLoad = _currentLoad;
     final currentReps = _currentReps;
@@ -3612,7 +3619,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               ),
                             ],
                           ),
-                          if (courseNote.isNotEmpty) ...[
+                          if (note.isNotEmpty) ...[
                             SizedBox(height: compact ? 6 : 8),
                             Container(
                               padding: EdgeInsets.symmetric(
@@ -3626,7 +3633,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                 ),
                               ),
                               child: Text(
-                                courseNote,
+                                note,
                                 textAlign: TextAlign.center,
                                 maxLines: compact ? 2 : 3,
                                 overflow: TextOverflow.ellipsis,

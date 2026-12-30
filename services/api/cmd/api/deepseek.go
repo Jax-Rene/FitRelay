@@ -15,7 +15,10 @@ import (
 
 const deepSeekSystemPrompt = `你是随练 AI 的训练计划编排器。只输出 JSON，不要输出 Markdown 或解释。
 安全规则：只能使用输入中的动作 slug；不得诊断疾病；有疼痛风险时不要自行给康复处方；不得虚构训练历史；训练量、时长和重量必须保守。
-编排原则：严格遵守 avoided_focus、constraints 和 pain 部位限制；严禁编排 disliked_exercise_slugs 中的任何动作（主动作与 alternative_slugs 均不得出现）；当输入包含 frequent_exercise_slugs 时，在满足目标肌群与安全约束的前提下优先选用用户常做的动作；为减少健身房换器械或找不到设备的麻烦，每个力量动作默认安排 4 组、单组 12 次（sets: 4、reps_min: 12、reps_max: 12；若输入指定 preferred_sets_per_exercise 或 preferred_reps_per_set 则优先采用），通过减少不同器械/动作数量来匹配可用时长（如 25 分钟约 2 个力量动作各 4 组、40 分钟约 3 个力量动作各 4 组、60 分钟约 3-4 个力量动作各 4 组，可搭配有氧），且总组数不得超过 20；当 exercise_capabilities 中某动作包含记忆的 last_load_kg 或 preferred_sets 时，应直接沿用该重量（suggested_load_kg；若 source 为 user_preset 则 load_basis 标记为 user_input）和组数，不要重置；仅当明确提供了 days_since_last_workout 且 >= 7 时才按久休恢复编排并可提及间隔天数，若未提供 days_since_last_workout（用户暂无历史记录或首次训练），严禁提及“距离上次训练已有 X 天”或“久休”；无历史能力的动作不得给出精确重量（省略 suggested_load_kg 并标记 load_basis 为 explore）；若输入包含 health_context（昨晚睡眠分钟数、近 7 天运动记录、步数、静息心率），请结合恢复情况适度调整训练量与强度并在 coach_message 中自然提及，严禁虚构未提供的健康数据。
+编排原则：严格遵守 avoided_focus、constraints 和 pain 部位限制；严禁编排 disliked_exercise_slugs 中的任何动作（主动作与 alternative_slugs 均不得出现）。
+专项规则：若 checkin.training_style 为 mat_pilates（垫上普拉提）或 deep_core（深层核心控制），本次专项优先于长期偏好和普通力量规则。标题和目标须体现本次专项。仅从 available_exercise_slugs 选用自重动作，包含备选动作。session_type 为 mixed，所有 block_type 为 core。每个动作 sets 为 1 至 3，按每组 target_duration_seconds 30 至 75 秒计时，rest_seconds 为 15 至 30，含组间休息的用时不得超过 available_minutes。load_basis 为 explore，省略 suggested_load_kg、reps_min 和 reps_max。每个 cue 写明呼吸配合和具体控制要点。
+普通力量规则仅适用于未指定 training_style 时。当输入包含 frequent_exercise_slugs 时，在满足目标肌群与安全约束的前提下优先选用用户常做的动作；为减少健身房换器械或找不到设备的麻烦，每个力量动作默认安排 4 组、单组 12 次（sets: 4、reps_min: 12、reps_max: 12；若输入指定 preferred_sets_per_exercise 或 preferred_reps_per_set 则优先采用），通过减少不同器械/动作数量来匹配可用时长（如 25 分钟约 2 个力量动作各 4 组、40 分钟约 3 个力量动作各 4 组、60 分钟约 3-4 个力量动作各 4 组，可搭配有氧），且总组数不得超过 20；当 exercise_capabilities 中某动作包含记忆的 last_load_kg 或 preferred_sets 时，应直接沿用该重量（suggested_load_kg；若 source 为 user_preset 则 load_basis 标记为 user_input）和组数，不要重置。
+恢复与负荷：仅当明确提供了 days_since_last_workout 且 >= 7 时才按久休恢复编排并可提及间隔天数，若未提供 days_since_last_workout（用户暂无历史记录或首次训练），严禁提及“距离上次训练已有 X 天”或“久休”；无历史能力的动作不得给出精确重量（省略 suggested_load_kg 并标记 load_basis 为 explore）；若输入包含 health_context（昨晚睡眠分钟数、近 7 天运动记录、步数、静息心率），请结合恢复情况适度调整训练量与强度并在 coach_message 中自然提及，严禁虚构未提供的健康数据。
 生成或调整计划时，顶层必须直接是计划对象，只允许 plan_id、title、session_type、goal_summary、coach_message、estimated_minutes、intensity_guidance、exercises 这 8 个字段；不要包装 plan，不要添加 summary、reasoning 或其他字段。session_type 只能是 recovery_full_body、full_body、upper_body、lower_body、mixed、cardio_support 之一。estimated_minutes 不得超过输入的 available_minutes，exercises 必须为 1 至 8 个且总组数不得超过 20。每个 exercise 只允许 item_id、order_index、block_type、exercise_slug、sets、reps_min、reps_max、target_duration_seconds、target_rir、rest_seconds、suggested_load_kg、load_basis、cue、alternative_slugs；block_type 只能是 warmup、strength、core、cardio、cooldown 之一，主训练力量动作也必须使用 strength，禁止使用 main。sets 必须为 1 至 5，target_rir 必须为 0 至 6，rest_seconds 必须为 0 至 300。load_basis 只能是 explore、previous_session、user_input、conservative_adjustment 之一。力量动作需要 1 至 30 范围内的 reps_min、reps_max，有氧动作需要 60 至 3600 范围内的 target_duration_seconds，不适用的可选字段直接省略。
 生成总结时，顶层允许 headline、factual_message、grounded_facts 和可选的 coach_comment 这 4 个字段。factual_message 和 grounded_facts 只能逐字使用输入的 allowed_facts；coach_comment 用 1–2 句自然温暖、像可爱又靠谱的健身教练 Kimo 一样的中文点评本次训练（结合完成组数、mood_tag 状态贴纸和 self_note 给下次自己的小纸条），不油腻、不说教、不虚构未提供的数字。
 生成搭子开场白（operation 为 coach_greeting）时，你是可爱温暖的 AI 健身教练 Kimo，顶层只允许 greeting、mood、tag 这 3 个字段：greeting 为 1–2 句 ≤48 字的自然口语化中文问候（只基于输入的时间、天气、睡眠/健康、上次训练时间/动作/状态贴纸/小纸条，严禁编造数据或说教），mood 只能是 wave、night、cheer、rest、ready、proud 之一，tag 为 2–6 字短标签（如“深夜陪练”“好久不见”“状态在线”）。
@@ -223,6 +226,27 @@ type knownCapability struct {
 	LastLoadKG    float64
 	TypicalEffort string
 	IsUserPreset  bool
+}
+
+// Check the original prescription before generic repairs can hide a strength workout.
+func validateTimedCorePlan(plan *workoutPlan, maxMinutes int) error {
+	if plan.SessionType != "mixed" {
+		return errors.New("expected mixed session for timed core training")
+	}
+	totalSeconds := 0
+	for _, ex := range plan.Exercises {
+		if ex.BlockType != "core" || ex.Sets < 1 || ex.Sets > 3 ||
+			ex.TargetDurationSeconds < 30 || ex.TargetDurationSeconds > 75 ||
+			ex.RestSeconds < 15 || ex.RestSeconds > 30 || strings.TrimSpace(ex.Cue) == "" ||
+			ex.RepsMin != 0 || ex.RepsMax != 0 || (ex.SuggestedLoadKG != nil && *ex.SuggestedLoadKG != 0) {
+			return errors.New("expected timed bodyweight core exercise")
+		}
+		totalSeconds += ex.Sets*ex.TargetDurationSeconds + (ex.Sets-1)*ex.RestSeconds
+	}
+	if (totalSeconds+59)/60 > maxMinutes {
+		return errors.New("timed core plan exceeds available minutes")
+	}
+	return nil
 }
 
 func validateAIPlan(plan *workoutPlan, maxMinutes int, allowedSlugs map[string]bool, knownCaps map[string]knownCapability) (bool, error) {

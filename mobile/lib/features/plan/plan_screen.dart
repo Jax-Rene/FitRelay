@@ -8,6 +8,7 @@ import '../../models/workout_plan.dart';
 import '../../models/set_timer.dart';
 import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
+import '../../services/deep_core.dart';
 import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
@@ -490,6 +491,7 @@ class _PlanScreenState extends State<PlanScreen> {
     final isHome = isHomeTrainingEnvironment(profile.defaultEnvironment);
     final avoidRunning = hasAvoidRunningPreference(profile, memories);
     final candidates = const LocalWorkoutPlanner().pickQuickSwapCandidates(
+      plan: _plan,
       current: target,
       excludeSlugs: exclude,
       frequentSlugs: prefs.frequentSlugs,
@@ -868,6 +870,7 @@ class _PlanScreenState extends State<PlanScreen> {
                                 ),
                                 index: i,
                                 exercise: _plan.exercises[i],
+                                showCoreCue: _plan.trainingStyle != null,
                                 estimatedMinutes: _exerciseMinutes(
                                   _plan.exercises[i],
                                 ),
@@ -1124,13 +1127,18 @@ class _PlanScreenState extends State<PlanScreen> {
     final presets = await _store.loadExercisePresets();
     final capabilities = await _store.loadCapabilities();
     if (!mounted || !_matchesPlanTarget(index, initial, current)) return;
-    final replacement = buildExerciseFromCatalog(
-      selected,
-      preset: presets[selected.slug],
-      capability: capabilities[selected.slug],
-      fallbackSets: current.isCardio ? defaultStrengthSets : current.sets,
-      itemId: current.itemId,
-    );
+    final coreReplacement = _plan.trainingStyle == null
+        ? null
+        : deepCoreSwap(current, selected.slug);
+    final replacement =
+        coreReplacement ??
+        buildExerciseFromCatalog(
+          selected,
+          preset: presets[selected.slug],
+          capability: capabilities[selected.slug],
+          fallbackSets: current.isCardio ? defaultStrengthSets : current.sets,
+          itemId: current.itemId,
+        );
     _replaceExercise(
       index,
       replacement,
@@ -1202,6 +1210,7 @@ class _PlanScreenState extends State<PlanScreen> {
       ...prefs.dislikedSlugs,
     };
     final replacement = const LocalWorkoutPlanner().pickReplacementExercise(
+      plan: _plan,
       current: target,
       excludeSlugs: exclude,
       frequentSlugs: prefs.frequentSlugs,
@@ -1320,6 +1329,7 @@ class _TimelineExerciseRow extends StatelessWidget {
     super.key,
     required this.index,
     required this.exercise,
+    required this.showCoreCue,
     required this.estimatedMinutes,
     required this.store,
     required this.canOpenDetail,
@@ -1332,6 +1342,7 @@ class _TimelineExerciseRow extends StatelessWidget {
 
   final int index;
   final WorkoutExercise exercise;
+  final bool showCoreCue;
   final int estimatedMinutes;
   final FitRelayStore store;
   final bool Function() canOpenDetail;
@@ -1362,7 +1373,8 @@ class _TimelineExerciseRow extends StatelessWidget {
       exercise.slug,
       fallbackName: exercise.name,
     );
-    final courseNote = exercise.courseNote;
+    final isCoreCue = showCoreCue && exercise.blockType == 'core';
+    final note = isCoreCue ? exercise.cue.trim() : exercise.courseNote;
     final subtitle = exercise.isTimed
         ? [
             '${exercise.sets > 1 ? '${exercise.sets} 组 × ' : ''}${formatSetDuration(exercise.timedSeconds(exercise.initialReps))}',
@@ -1475,11 +1487,11 @@ class _TimelineExerciseRow extends StatelessWidget {
                         fontFeatures: AppTextStyles.tabular,
                       ),
                     ),
-                    if (courseNote.isNotEmpty) ...[
+                    if (note.isNotEmpty) ...[
                       const SizedBox(height: 2),
                       Text(
-                        courseNote,
-                        maxLines: 2,
+                        note,
+                        maxLines: isCoreCue ? 4 : 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: c.textSecondary,

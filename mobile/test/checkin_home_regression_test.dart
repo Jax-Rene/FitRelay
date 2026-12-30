@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
+import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/checkin_parser.dart';
@@ -266,6 +267,7 @@ void main() {
       WidgetTester tester, {
       required FitRelayStore store,
       required ApiClient api,
+      DateTime? date,
     }) async {
       await tester.binding.setSurfaceSize(const Size(430, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -273,7 +275,7 @@ void main() {
         MaterialApp(
           theme: AppTheme.light,
           home: HomeScreen(
-            date: DateTime(2026, 7, 24),
+            date: date ?? DateTime(2026, 7, 24),
             environmentService: _DummyEnvironment(),
             store: store,
             apiClient: api,
@@ -623,6 +625,59 @@ void main() {
         expect(sent, isEmpty);
       },
     );
+
+    for (final voice in [false, true]) {
+      testWidgets('Pilates check-in survives a cloud outage (voice: $voice)', (
+        tester,
+      ) async {
+        final (store, api, sent) = await buildHarness();
+        final today = DateTime.now();
+        await pumpHome(tester, store: store, api: api, date: today);
+        const raw = '我想练普拉提深层肌肉';
+        final field = find.byKey(const ValueKey('home_checkin_text_input'));
+        if (voice) {
+          // Return the transcript at the sheet boundary without recording audio.
+          await tester.tap(find.byKey(const ValueKey('home_voice_orb')));
+          tester.state<NavigatorState>(find.byType(Navigator)).pop(raw);
+        } else {
+          await tapText(tester, '文字补充');
+          await tester.enterText(field, raw);
+        }
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field).controller?.text, raw);
+        await tapText(tester, '直接开始');
+
+        final checkin = sent.single['checkin'] as Map<String, dynamic>;
+        expect(checkin['raw_text'], raw);
+        expect(checkin['training_style'], 'mat_pilates');
+        expect(checkin['wanted_focus'], ['core']);
+        final plan = tester.widget<PlanScreen>(find.byType(PlanScreen)).plan;
+        expect(plan.source, 'local_fallback');
+        expect(find.text('垫上普拉提 · 深层核心'), findsOneWidget);
+        expect(find.text(plan.exercises.first.cue), findsOneWidget);
+        expect(
+          plan.exercises.map((e) => e.slug),
+          containsAll(['ex_pelvic_tilt', 'ex_dead_bug']),
+        );
+        for (final ex in plan.exercises) {
+          expect(ex.blockType, 'core');
+          expect(ex.isTimed, isTrue);
+          expect(ex.isCardio, isFalse);
+          expect(ex.loadKg, 0);
+        }
+        final intent = await store.loadLastIntent();
+        expect(intent?.rawText, raw);
+        expect(intent?.summary, contains('普拉提 · 深层核心'));
+        expect(intent?.wantedFocus, ['core']);
+        final cached = await store.loadTodayCachedPlan(now: today);
+        expect(cached?.id, plan.id);
+        expect(cached?.trainingStyle, TrainingStyle.matPilates);
+        expect(
+          cached?.exercises.map((e) => e.slug),
+          plan.exercises.map((e) => e.slug),
+        );
+      });
+    }
   });
 }
 

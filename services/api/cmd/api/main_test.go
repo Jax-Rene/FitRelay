@@ -222,6 +222,62 @@ func TestDeepSeekPlanIsValidatedAndReturned(t *testing.T) {
 	}
 }
 
+func TestTimedCorePlanning(t *testing.T) {
+	const body = `{"request_id":"req_core","checkin":{"raw_text":"我想练普拉提深层肌肉","training_style":"mat_pilates","available_minutes":5,"wanted_focus":["core"]},
+		"available_exercise_slugs":["ex_pelvic_tilt","ex_dead_bug"],"frequent_exercise_slugs":["leg_press"],
+		"preferred_sets_per_exercise":4,"preferred_reps_per_set":12,"exercise_capabilities":[{"exercise_slug":"ex_dead_bug","last_load_kg":10}]}`
+	const plan = `{"title":"垫上普拉提","session_type":"mixed","goal_summary":"深层核心控制","coach_message":"配合呼吸，缓慢移动。","estimated_minutes":5,"intensity_guidance":"以控制为主。","exercises":[
+		{"block_type":"core","exercise_slug":"ex_pelvic_tilt","sets":2,"target_duration_seconds":60,"rest_seconds":30,"load_basis":"explore","cue":"呼气时轻轻卷动骨盆。"},
+		{"order_index":1,"block_type":"core","exercise_slug":"ex_dead_bug","sets":2,"target_duration_seconds":60,"rest_seconds":30,"load_basis":"explore","cue":"呼气伸腿，保持骨盆稳定。"}]}`
+	for _, tc := range []struct {
+		name, input, reply string
+		status             int
+		want               string
+	}{
+		{"mat", body, plan, 200, `"source":"ai"`},
+		{"core", strings.Replace(body, "mat_pilates", "deep_core", 1), plan, 200, `"source":"ai"`},
+		{"wrong exercise", body, strings.Replace(plan, "ex_dead_bug", "leg_press", 1), 503, "training_style_unavailable"},
+		{"wrong block", body, strings.Replace(plan, `"core"`, `"strength"`, 1), 503, "training_style_unavailable"},
+		{"added weights", body, strings.Replace(plan, `"sets":2`, `"sets":2,"suggested_load_kg":10`, 1), 503, "training_style_unavailable"},
+		{"missing time", body, strings.Replace(plan, `"target_duration_seconds":60,`, "", 1), 503, "training_style_unavailable"},
+		{"over budget with rests", body, strings.Replace(plan, "60", "61", 1), 503, "training_style_unavailable"},
+		{"timeout", body, plan, 503, "training_style_unavailable"},
+		{"offline", body, "", 503, "training_style_unavailable"},
+		{"no eligible exercises", strings.Replace(body, `"available_exercise_slugs"`, `"disliked_exercise_slugs":["ex_pelvic_tilt","ex_dead_bug"],"available_exercise_slugs"`, 1), "", 422, "no_matching_exercises"},
+		{"unknown style", strings.Replace(body, "mat_pilates", "other", 1), "", 422, "unsupported_training_style"},
+		{"safety first", strings.Replace(body, "我想", "胸痛，我想", 1), "", 200, "stop_and_seek_help"},
+		{"legacy fallback", strings.Replace(body, `"training_style":"mat_pilates",`, "", 1), "", 200, "deterministic_fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, handler := testServer(t)
+			if tc.reply != "" {
+				upstream, ai := deepSeekStub(t, tc.reply, func(req chatCompletionRequest, _ *http.Request) {
+					prompt := req.Messages[1].Content
+					if !strings.Contains(prompt, `"training_style"`) || strings.Contains(prompt, "leg_press") ||
+						strings.Contains(prompt, "preferred_sets_per_exercise") || strings.Contains(prompt, "preferred_reps_per_set") || strings.Contains(prompt, "last_load_kg") {
+						t.Errorf("unexpected timed core input: %s", prompt)
+					}
+				})
+				defer upstream.Close()
+				s.ai = ai
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/coach/plans", strings.NewReader(tc.input))
+			if tc.name == "timeout" {
+				ctx, cancel := context.WithDeadline(req.Context(), time.Now().Add(-time.Second))
+				defer cancel()
+				req = req.WithContext(ctx)
+			}
+			req.Header.Set("Authorization", "Bearer "+installForTest(t, handler))
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != tc.status || !strings.Contains(resp.Body.String(), tc.want) ||
+				(tc.status != 200 && strings.Contains(resp.Body.String(), `"plan"`)) {
+				t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+			}
+		})
+	}
+}
+
 func TestDeepSeekCommonEnumsAndVolumeAreSafelyNormalized(t *testing.T) {
 	aiContent := `{"plan_id":"ignored","title":"30 分钟全身训练","session_type":"workout","goal_summary":"覆盖主要肌群。","coach_message":"动作稳定优先。","estimated_minutes":45,"intensity_guidance":"每组保留 3 次余力。","exercises":[{"item_id":"item_1","order_index":0,"block_type":"main","exercise_slug":"leg_press","sets":8,"reps_min":0,"reps_max":50,"target_rir":9,"rest_seconds":400,"load_basis":"default","cue":"腰臀贴紧靠背。","alternative_slugs":["unknown_exercise"]}]}`
 	upstream, ai := deepSeekStub(t, aiContent, nil)

@@ -5,6 +5,7 @@ import '../models/user_profile.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import 'checkin_parser.dart';
+import 'deep_core.dart';
 
 export 'checkin_parser.dart' show isAvoidCardioPreference;
 
@@ -329,6 +330,29 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       ...sessionAvoidedFocus,
       if (avoidCardio) 'cardio',
     ]);
+    final style = trainingStyleFor(checkin);
+    if (style != null) {
+      final gentle = lowEnergy || detrained;
+      final plan = localDeepCorePlan(
+        style: style,
+        candidates: deepCoreCandidates(
+          blockedTags: blockedTags,
+          avoidedMuscles: avoidedMuscles,
+          excluded: context.dislikedSlugs,
+          gentle: gentle,
+        ),
+        minutes: minutes,
+        gentle: gentle,
+        notice: context.fallbackNotice,
+      );
+      return WorkoutPlanResult(
+        plan.copyWith(
+          sessionAvoidedFocus: sessionAvoidedFocus,
+          sessionBlockedRiskTags: sessionBlockedRiskTags,
+          sessionAvoidRunning: sessionAvoidRunning,
+        ),
+      );
+    }
     final effectiveWantedFocus = avoidCardio
         ? [
             for (final item in checkin.wantedFocus)
@@ -747,6 +771,107 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       ...mergedSessionAvoidedFocus,
       if (avoidCardio) 'cardio',
     ]);
+    final style = trainingStyleFor(parsedRaw) ?? current.trainingStyle;
+    if (style != null) {
+      final safeSlugs = deepCoreCandidates(
+        blockedTags: blockedTags,
+        avoidedMuscles: avoidedMuscles,
+        excluded: dislikedSlugs,
+      );
+      final completed = [
+        for (final (index, ex) in current.exercises.indexed)
+          if (completedExerciseIndices.contains(index)) ex,
+      ];
+      if (parsedRaw?.isHighRisk == true) {
+        return current.copyWith(
+          exercises: completed,
+          estimatedMinutes: estimatePlanMinutes(completed),
+          coachMessage: parsedRaw!.highRiskMessage,
+          source: 'local_fallback',
+        );
+      }
+      if (style != current.trainingStyle) {
+        final plan = localDeepCorePlan(
+          style: style,
+          candidates: safeSlugs,
+          minutes:
+              nextSessionMaxMinutes ?? current.estimatedMinutes.clamp(5, 180),
+          gentle: (parsedRaw?.energyLevel ?? 3) <= 2,
+        );
+        final exercises = [...completed, ...plan.exercises];
+        return plan.copyWith(
+          exercises: exercises,
+          estimatedMinutes: estimatePlanMinutes(exercises),
+          sessionAvoidedFocus: mergedSessionAvoidedFocus,
+          sessionBlockedRiskTags: mergedSessionBlockedRiskTags,
+          sessionAvoidRunning: mergedSessionAvoidRunning,
+        );
+      }
+      // Don't let generic muscle-based replacement introduce weights during
+      // shortening, exclusions or a mid-session swap.
+      final remaining = <WorkoutExercise>[];
+      final used = current.exercises.map((e) => e.slug).toSet();
+      var swapped = false;
+      for (final (index, ex) in current.exercises.indexed) {
+        if (completedExerciseIndices.contains(index)) continue;
+        final swap =
+            effectiveType == 'replace_exercise' &&
+            !swapped &&
+            (adjustment.targetItemId == null ||
+                ex.itemId == adjustment.targetItemId);
+        if (!safeSlugs.contains(ex.slug) || swap) {
+          final next = safeSlugs
+              .where((slug) => !used.contains(slug))
+              .firstOrNull;
+          if (next != null) {
+            remaining.add(deepCoreSwap(ex, next)!);
+            used.add(next);
+            swapped = true;
+          } else if (safeSlugs.contains(ex.slug)) {
+            remaining.add(ex);
+          }
+        } else {
+          remaining.add(ex);
+        }
+      }
+      if (effectiveType == 'reduce_intensity') {
+        for (var i = 0; i < remaining.length; i++) {
+          final ex = remaining[i];
+          remaining[i] = ex.copyWith(
+            sets: (ex.sets - 1).clamp(1, 3),
+            targetDurationSeconds: (ex.targetDurationSeconds ?? 45).clamp(
+              1,
+              35,
+            ),
+          );
+        }
+      }
+      while (remaining.isNotEmpty &&
+          nextSessionMaxMinutes != null &&
+          estimatePlanMinutes(remaining) > nextSessionMaxMinutes) {
+        final i = remaining.lastIndexWhere((e) => e.sets > 1);
+        if (i < 0) {
+          remaining.removeLast();
+        } else {
+          remaining[i] = remaining[i].copyWith(sets: remaining[i].sets - 1);
+        }
+      }
+      final exercises = [...completed, ...remaining];
+      return current.copyWith(
+        exercises: exercises,
+        estimatedMinutes: estimatePlanMinutes(exercises),
+        source: 'local_fallback',
+        coachMessage: remaining.isEmpty
+            ? '当前限制下没有可安排的剩余核心动作。'
+            : effectiveType == 'replace_exercise' && !swapped
+            ? '暂无其他符合要求的垫上动作，已保留原动作。'
+            : '剩余动作约 ${estimatePlanMinutes(remaining)} 分钟。保持呼吸自然，动作放慢，骨盆不要晃动。',
+        sessionAvoidedFocus: mergedSessionAvoidedFocus,
+        sessionBlockedRiskTags: mergedSessionBlockedRiskTags,
+        sessionMaxMinutes: nextSessionMaxMinutes,
+        sessionAvoidRunning: mergedSessionAvoidRunning,
+      );
+    }
 
     // Bind completion flags to individual slots so dropping incompatible items
     // never shifts completion onto unrelated or duplicate exercises.
@@ -1143,6 +1268,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
   }
 
   WorkoutExercise? pickReplacementExercise({
+    WorkoutPlan? plan,
     bool homeOnly = false,
     bool avoidRunning = false,
     required WorkoutExercise current,
@@ -1152,6 +1278,16 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     Map<String, ExerciseCapability> capabilities = const {},
     Map<String, ExerciseTrainingPreset> exercisePresets = const {},
   }) {
+    if (plan?.trainingStyle != null) {
+      final pick = pickQuickSwapCandidates(
+        plan: plan,
+        current: current,
+        excludeSlugs: excludeSlugs,
+        constraints: constraints,
+        limit: 1,
+      ).firstOrNull;
+      return pick == null ? null : deepCoreSwap(current, pick.entry.slug);
+    }
     final targetMuscle = current.isCardio
         ? '有氧'
         : muscleForExercise(current.slug);
@@ -1200,6 +1336,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
   /// Returns up to [limit] ranked safe same-muscle replacement candidates
   /// for instant 1-tap swap inside a bottom sheet (avoiding full-library search).
   List<QuickSwapCandidate> pickQuickSwapCandidates({
+    WorkoutPlan? plan,
     bool homeOnly = false,
     bool avoidRunning = false,
     required WorkoutExercise current,
@@ -1208,6 +1345,21 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     Set<String> constraints = const {},
     int limit = 3,
   }) {
+    if (plan != null && plan.trainingStyle != null) {
+      final slugs = deepCoreCandidates(
+        blockedTags: normalizeAreaToRiskTags([
+          ...constraints,
+          ...plan.sessionBlockedRiskTags,
+        ]),
+        avoidedMuscles: normalizeMusclesForAreas(plan.sessionAvoidedFocus),
+        excluded: {...excludeSlugs, current.slug},
+      );
+      return [
+        for (final slug in slugs.take(limit))
+          if (catalogEntryForSlug(slug) case final entry?)
+            QuickSwapCandidate(entry: entry, badge: '垫上'),
+      ];
+    }
     final targetMuscle = current.isCardio
         ? '有氧'
         : muscleForExercise(current.slug);
