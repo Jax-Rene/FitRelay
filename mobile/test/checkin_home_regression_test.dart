@@ -626,6 +626,27 @@ void main() {
       },
     );
 
+    testWidgets('home preview follows edits to the training style', (
+      tester,
+    ) async {
+      final (store, api, sent) = await buildHarness();
+      await pumpHome(tester, store: store, api: api);
+      await tapText(tester, '文字补充');
+      final field = find.byKey(const ValueKey('home_checkin_text_input'));
+      for (final (text, title) in [
+        ('我想练普拉提深层肌肉', '垫上普拉提 · 深层核心'),
+        ('想练深层核心', '深层核心稳定训练'),
+        ('今天不练普拉提', '全身唤醒正合适。'),
+        ('普拉提', '垫上普拉提 · 深层核心'),
+        ('', '全身唤醒正合适。'),
+      ]) {
+        await tester.enterText(field, text);
+        await tester.pumpAndSettle();
+        expect(find.text('今天\n$title'), findsOneWidget, reason: text);
+      }
+      expect(sent, isEmpty);
+    });
+
     for (final voice in [false, true]) {
       testWidgets('Pilates check-in survives a cloud outage (voice: $voice)', (
         tester,
@@ -645,8 +666,14 @@ void main() {
         }
         await tester.pumpAndSettle();
         expect(tester.widget<TextField>(field).controller?.text, raw);
-        await tapText(tester, '直接开始');
+        expect(find.text('今天\n垫上普拉提 · 深层核心'), findsOneWidget);
+        // The time-dependent greeting can also contain “直接开始”.
+        final start = find.byKey(const ValueKey('home_direct_start'));
+        await tester.ensureVisible(start);
+        await tester.tap(start);
+        await tester.pumpAndSettle();
 
+        expect(sent, hasLength(1));
         final checkin = sent.single['checkin'] as Map<String, dynamic>;
         expect(checkin['raw_text'], raw);
         expect(checkin['training_style'], 'mat_pilates');

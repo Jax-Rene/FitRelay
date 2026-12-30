@@ -14,6 +14,7 @@ import '../../services/account_preferences.dart';
 import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
 import '../../services/checkin_parser.dart';
+import '../../services/deep_core.dart';
 import '../../services/environment_service.dart';
 import '../../services/health_connect_service.dart';
 import '../../services/local_planner.dart';
@@ -89,6 +90,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final Set<String> _manualAvoidedFocus = {};
   int? _textMinutes;
   int? _textEnergy;
+  TrainingStyle? _textTrainingStyle;
   List<String> _textAvoidedFocus = const [];
   String? _avoidedInputNotice;
   String? _avoidedNoticeCode;
@@ -272,6 +274,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _manualAvoidedFocus.clear();
       _textMinutes = null;
       _textEnergy = null;
+      _textTrainingStyle = null;
       _textAvoidedFocus = const [];
       _avoidedInputNotice = null;
       _avoidedNoticeCode = null;
@@ -965,6 +968,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? '昨晚睡眠 ${health!.sleep!.formattedDuration}，已纳入强度估算。'
         : null;
 
+    if (_textTrainingStyle case final style?) {
+      return (
+        highlight: style.title,
+        line1: '用自重动作练习躯干稳定，每组按时间跟练。',
+        line2: constraint ?? sleepLine ?? '配合呼吸，留意骨盆和腰背的位置。',
+      );
+    }
+
     if (latest == null) {
       return (
         highlight: _isAvoidedActive('legs') ? '练上肢' : '全身唤醒',
@@ -1038,7 +1049,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }) {
     final nextMinutes = CheckInParser.parseExplicitMinutes(rawText);
     final nextEnergy = CheckInParser.parseExplicitEnergy(rawText);
-    final nextAvoided = CheckInParser.parseExplicitAvoidedFocus(rawText);
+    final parsed = CheckInParser.parse(
+      rawText,
+      overrideMinutes: nextMinutes ?? _manualMinutes,
+      overrideEnergy: nextEnergy ?? _manualEnergy,
+    );
+    final nextAvoided = parsed.avoidedFocus;
+    final nextStyle = parsed.isHighRisk || nextAvoided.contains('core')
+        ? null
+        : trainingStyleFor(parsed);
 
     final minutesChanged = nextMinutes != _textMinutes;
     final energyChanged = nextEnergy != _textEnergy;
@@ -1060,6 +1079,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : _preferManualEnergy;
 
     final shouldUpdate =
+        nextStyle != _textTrainingStyle ||
         minutesChanged ||
         energyChanged ||
         avoidedChanged ||
@@ -1072,6 +1092,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _textMinutes = nextMinutes;
       _textEnergy = nextEnergy;
+      _textTrainingStyle = nextStyle;
       _textAvoidedFocus = nextAvoided;
       _preferManualMinutes = nextPreferManualMinutes;
       _preferManualEnergy = nextPreferManualEnergy;
@@ -2449,7 +2470,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 text: hero.highlight,
                 style: TextStyle(color: c.accent),
               ),
-              const TextSpan(text: '正合适。'),
+              if (_textTrainingStyle == null) const TextSpan(text: '正合适。'),
             ],
           ),
         ),
