@@ -8,8 +8,10 @@ import '../models/coach_chat.dart';
 import '../models/coach_memory.dart';
 import '../services/api_client.dart';
 import '../services/local_store.dart';
+import '../services/voice_input_service.dart';
 import '../theme/app_theme.dart';
 import 'coach_companion.dart';
+import 'voice_hold_button.dart';
 import 'voice_record_sheet.dart';
 
 /// Draggable floating Kimo bubble overlay mounted above authenticated routes.
@@ -698,12 +700,37 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
                 top: false,
                 child: Row(
                   children: [
-                    IconButton(
-                      tooltip: '语音输入',
-                      onPressed: _sending ? null : _openVoiceInput,
-                      icon: Icon(
-                        Icons.mic_none_rounded,
-                        color: c.muted,
+                    HoldToTalkVoiceButton(
+                      apiClient: widget.apiClient,
+                      voiceService: const MethodChannelVoiceInputService(),
+                      enabled: !_sending,
+                      prompt: '跟 Kimo 说说你想调整的训练或偏好',
+                      onTapFallback: _sending ? null : _openVoiceInput,
+                      onTranscript: (text) {
+                        final cleaned = text.trim();
+                        if (!mounted || cleaned.isEmpty) return;
+                        _inputController.text = cleaned;
+                        _inputController.selection = TextSelection.collapsed(
+                          offset: cleaned.length,
+                        );
+                      },
+                      child: Tooltip(
+                        message: '按住语音输入，上滑取消',
+                        child: Container(
+                          width: 42,
+                          height: 42,
+                          margin: const EdgeInsets.only(right: 6),
+                          decoration: BoxDecoration(
+                            color: c.panelSoft,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: c.line),
+                          ),
+                          child: Icon(
+                            Icons.mic_rounded,
+                            size: 20,
+                            color: _sending ? c.muted : c.accent,
+                          ),
+                        ),
                       ),
                     ),
                     Expanded(

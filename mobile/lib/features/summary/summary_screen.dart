@@ -14,6 +14,7 @@ import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/coach_companion.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/instrument_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/muscle_body_map.dart';
 import '../course_packs/course_packs_screen.dart';
@@ -967,6 +968,16 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       ),
                     ),
                   ],
+                  if (hasCompletedWork && muscleSets.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    StaggeredEntrance(
+                      index: 2,
+                      child: _SummaryMuscleChamber(
+                        muscleSets: muscleSets,
+                        playScanBeam: !widget.reviewOnly,
+                      ),
+                    ),
+                  ],
                   SmoothReveal(
                     child: _memoryCandidates.isNotEmpty
                         ? Padding(
@@ -1620,4 +1631,292 @@ class _CoverageRow extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _SummaryMuscleChamber extends StatefulWidget {
+  const _SummaryMuscleChamber({
+    required this.muscleSets,
+    this.playScanBeam = true,
+  });
+
+  final Map<String, int> muscleSets;
+  final bool playScanBeam;
+
+  @override
+  State<_SummaryMuscleChamber> createState() => _SummaryMuscleChamberState();
+}
+
+class _SummaryMuscleChamberState extends State<_SummaryMuscleChamber> {
+  String? _selectedMuscle;
+
+  String _recoveryEtaFor(String muscle) => switch (muscle) {
+    '腿部' => '72h',
+    '核心' => '24h',
+    '二头' || '三头' || '前臂' => '36h',
+    _ => '48h',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final entries = widget.muscleSets.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    if (entries.isEmpty) return const SizedBox.shrink();
+
+    final maxSets = entries.first.value;
+    final primaryRegions = <String>{};
+    final secondaryRegions = <String>{};
+
+    for (final entry in entries) {
+      final regions = MuscleRegions.regionsForSummaryMuscle(entry.key);
+      if (entry.value >= (maxSets * 0.55).ceil()) {
+        primaryRegions.addAll(regions);
+      } else {
+        secondaryRegions.addAll(regions);
+      }
+    }
+    secondaryRegions.removeAll(primaryRegions);
+
+    final activeMuscle =
+        (_selectedMuscle != null &&
+            widget.muscleSets.containsKey(_selectedMuscle))
+        ? _selectedMuscle!
+        : entries.first.key;
+    final activeSets = widget.muscleSets[activeMuscle] ?? 0;
+    final activeIsPrimary = activeSets >= (maxSets * 0.55).ceil();
+
+    return InstrumentModule(
+      key: const ValueKey('summary_muscle_chamber'),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 4,
+            children: [
+              Text(
+                'MUSCLE MAP · 今日刺激',
+                style: TextStyle(
+                  color: c.muted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.0,
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: c.accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '主练',
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: c.accent.withValues(alpha: 0.4),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '协同',
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+            decoration: BoxDecoration(
+              color: c.isDark ? const Color(0xFF050505) : c.panelSoft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: c.line),
+            ),
+            child: Stack(
+              children: [
+                Positioned(
+                  top: 0,
+                  left: 4,
+                  child: Text(
+                    '+ FRONT',
+                    style: TextStyle(
+                      color: c.muted.withValues(alpha: 0.55),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 0,
+                  right: 4,
+                  child: Text(
+                    'BACK +',
+                    style: TextStyle(
+                      color: c.muted.withValues(alpha: 0.55),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Center(
+                          child: MuscleBodyFigure(
+                            front: true,
+                            primaryRegions: primaryRegions,
+                            secondaryRegions: secondaryRegions,
+                            height: 184,
+                            showCaption: false,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        width: 1,
+                        height: 150,
+                        color: c.line,
+                      ),
+                      Expanded(
+                        child: Center(
+                          child: MuscleBodyFigure(
+                            front: false,
+                            primaryRegions: primaryRegions,
+                            secondaryRegions: secondaryRegions,
+                            height: 184,
+                            showCaption: false,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (widget.playScanBeam)
+                  const Positioned.fill(child: InstrumentScanBeam()),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: entries.map((entry) {
+              final selected = entry.key == activeMuscle;
+              final isPri = entry.value >= (maxSets * 0.55).ceil();
+              return GestureDetector(
+                onTap: () {
+                  AppHaptics.selection();
+                  setState(() => _selectedMuscle = entry.key);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? (isPri ? c.accent : c.panelSoft)
+                        : c.panelSoft,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: selected
+                          ? (isPri ? c.accent : c.lineStrong)
+                          : c.line,
+                    ),
+                  ),
+                  child: Text(
+                    '${entry.key} ${entry.value}组',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: selected || isPri
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: selected
+                          ? (isPri ? c.onAccent : c.text)
+                          : isPri
+                          ? c.accent
+                          : c.textSecondary,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 10),
+          Divider(height: 1, color: c.line),
+          const SizedBox(height: 8),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: activeIsPrimary
+                          ? c.accent
+                          : c.accent.withValues(alpha: 0.45),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '$activeMuscle · ${activeIsPrimary ? '主刺激' : '协同刺激'}',
+                    style: TextStyle(
+                      color: c.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                '$activeSets 组 · 预计 ${_recoveryEtaFor(activeMuscle)} 恢复',
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

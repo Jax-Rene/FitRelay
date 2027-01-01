@@ -5,6 +5,7 @@ import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/instrument_widgets.dart';
 import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../exercise_library/exercise_library_screen.dart';
@@ -247,15 +248,21 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                   inset + 20,
                                   28,
                                 ),
-                                itemCount: _records.length,
-                                separatorBuilder: (_, _) =>
-                                    const SizedBox(height: 10),
+                                itemCount: _records.length + 1,
+                                separatorBuilder: (_, index) => SizedBox(
+                                  height: index == 0 ? 14 : 10,
+                                ),
                                 itemBuilder: (context, index) {
-                                  final record = _records[index];
+                                  if (index == 0) {
+                                    return _HistoryTelemetryDashboard(
+                                      records: _records,
+                                    );
+                                  }
+                                  final record = _records[index - 1];
                                   return _buildListRecordRow(
                                     context,
                                     record,
-                                    index,
+                                    index - 1,
                                   );
                                 },
                               ),
@@ -653,4 +660,460 @@ class _RecordChip extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _HistoryTelemetryDashboard extends StatefulWidget {
+  const _HistoryTelemetryDashboard({required this.records});
+
+  final List<WorkoutRecord> records;
+
+  @override
+  State<_HistoryTelemetryDashboard> createState() =>
+      _HistoryTelemetryDashboardState();
+}
+
+class _HistoryTelemetryDashboardState
+    extends State<_HistoryTelemetryDashboard> {
+  int _selectedMuscleIndex = 0;
+  DateTime? _selectedDay;
+  bool _showMatrix = false;
+
+  static DateTime _dayOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final now = DateTime.now();
+    final today = _dayOnly(now);
+
+    // Map day -> latest WorkoutRecord on that day.
+    final byDay = <DateTime, WorkoutRecord>{};
+    for (final rec in widget.records) {
+      final d = _dayOnly(rec.completedAt);
+      byDay.putIfAbsent(d, () => rec);
+    }
+
+    // Compute consecutive active weeks streak.
+    var weekStreak = 0;
+    final thisMonday = today.subtract(Duration(days: today.weekday - 1));
+    for (var w = 0; w < 52; w++) {
+      final start = thisMonday.subtract(Duration(days: w * 7));
+      final end = start.add(const Duration(days: 6));
+      final hasInWeek = byDay.keys.any(
+        (d) => !d.isBefore(start) && !d.isAfter(end),
+      );
+      if (hasInWeek) {
+        weekStreak++;
+      } else if (w > 0) {
+        break;
+      }
+    }
+
+    // This week M..S trained flags.
+    final weekFlags = List<bool>.generate(7, (i) {
+      final day = thisMonday.add(Duration(days: i));
+      return byDay.containsKey(day);
+    });
+    final weekCount = weekFlags.where((v) => v).length;
+
+    // 12-week (84 days) activity matrix ending on Sunday of current week.
+    final matrixStart = thisMonday.subtract(const Duration(days: 11 * 7));
+    final selectedRec = _selectedDay != null ? byDay[_selectedDay!] : null;
+
+    // 6-channel calibrated VU muscle recovery mixer (computed from recency).
+    final muscles = const [
+      (label: '胸', key: '胸部', recoveryHours: 48),
+      (label: '肩', key: '肩部', recoveryHours: 48),
+      (label: '背', key: '背部', recoveryHours: 48),
+      (label: '腿', key: '腿部', recoveryHours: 72),
+      (label: '臂', key: '手臂', recoveryHours: 36),
+      (label: '核心', key: '核心', recoveryHours: 24),
+    ];
+
+    final muscleStats = muscles.map((m) {
+      DateTime? lastHit;
+      for (final rec in widget.records) {
+        final hit = rec.completedSetsByExercise.keys.any((slug) {
+          final entry = catalogEntryForSlug(slug);
+          final name = entry?.muscle ?? '';
+          if (m.key == '手臂') {
+            return name == '二头' || name == '三头' || name == '前臂';
+          }
+          return name == m.key;
+        });
+        if (hit && (lastHit == null || rec.completedAt.isAfter(lastHit))) {
+          lastHit = rec.completedAt;
+        }
+      }
+      if (lastHit == null) {
+        return (label: m.label, pct: 100, note: '近期未刺激 · 随时可练');
+      }
+      final hours = now.difference(lastHit).inHours.clamp(0, 240);
+      final pct = ((hours / m.recoveryHours) * 100).round().clamp(20, 100);
+      final note = pct >= 85
+          ? '${hours}h 前训练 · 可推进重量'
+          : '${hours}h 前训练 · 恢复中';
+      return (label: m.label, pct: pct, note: note);
+    }).toList();
+
+    final selectedMuscle =
+        muscleStats[_selectedMuscleIndex.clamp(0, muscleStats.length - 1)];
+
+    return Column(
+      key: const ValueKey('history_telemetry_dashboard'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Module 1: Streak + This Week 7-LED strip
+        InstrumentModule(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  DotMatrixText(
+                    weekStreak.toString().padLeft(2, '0'),
+                    dotSize: 5.5,
+                    gap: 2.0,
+                    litColor: c.accent,
+                    animatePop: false,
+                  ),
+                  const SizedBox(width: 10),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'WEEK',
+                        style: TextStyle(
+                          color: c.muted,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.0,
+                        ),
+                      ),
+                      Text(
+                        'STREAK',
+                        style: TextStyle(
+                          color: c.text,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    'THIS WEEK · $weekCount',
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      for (var i = 0; i < 7; i++) ...[
+                        if (i > 0) const SizedBox(width: 5),
+                        Column(
+                          children: [
+                            Container(
+                              width: 11,
+                              height: 11,
+                              decoration: BoxDecoration(
+                                color: weekFlags[i]
+                                    ? (i == today.weekday - 1
+                                          ? c.accent
+                                          : c.text)
+                                    : (c.isDark
+                                          ? const Color(0xFF181818)
+                                          : c.panelSoft),
+                                borderRadius: BorderRadius.circular(2.5),
+                                border: i == today.weekday - 1 && !weekFlags[i]
+                                    ? Border.all(color: c.accent, width: 1.2)
+                                    : null,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              const ['M', 'T', 'W', 'T', 'F', 'S', 'S'][i],
+                              style: TextStyle(
+                                color: i == today.weekday - 1
+                                    ? c.accent
+                                    : c.muted,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // Module 2: Collapsible 12-Week Micro-LED Activity Matrix (keeps records visible above fold)
+        InstrumentModule(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              GestureDetector(
+                onTap: () {
+                  AppHaptics.selection();
+                  setState(() => _showMatrix = !_showMatrix);
+                },
+                behavior: HitTestBehavior.opaque,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'ACTIVITY · 12W',
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.0,
+                      ),
+                    ),
+                    Flexible(
+                      child: Text(
+                        selectedRec != null
+                            ? '${selectedRec.completedAt.month}.${selectedRec.completedAt.day} ${selectedRec.planTitle ?? '训练'}'
+                            : _showMatrix
+                            ? '收起热力图 ▴'
+                            : '${widget.records.length} 场 · 展开热力图 ▾',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: selectedRec != null
+                              ? c.accent
+                              : c.textSecondary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_showMatrix) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    for (var w = 0; w < 12; w++) ...[
+                      if (w > 0) const SizedBox(width: 4),
+                      Expanded(
+                        child: Column(
+                          children: [
+                            for (var d = 0; d < 7; d++) ...[
+                              if (d > 0) const SizedBox(height: 4),
+                              Builder(
+                                builder: (_) {
+                                  final date = matrixStart.add(
+                                    Duration(days: w * 7 + d),
+                                  );
+                                  final isFuture = date.isAfter(today);
+                                  final isToday = date == today;
+                                  final trained = byDay.containsKey(date);
+                                  final selected = _selectedDay == date;
+                                  return GestureDetector(
+                                    onTap: trained
+                                        ? () {
+                                            AppHaptics.selection();
+                                            setState(() => _selectedDay = date);
+                                          }
+                                        : null,
+                                    child: AspectRatio(
+                                      aspectRatio: 1,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: isFuture
+                                              ? Colors.transparent
+                                              : isToday && trained
+                                              ? c.accent
+                                              : trained
+                                              ? c.text.withValues(alpha: 0.82)
+                                              : (c.isDark
+                                                    ? const Color(0xFF181818)
+                                                    : c.panelSoft),
+                                          borderRadius: BorderRadius.circular(
+                                            2.5,
+                                          ),
+                                          border: selected
+                                              ? Border.all(
+                                                  color: c.accent,
+                                                  width: 1.5,
+                                                )
+                                              : isToday
+                                              ? Border.all(
+                                                  color: c.accent,
+                                                  width: 1.2,
+                                                )
+                                              : null,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+
+        // Module 3: 6-Channel Calibrated VU Muscle Recovery Mixer
+        InstrumentModule(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'RECOVERY MIXER',
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.0,
+                    ),
+                  ),
+                  Text(
+                    '6 CH · %',
+                    style: TextStyle(
+                      color: c.muted,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (var i = 0; i < muscleStats.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          AppHaptics.selection();
+                          setState(() => _selectedMuscleIndex = i);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 4,
+                            horizontal: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: i == _selectedMuscleIndex
+                                ? c.panelSoft
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Column(
+                            children: [
+                              for (var seg = 9; seg >= 0; seg--) ...[
+                                Container(
+                                  height: 3.5,
+                                  margin: const EdgeInsets.only(bottom: 2.5),
+                                  decoration: BoxDecoration(
+                                    color: muscleStats[i].pct >= (seg + 1) * 10
+                                        ? (muscleStats[i].pct <= 55
+                                              ? c.accent
+                                              : c.text)
+                                        : (c.isDark
+                                              ? const Color(0xFF171717)
+                                              : c.line),
+                                    borderRadius: BorderRadius.circular(1),
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 4),
+                              Text(
+                                muscleStats[i].label,
+                                style: TextStyle(
+                                  color: i == _selectedMuscleIndex
+                                      ? c.text
+                                      : c.muted,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                '${muscleStats[i].pct}',
+                                style: TextStyle(
+                                  color: muscleStats[i].pct <= 55 ||
+                                          i == _selectedMuscleIndex
+                                      ? c.accent
+                                      : c.muted,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: AppTextStyles.tabular,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+              Divider(height: 1, color: c.line),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Text(
+                    'CH-0${_selectedMuscleIndex + 1} ',
+                    style: TextStyle(
+                      color: c.accent,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '${selectedMuscle.label} · ${selectedMuscle.note}',
+                      style: TextStyle(
+                        color: c.textSecondary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }

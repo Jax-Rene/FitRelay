@@ -23,10 +23,12 @@ import '../../services/update_service.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/coach_companion.dart';
+import '../../widgets/instrument_widgets.dart';
 import '../../widgets/kimo_floating_chat.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/plan_thinking_sheet.dart';
 import '../../widgets/update_dialog.dart';
+import '../../widgets/voice_hold_button.dart';
 import '../../widgets/voice_record_sheet.dart';
 import '../account/account_screen.dart';
 import '../course_packs/course_packs_screen.dart';
@@ -1212,6 +1214,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final cleaned = transcript?.trim() ?? '';
     if (cleaned.isEmpty) return;
+    _applyVoiceTranscript(cleaned);
+  }
+
+  void _applyVoiceTranscript(String cleaned) {
+    if (!mounted || cleaned.isEmpty) return;
     _updatingControllerText = true;
     try {
       _controller.value = TextEditingValue(
@@ -2583,7 +2590,108 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
 
-        const SizedBox(height: 22),
+        const SizedBox(height: 18),
+
+        // Instrument Telemetry Readout: Dot-Matrix Duration + Segmented Readiness LED Bar
+        InstrumentModule(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      "TODAY'S PROGRAM",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      _effectiveEnergy >= 4
+                          ? 'RDY · HIGH'
+                          : _effectiveEnergy <= 2
+                          ? 'RDY · LOW'
+                          : 'RDY · NORM',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.accent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  DotMatrixText(
+                    _effectiveMinutes.toString().padLeft(2, '0'),
+                    dotSize: 6.0,
+                    gap: 2.0,
+                    litColor: c.accent,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'MIN',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: c.muted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _effectiveAvoidedFocus.isEmpty
+                                ? 'AUTO · READY'
+                                : 'FILTER · ${_effectiveAvoidedFocus.length}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              InstrumentLedBar(
+                fraction: (_effectiveEnergy / 5.0).clamp(0.2, 1.0),
+                segments: 24,
+                height: 7,
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 18),
 
         // Single-source Duration Pills
         Text(
@@ -2756,86 +2864,106 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ],
 
-        const SizedBox(height: 28),
+        const SizedBox(height: 22),
 
-        // Central Glowing Voice Orb + Zero-Typing Direct Start (Direction B Signature)
-        Center(
-          child: Column(
-            children: [
-              Semantics(
+        // Instrument Dual-Key Control Deck: HOLD · TALK (Tape Reel) + Primary START
+        Row(
+          children: [
+            Expanded(
+              flex: 2,
+              child: Semantics(
                 button: true,
-                label: '语音说今天的状态',
-                child: TactilePress(
-                  haptic: true,
-                  pressedScale: 0.93,
-                  child: GestureDetector(
-                    key: const ValueKey('home_voice_orb'),
-                    onTap: _loading ? null : _startVoiceCheckIn,
-                    onLongPress: _loading ? null : _startVoiceCheckIn,
-                    child: Container(
-                      width: 92,
-                      height: 92,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: c.accent,
-                        boxShadow: [
-                          BoxShadow(
-                            color: c.accent.withValues(alpha: 0.20),
-                            spreadRadius: 12,
-                            blurRadius: 0,
+                label: '按住说话，上滑取消',
+                child: HoldToTalkVoiceButton(
+                  key: const ValueKey('home_voice_orb'),
+                  apiClient: _apiClient,
+                  voiceService: _voiceInputService,
+                  enabled: !_loading,
+                  prompt: '说说今天有多少时间、状态如何、想避开哪里',
+                  onTranscript: _applyVoiceTranscript,
+                  onTapFallback: _loading ? null : _startVoiceCheckIn,
+                  child: Container(
+                    height: 68,
+                    decoration: BoxDecoration(
+                      color: c.isDark
+                          ? const Color(0xFF1F1F1F)
+                          : c.panelSoft,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: c.lineStrong),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: c.isDark ? 0.55 : 0.10,
                           ),
-                          BoxShadow(
-                            color: c.accent.withValues(alpha: 0.08),
-                            spreadRadius: 24,
-                            blurRadius: 0,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.mic_rounded,
+                          size: 20,
+                          color: c.text,
+                        ),
+                        const SizedBox(height: 4),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '按住说话',
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                            ),
                           ),
-                        ],
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(
-                        Icons.mic_rounded,
-                        size: 36,
-                        color: c.onAccent,
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-              const SizedBox(height: 26),
-              Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 4,
-                runSpacing: 4,
-                children: [
-                  Text(
-                    '按住说一句 · 或',
-                    style: TextStyle(color: c.textSecondary, fontSize: 14),
-                  ),
-                  InkWell(
-                    key: const ValueKey('home_direct_start'),
-                    onTap: _loading ? null : () => _generate(),
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 10,
-                      ),
-                      child: Text(
-                        _loading ? '生成中…' : '直接开始 · $_effectiveMinutes 分钟 ›',
-                        style: TextStyle(
-                          color: c.text,
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w800,
-                          fontFeatures: AppTextStyles.tabular,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 3,
+              child: InstrumentKey(
+                key: const ValueKey('home_direct_start'),
+                height: 68,
+                isPrimary: true,
+                onTap: _loading ? null : () => _generate(),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          _loading ? '生成中…' : '直接开始 · $_effectiveMinutes 分钟',
+                          style: TextStyle(
+                            color: c.onAccent,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.play_arrow_rounded,
+                      size: 22,
+                      color: c.onAccent,
+                    ),
+                  ],
+                ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ],
     );

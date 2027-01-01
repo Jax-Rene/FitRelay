@@ -2027,13 +2027,58 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
                 top: false,
                 child: SizedBox(
                   height: 62,
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < widget.tabs.length; i++)
-                        Expanded(
-                          child: _buildTabButton(context, i, widget.tabs[i]),
-                        ),
-                    ],
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final tabCount = math.max(1, widget.tabs.length);
+                      final slotW = constraints.maxWidth / tabCount;
+                      const pillW = 22.0;
+                      final targetLeft =
+                          _currentIndex * slotW + (slotW - pillW) / 2;
+                      return Stack(
+                        children: [
+                          if (widget.tabs.isNotEmpty)
+                            AnimatedPositioned(
+                              duration: disableAnimations
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 280),
+                              curve: Curves.easeOutBack,
+                              top: 0,
+                              left: targetLeft.clamp(
+                                0.0,
+                                math.max(0.0, constraints.maxWidth - pillW),
+                              ),
+                              child: Container(
+                                width: pillW,
+                                height: 3,
+                                decoration: BoxDecoration(
+                                  color: c.accent,
+                                  borderRadius: const BorderRadius.vertical(
+                                    bottom: Radius.circular(3),
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: c.accent.withValues(alpha: 0.65),
+                                      blurRadius: 8,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          Row(
+                            children: [
+                              for (var i = 0; i < widget.tabs.length; i++)
+                                Expanded(
+                                  child: _buildTabButton(
+                                    context,
+                                    i,
+                                    widget.tabs[i],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -2066,23 +2111,12 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              AnimatedContainer(
-                duration: AppMotion.short,
-                curve: Curves.easeOutCubic,
-                width: active ? 6 : 0,
-                height: active ? 6 : 0,
-                margin: EdgeInsets.only(bottom: active ? 3 : 0),
-                decoration: BoxDecoration(
-                  color: c.accent,
-                  shape: BoxShape.circle,
-                ),
-              ),
               Icon(
                 active ? tab.activeIcon : tab.icon,
                 size: 20,
                 color: active ? c.text : c.muted,
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 3),
               Flexible(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,

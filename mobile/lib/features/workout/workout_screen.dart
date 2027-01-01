@@ -20,6 +20,7 @@ import '../../services/live_adjustment.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/instrument_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/voice_record_sheet.dart';
 import '../exercise_library/exercise_library_screen.dart';
@@ -3724,84 +3725,129 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                             ),
                           ),
                         ),
-                        SizedBox(height: compact ? 6 : 12),
-                        // 56dp Circular Repeat Steppers + Previous reference
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            _RepeatableCircleButton(
-                              key: const ValueKey('weight_minus_button'),
-                              icon: Icons.remove_rounded,
-                              tooltip: '减少重量',
-                              size: 56,
-                              onStep: _adjusting
-                                  ? null
-                                  : () => _setLoad(currentLoad - _weightStep),
-                            ),
-                            const SizedBox(width: 18),
-                            Flexible(
-                              child: Column(
-                                children: [
-                                  Text(
-                                    cap != null && cap.lastLoadKg > 0
-                                        ? '上次 ${_fmtWeight(cap.lastLoadKg)} × ${cap.lastReps}'
-                                        : '点数字直接输入',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: c.muted,
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      fontFeatures: AppTextStyles.tabular,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  GestureDetector(
-                                    onTap: () {
+                        SizedBox(height: compact ? 6 : 10),
+                        // CNC Machined Rotary Weight Dial flanked by 56dp Repeat Steppers
+                        LayoutBuilder(
+                          builder: (context, dialBox) {
+                            final textScale =
+                                MediaQuery.textScalerOf(context).scale(14) / 14;
+                            final showDial =
+                                !compact &&
+                                dialBox.maxWidth >= 292 &&
+                                textScale <= 1.35;
+                            final dialSize = (dialBox.maxWidth - 136).clamp(
+                              112.0,
+                              142.0,
+                            );
+                            return Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                _RepeatableCircleButton(
+                                  key: const ValueKey('weight_minus_button'),
+                                  icon: Icons.remove_rounded,
+                                  tooltip: '减少重量',
+                                  size: 56,
+                                  onStep: _adjusting
+                                      ? null
+                                      : () =>
+                                            _setLoad(currentLoad - _weightStep),
+                                ),
+                                SizedBox(width: showDial ? 12 : 16),
+                                if (showDial)
+                                  InstrumentRotaryDial(
+                                    key: const ValueKey('workout_rotary_dial'),
+                                    size: dialSize,
+                                    stepLabel: _fmtWeight(_weightStep),
+                                    enabled: !_adjusting,
+                                    onStepDelta: (dir) {
                                       if (!_isCurrentAccount) return;
-                                      AppHaptics.selection();
-                                      setState(() {
-                                        _weightStep = _weightStep == 5.0
-                                            ? 2.5
-                                            : _weightStep == 2.5
-                                            ? 1.0
-                                            : 5.0;
-                                      });
+                                      _setLoad(currentLoad + dir * _weightStep);
                                     },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: c.panelSoft,
-                                        borderRadius: BorderRadius.circular(
-                                          AppRadius.pill,
-                                        ),
-                                      ),
-                                      child: Text(
-                                        '步进 ±${_fmtWeight(_weightStep)} kg',
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          color: c.textSecondary,
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w600,
-                                          fontFeatures: AppTextStyles.tabular,
-                                        ),
+                                  )
+                                else
+                                  Flexible(
+                                    child: Text(
+                                      cap != null && cap.lastLoadKg > 0
+                                          ? '上次 ${_fmtWeight(cap.lastLoadKg)} × ${cap.lastReps}'
+                                          : '点数字直接输入',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: c.muted,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        fontFeatures: AppTextStyles.tabular,
                                       ),
                                     ),
                                   ),
-                                ],
+                                SizedBox(width: showDial ? 12 : 16),
+                                _RepeatableCircleButton(
+                                  key: const ValueKey('weight_plus_button'),
+                                  icon: Icons.add_rounded,
+                                  tooltip: '增加重量',
+                                  size: 56,
+                                  onStep: _adjusting
+                                      ? null
+                                      : () =>
+                                            _setLoad(currentLoad + _weightStep),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                        SizedBox(height: compact ? 2 : 8),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 10,
+                          runSpacing: 4,
+                          children: [
+                            if (!compact)
+                              Text(
+                                cap != null && cap.lastLoadKg > 0
+                                    ? '上次 ${_fmtWeight(cap.lastLoadKg)} × ${cap.lastReps}'
+                                    : '旋转旋钮或点数字输入',
+                                style: TextStyle(
+                                  color: c.muted,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: AppTextStyles.tabular,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 18),
-                            _RepeatableCircleButton(
-                              key: const ValueKey('weight_plus_button'),
-                              icon: Icons.add_rounded,
-                              tooltip: '增加重量',
-                              size: 56,
-                              onStep: _adjusting
-                                  ? null
-                                  : () => _setLoad(currentLoad + _weightStep),
+                            GestureDetector(
+                              onTap: () {
+                                if (!_isCurrentAccount) return;
+                                AppHaptics.selection();
+                                setState(() {
+                                  _weightStep = _weightStep == 5.0
+                                      ? 2.5
+                                      : _weightStep == 2.5
+                                      ? 1.0
+                                      : 5.0;
+                                });
+                              },
+                              child: Container(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: compact ? 2 : 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.panelSoft,
+                                  borderRadius: BorderRadius.circular(
+                                    AppRadius.pill,
+                                  ),
+                                  border: Border.all(color: c.line),
+                                ),
+                                child: Text(
+                                  '步进 ±${_fmtWeight(_weightStep)} kg',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: c.textSecondary,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: AppTextStyles.tabular,
+                                  ),
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -4583,17 +4629,27 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               curve: Curves.easeOutCubic,
                               builder: (context, scale, child) =>
                                   Transform.scale(scale: scale, child: child),
-                              child: AnimatedValueText(
-                                _formatClock(_restRemainingSeconds),
-                                slideOffset: _restRemainingSeconds <= 3 ? 8 : 3,
-                                style: TextStyle(
-                                  color: c.text,
-                                  fontSize: 60,
-                                  height: 1.0,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: -1.5,
-                                  fontFeatures: AppTextStyles.tabular,
-                                ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  DotMatrixText(
+                                    _formatClock(_restRemainingSeconds),
+                                    dotSize: 5.5,
+                                    gap: 1.8,
+                                    litColor: isFinal ? c.accent : c.text,
+                                    animatePop: isFinal,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    _formatClock(_restRemainingSeconds),
+                                    style: TextStyle(
+                                      color: isFinal ? c.accent : c.muted,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      fontFeatures: AppTextStyles.tabular,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                             const SizedBox(height: 8),

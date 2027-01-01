@@ -14,6 +14,7 @@ import '../../services/local_planner.dart' show isCardioCatalogEntry;
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/instrument_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/muscle_body_map.dart';
 
@@ -1287,102 +1288,103 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
       return Semantics(
         label: '$displayName动作动画演示',
         image: true,
-        child: Container(
-          height: 256,
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: context.colors.cardBorder),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 34, top: 8),
-                child: _ExerciseAssetImage(
-                  key: ValueKey(
-                    '${widget.entry.slug}-${playing ? 'anim' : 'thumb'}',
-                  ),
-                  path: activePath,
-                  semanticLabel: '$displayName动作演示',
-                  cacheWidth: null,
-                  fit: BoxFit.contain,
-                  compact: false,
-                  excludeFromSemantics: true,
+        child: SizedBox(
+          height: 264,
+          child: ExerciseMediaFrame(
+            showModeToggle: true,
+            showCornerTicks: true,
+            borderRadius: 12,
+            overlay: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  left: 10,
+                  top: 10,
+                  child: _PreviewBadge(label: playing ? '动图演示' : '静态预览'),
                 ),
-              ),
-              Positioned(
-                left: 12,
-                top: 12,
-                child: _PreviewBadge(label: playing ? '动图演示' : '静态预览'),
-              ),
-              Positioned(
-                right: 10,
-                top: 10,
-                child: Material(
-                  color: const Color(0xCC111827),
-                  borderRadius: BorderRadius.circular(6),
-                  child: IconButton(
-                    tooltip: playing ? '暂停播放' : '继续播放',
-                    onPressed: _togglePlayback,
-                    icon: Icon(
-                      playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                      color: Colors.white,
-                      size: 20,
+                Positioned(
+                  right: 10,
+                  bottom: 10,
+                  child: Material(
+                    color: const Color(0xCC111827),
+                    borderRadius: BorderRadius.circular(8),
+                    child: IconButton(
+                      tooltip: playing ? '暂停播放' : '继续播放',
+                      onPressed: _togglePlayback,
+                      icon: Icon(
+                        playing
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Positioned(
-                left: 12,
-                right: 12,
-                bottom: 12,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xCC111827),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: playing
-                              ? context.colors.accent
-                              : Colors.white38,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _poseLabel,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                Positioned(
+                  left: 12,
+                  right: 64,
+                  bottom: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xCC111827),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: playing
+                                ? context.colors.accent
+                                : Colors.white38,
                           ),
                         ),
-                      ),
-                      Text(
-                        playing ? 'GIF · 循环' : '点击右上角播放',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _poseLabel,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
-                      ),
-                    ],
+                        Text(
+                          playing ? 'GIF · 循环' : '点击右下角播放',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+              ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 34, top: 26),
+              child: _ExerciseAssetImage(
+                key: ValueKey(
+                  '${widget.entry.slug}-${playing ? 'anim' : 'thumb'}',
+                ),
+                path: activePath,
+                semanticLabel: '$displayName动作演示',
+                cacheWidth: null,
+                fit: BoxFit.contain,
+                compact: false,
+                excludeFromSemantics: true,
               ),
-            ],
+            ),
           ),
         ),
       );
@@ -1727,16 +1729,12 @@ class _ExerciseCard extends StatelessWidget {
         ),
         child: Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: Container(
-                width: 66,
-                height: 66,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: context.colors.line),
-                ),
+            SizedBox(
+              width: 66,
+              height: 66,
+              child: ExerciseMediaFrame(
+                borderRadius: 8,
+                padding: const EdgeInsets.all(2),
                 child: _ExerciseAssetImage(
                   path: entry.thumbnailAsset,
                   semanticLabel: '$displayName动作封面',
