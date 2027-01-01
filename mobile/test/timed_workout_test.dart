@@ -136,6 +136,29 @@ void main() {
   }
 
   testWidgets(
+    'swipe timer before start, lock duration during a set and retain it on unfolding',
+    (t) async {
+      await open(t, seconds: 600, extra: true);
+      final ring = find.byKey(const ValueKey('set_timer_dial'));
+      await t.drag(ring, const Offset(-50, 0));
+      await t.pumpAndSettle();
+      expect(find.text('08:00'), findsOneWidget);
+      await tap(t, toggle);
+      await t.pump(const Duration(seconds: 2));
+      await t.binding.setSurfaceSize(const Size(816, 784));
+      await t.pump(const Duration(milliseconds: 450));
+      expect(find.byKey(const ValueKey('workout_wide_layout')), findsOneWidget);
+      expect(find.text('暂停计时'), findsOneWidget);
+      await t.drag(ring, const Offset(75, 0));
+      await t.pump(const Duration(milliseconds: 450));
+      final saved = (await store.loadActiveSession())!;
+      expect(saved.plan.exercises.first.targetDurationSeconds, 480);
+      expect(saved.currentExerciseIndex, 0);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'imported hold notes appear on a plan and during a short-screen timer',
     (tester) async {
       final plan = WorkoutPlan.fromJson({

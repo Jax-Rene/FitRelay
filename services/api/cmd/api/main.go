@@ -27,6 +27,7 @@ type server struct {
 	db             *sql.DB
 	ai             aiClient
 	courseVision   aiClient
+	covers         *courseCoverQueue
 	transcriber    audioTranscriber
 	installLimiter installRateLimiter
 }
@@ -159,6 +160,7 @@ func main() {
 
 	s := &server{db: db, ai: newAIClientFromEnv(), transcriber: newGeminiTranscriberFromEnv()}
 	s.courseVision = newImportVisionClient(s.ai)
+	s.covers = newCourseCoversFromEnv()
 	if s.ai != nil {
 		log.Printf("suilian api ai provider=%s model=%s", s.ai.providerName(), s.ai.modelName())
 	} else {
@@ -205,6 +207,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/coach/transcribe/live", s.liveTranscribe)
 	mux.HandleFunc("POST /v1/course-packs/preview", s.withAuth(s.previewCoursePacks))
 	mux.HandleFunc("GET /v1/course-packs", s.withAuth(s.listCoursePacks))
+	mux.HandleFunc("GET /v1/course-packs/{id}/cover", s.withAuth(s.coursePackCover))
 	mux.HandleFunc("PUT /v1/course-packs/{id}", s.withAuth(s.upsertCoursePack))
 	mux.HandleFunc("PATCH /v1/course-packs/{id}", s.withAuth(s.patchCoursePack))
 	mux.HandleFunc("DELETE /v1/course-packs/{id}", s.withAuth(s.deleteCoursePack))
@@ -1430,7 +1433,15 @@ func migrate(db *sql.DB) error {
 	CREATE TABLE IF NOT EXISTS ai_runs(id TEXT PRIMARY KEY, installation_id TEXT, request_id TEXT NOT NULL UNIQUE, endpoint TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', prompt_version TEXT NOT NULL DEFAULT 'v1', status TEXT NOT NULL, validation_status TEXT, input_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER, retry_count INTEGER NOT NULL DEFAULT 0, error_code TEXT, request_fingerprint TEXT, created_at_ms INTEGER NOT NULL, completed_at_ms INTEGER);
 	CREATE TABLE IF NOT EXISTS course_packs(owner_key TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, exercises_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, last_used_at_ms INTEGER, usage_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner_key, id));
 	CREATE INDEX IF NOT EXISTS course_packs_owner_used_idx ON course_packs(owner_key, COALESCE(last_used_at_ms, updated_at_ms) DESC);
-	CREATE TABLE IF NOT EXISTS exercise_presets(owner_key TEXT NOT NULL, exercise_slug TEXT NOT NULL, load_kg REAL, sets INTEGER, rest_seconds INTEGER, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(owner_key, exercise_slug));
+	CREATE TABLE IF NOT EXISTS course_pack_covers(
+      owner_key TEXT NOT NULL, pack_id TEXT NOT NULL, signature TEXT NOT NULL, photo BLOB NOT NULL,
+      PRIMARY KEY(owner_key, pack_id)
+    );
+    CREATE TRIGGER IF NOT EXISTS delete_course_pack_cover AFTER DELETE ON course_packs
+    BEGIN
+      DELETE FROM course_pack_covers WHERE owner_key=OLD.owner_key AND pack_id=OLD.id;
+    END;
+    CREATE TABLE IF NOT EXISTS exercise_presets(owner_key TEXT NOT NULL, exercise_slug TEXT NOT NULL, load_kg REAL, sets INTEGER, rest_seconds INTEGER, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(owner_key, exercise_slug));
 	CREATE TABLE IF NOT EXISTS coach_chat_messages(owner_key TEXT NOT NULL, id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, mood TEXT NOT NULL DEFAULT '', extracted_memories_json TEXT NOT NULL DEFAULT '[]', created_at_ms INTEGER NOT NULL, PRIMARY KEY(owner_key, id));
 	CREATE INDEX IF NOT EXISTS coach_chat_owner_time_idx ON coach_chat_messages(owner_key, created_at_ms ASC);
 	CREATE TABLE IF NOT EXISTS coach_memories(owner_key TEXT NOT NULL, id TEXT NOT NULL, memory_type TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'chat', confidence REAL NOT NULL DEFAULT 0.9, status TEXT NOT NULL DEFAULT 'confirmed', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(owner_key, id));

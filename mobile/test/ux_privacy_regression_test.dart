@@ -306,7 +306,7 @@ void main() {
               .first,
         );
         final slideBg = (slideTrack.decoration as BoxDecoration?)?.color;
-        final slideLabel = tester.widget<Text>(find.text('开始训练  →'));
+        final slideLabel = tester.widget<Text>(find.text('开始训练'));
         expect(slideBg, isNotNull);
         expect(slideLabel.style?.color, isNotNull);
         expect(

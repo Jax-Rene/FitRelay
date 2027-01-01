@@ -27,7 +27,7 @@ class _SetTimerControls extends StatelessWidget {
   final bool enabled;
   final bool compact;
   final VoidCallback onToggle;
-  final ValueChanged<int> onAdjust;
+  final bool Function(int direction) onAdjust;
   final VoidCallback onEdit;
   final VoidCallback onReset;
   final VoidCallback onLog;
@@ -158,8 +158,9 @@ class _SetTimerControls extends StatelessWidget {
               button: canEdit,
               label: '$status $clock${canEdit ? '，点按设置时长' : ''}',
               excludeSemantics: true,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
+              onTap: canEdit ? onEdit : null,
+              child: AdjustmentScrubber(
+                onStep: canEdit ? onAdjust : null,
                 onTap: canEdit ? onEdit : null,
                 child: SizedBox.square(
                   dimension: diameter,
@@ -212,7 +213,7 @@ class _SetTimerControls extends StatelessWidget {
                               Text(
                                 started
                                     ? '已练 ${_digits(elapsed ~/ 1000)}'
-                                    : '点按修改',
+                                    : '滑动或点按修改',
                                 style: TextStyle(
                                   color: c.muted,
                                   fontSize: 14,

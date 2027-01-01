@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
 import 'motion_widgets.dart';
+import 'adjustment_physics.dart';
 
 /// Flat architectural container with crisp hairline border and zero drop shadow.
 class SoftCard extends StatelessWidget {
@@ -330,7 +331,8 @@ class TactileScaleRuler extends StatefulWidget {
 class _TactileScaleRulerState extends State<TactileScaleRuler>
     with SingleTickerProviderStateMixin {
   static const double _pxPerUnit = 14.0;
-  static const double _maxOverscroll = 3.5;
+  double _dragValue = 0;
+  int? _beforeDrag;
 
   late final AnimationController _controller = AnimationController.unbounded(
     vsync: this,
@@ -371,29 +373,42 @@ class _TactileScaleRulerState extends State<TactileScaleRuler>
 
   void _handleDragStart(DragStartDetails _) {
     _controller.stop();
+    _beforeDrag = _lastReported;
+    _dragValue = _position.clamp(widget.min.toDouble(), widget.max.toDouble());
   }
 
   void _handleDragUpdate(DragUpdateDetails details) {
-    final deltaUnits = -details.delta.dx / _pxPerUnit;
-    double next;
-    if (_position < widget.min && deltaUnits < 0) {
-      final over = (widget.min - _position).abs();
-      next = _position + deltaUnits / (1.0 + over * 0.8);
-    } else if (_position > widget.max && deltaUnits > 0) {
-      final over = (_position - widget.max).abs();
-      next = _position + deltaUnits / (1.0 + over * 0.8);
-    } else {
-      next = _position + deltaUnits;
-    }
-    next = next.clamp(widget.min - _maxOverscroll, widget.max + _maxOverscroll);
+    final delta = -details.delta.dx / _pxPerUnit;
+    final lo = widget.min.toDouble(), hi = widget.max.toDouble();
+    if (_dragValue < lo && delta > 0) _dragValue = lo;
+    if (_dragValue > hi && delta < 0) _dragValue = hi;
+    _dragValue = (_dragValue + delta).clamp(lo - 20, hi + 20);
+    final next = AdjustmentPhysics.scale(_dragValue, lo, hi, overshoot: 3.5);
     setState(() => _position = next);
     _emitIfChanged(next);
   }
 
+  void _cancelDrag() {
+    final start = _beforeDrag;
+    if (start == null) return;
+    _beforeDrag = null;
+    _controller.stop();
+    setState(() => _position = start.toDouble());
+    _emitIfChanged(_position);
+  }
+
   void _handleDragEnd(DragEndDetails details) {
-    final velUnits = -(details.primaryVelocity ?? 0.0) / _pxPerUnit;
+    if (_beforeDrag == null) return;
+    _beforeDrag = null;
+    final velUnits = (-(details.primaryVelocity ?? 0.0) / _pxPerUnit).clamp(
+      -16.0,
+      16.0,
+    );
     if (MediaQuery.disableAnimationsOf(context)) {
-      final snapped = _position.round().clamp(widget.min, widget.max).toDouble();
+      final snapped = _position
+          .round()
+          .clamp(widget.min, widget.max)
+          .toDouble();
       setState(() => _position = snapped);
       _emitIfChanged(snapped);
       return;
@@ -414,7 +429,7 @@ class _TactileScaleRulerState extends State<TactileScaleRuler>
       return;
     }
 
-    final projected = _position + velUnits * 0.22;
+    final projected = _position + velUnits * 0.085;
     final target = projected.round().clamp(widget.min, widget.max).toDouble();
     final isBoundaryBounce = projected < widget.min || projected > widget.max;
     _controller.animateWith(
@@ -441,22 +456,26 @@ class _TactileScaleRulerState extends State<TactileScaleRuler>
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onHorizontalDragStart: _handleDragStart,
-      onHorizontalDragUpdate: _handleDragUpdate,
-      onHorizontalDragEnd: _handleDragEnd,
-      child: SizedBox(
-        height: 68,
-        width: double.infinity,
-        child: CustomPaint(
-          painter: _ScaleRulerPainter(
-            value: _position,
-            min: widget.min,
-            max: widget.max,
-            pxPerUnit: _pxPerUnit,
-            fontFamily: DefaultTextStyle.of(context).style.fontFamily,
-            palette: c,
+    return Listener(
+      onPointerCancel: (_) => _cancelDrag(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: _handleDragStart,
+        onHorizontalDragUpdate: _handleDragUpdate,
+        onHorizontalDragEnd: _handleDragEnd,
+        onHorizontalDragCancel: _cancelDrag,
+        child: SizedBox(
+          height: 68,
+          width: double.infinity,
+          child: CustomPaint(
+            painter: _ScaleRulerPainter(
+              value: _position,
+              min: widget.min,
+              max: widget.max,
+              pxPerUnit: _pxPerUnit,
+              fontFamily: DefaultTextStyle.of(context).style.fontFamily,
+              palette: c,
+            ),
           ),
         ),
       ),
@@ -509,7 +528,10 @@ class _ScaleRulerPainter extends CustomPainter {
           : 9.0;
 
       final distanceRatio = ((x - centerX).abs() / centerX).clamp(0.0, 1.0);
-      final alpha = (1.0 - distanceRatio * distanceRatio * 0.85).clamp(0.0, 1.0);
+      final alpha = (1.0 - distanceRatio * distanceRatio * 0.85).clamp(
+        0.0,
+        1.0,
+      );
 
       final paint = Paint()
         ..color = (isMajor5 ? palette.text : palette.lineStrong).withValues(

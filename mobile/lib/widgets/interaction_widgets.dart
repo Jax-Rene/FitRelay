@@ -5,6 +5,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
+import 'adaptive_layout.dart';
 
 // ---------------------------------------------------------------------------
 // 1. 完成反馈按钮 (CompletionFeedbackButton)
@@ -1993,6 +1994,11 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
       if (widget.tabs.isNotEmpty) _currentIndex,
     ];
 
+    final panels = TrainingPanels.resolve(
+      context,
+      MediaQuery.sizeOf(context).width,
+    );
+    final hinge = panels != null && panels.hinged && widget.tabs.length == 4;
     return PopScope(
       canPop: _currentIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -2017,7 +2023,16 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
         bottomNavigationBar: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (widget.bottomBarOverlay != null) widget.bottomBarOverlay!,
+            if (widget.bottomBarOverlay != null)
+              TrainingViewport(
+                singlePane: true,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: widget.bottomBarOverlay!,
+                  ),
+                ),
+              ),
             Container(
               decoration: BoxDecoration(
                 color: c.background,
@@ -2030,10 +2045,32 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final tabCount = math.max(1, widget.tabs.length);
-                      final slotW = constraints.maxWidth / tabCount;
+                      final width = hinge
+                          ? constraints.maxWidth
+                          : math.min(760.0, constraints.maxWidth);
+                      final slotW = width / tabCount;
+                      final inset = (constraints.maxWidth - width) / 2;
                       const pillW = 22.0;
-                      final targetLeft =
-                          _currentIndex * slotW + (slotW - pillW) / 2;
+                      final center = hinge
+                          ? _currentIndex < 2
+                                ? panels.left * (_currentIndex + .5) / 2
+                                : panels.left +
+                                      panels.gap +
+                                      panels.right * (_currentIndex - 1.5) / 2
+                          : inset + (_currentIndex + .5) * slotW;
+                      final targetLeft = center - pillW / 2;
+                      Widget group(int from, int to) => Row(
+                        children: [
+                          for (var i = from; i < to; i++)
+                            Expanded(
+                              child: _buildTabButton(
+                                context,
+                                i,
+                                widget.tabs[i],
+                              ),
+                            ),
+                        ],
+                      );
                       return Stack(
                         children: [
                           if (widget.tabs.isNotEmpty)
@@ -2064,18 +2101,19 @@ class _CircularRevealTabScaffoldState extends State<CircularRevealTabScaffold>
                                 ),
                               ),
                             ),
-                          Row(
-                            children: [
-                              for (var i = 0; i < widget.tabs.length; i++)
-                                Expanded(
-                                  child: _buildTabButton(
-                                    context,
-                                    i,
-                                    widget.tabs[i],
-                                  ),
-                                ),
-                            ],
-                          ),
+                          if (hinge)
+                            panels.layout(
+                              context,
+                              first: group(0, 2),
+                              second: group(2, 4),
+                            )
+                          else
+                            Center(
+                              child: SizedBox(
+                                width: width,
+                                child: group(0, widget.tabs.length),
+                              ),
+                            ),
                         ],
                       );
                     },

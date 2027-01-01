@@ -127,81 +127,85 @@ void main() {
     expect(ExerciseVisualMode.darkMode.value, isTrue);
   });
 
-  testWidgets('HoldToTalkVoiceButton supports slide-up cancel and tap fallback', (
-    tester,
-  ) async {
-    final voice = _MockVoiceService();
-    addTearDown(voice.dispose);
-    var tapped = false;
+  testWidgets(
+    'HoldToTalkVoiceButton ignores taps and cancels a held recording with an upward slide',
+    (tester) async {
+      final voice = _MockVoiceService();
+      addTearDown(voice.dispose);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark,
-        home: Scaffold(
-          body: Center(
-            child: HoldToTalkVoiceButton(
-              apiClient: ApiClient(store: FitRelayStore()),
-              voiceService: voice,
-              onTranscript: (_) {},
-              onTapFallback: () => tapped = true,
-              child: const SizedBox(
-                width: 120,
-                height: 60,
-                child: Center(child: Text('按住说话')),
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: Scaffold(
+            body: Center(
+              child: HoldToTalkVoiceButton(
+                apiClient: ApiClient(store: FitRelayStore()),
+                voiceService: voice,
+                onTranscript: (_) {},
+                child: const SizedBox(
+                  width: 120,
+                  height: 60,
+                  child: Center(child: Text('按住说话')),
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
+      );
 
-    // Quick tap hits tap fallback.
-    await tester.tap(find.text('按住说话'));
-    await tester.pump();
-    expect(tapped, isTrue);
+      // A tap must not open a recorder or request microphone access.
+      await tester.tap(find.text('按住说话'));
+      await tester.pump();
+      expect(voice.started, isFalse);
+      expect(find.byType(BottomSheet), findsNothing);
 
-    // Hold + slide up > 72dp arms cancel and calls cancelRecording on release.
-    final center = tester.getCenter(find.text('按住说话'));
-    final gesture = await tester.startGesture(center);
-    await tester.pump(const Duration(milliseconds: 220));
-    expect(voice.started, isTrue);
+      // Hold + slide up > 72dp arms cancel and calls cancelRecording on release.
+      final center = tester.getCenter(find.text('按住说话'));
+      final gesture = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(voice.started, isTrue);
 
-    await gesture.moveBy(const Offset(0, -100));
-    await tester.pump();
-    expect(find.textContaining('松开手指'), findsOneWidget);
+      await gesture.moveBy(const Offset(0, -100));
+      await tester.pump();
+      expect(find.textContaining('松开手指'), findsOneWidget);
 
-    await gesture.up();
-    await tester.pumpAndSettle();
-    expect(voice.cancelled, isTrue);
-  });
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(voice.cancelled, isTrue);
+    },
+  );
 
-  testWidgets('SummaryScreen renders biometric muscle chamber for trained session', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(430, 900));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+  testWidgets(
+    'SummaryScreen renders biometric muscle chamber for trained session',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark,
-        home: SummaryScreen(
-          completedSets: 7,
-          durationSeconds: 1800,
-          completedSetsByExercise: const {
-            'machine_chest_press': 4,
-            'pec_deck_fly': 3,
-          },
-          saveRecord: false,
-          store: FitRelayStore(),
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: SummaryScreen(
+            completedSets: 7,
+            durationSeconds: 1800,
+            completedSetsByExercise: const {
+              'machine_chest_press': 4,
+              'pec_deck_fly': 3,
+            },
+            saveRecord: false,
+            store: FitRelayStore(),
+          ),
         ),
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pumpAndSettle();
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('summary_muscle_chamber')), findsOneWidget);
-    expect(find.textContaining('MUSCLE MAP'), findsOneWidget);
-  });
+      expect(
+        find.byKey(const ValueKey('summary_muscle_chamber')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('MUSCLE MAP'), findsOneWidget);
+    },
+  );
 
   testWidgets('HistoryScreen renders Instrument telemetry dashboard', (
     tester,

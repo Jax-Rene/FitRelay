@@ -142,6 +142,7 @@ func (s *server) upsertCoursePack(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "storage_error", "无法读取已保存课程包。", "", true)
 		return
 	}
+	s.enqueueCourseCover(ownerKey, pack)
 	writeJSON(w, http.StatusOK, map[string]any{"course_pack": pack})
 }
 

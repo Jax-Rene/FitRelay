@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
+import 'adjustment_physics.dart';
 
 /// Shared visual preference for exercise library WebP demonstrations:
 /// `true` = DARK (invert + hue-rotate 180deg, white melts into OLED black while
@@ -355,6 +357,7 @@ class InstrumentRotaryDial extends StatefulWidget {
     super.key,
     required this.stepLabel,
     required this.onStepDelta,
+    this.canStep,
     this.size = 188.0,
     this.enabled = true,
   });
@@ -363,6 +366,7 @@ class InstrumentRotaryDial extends StatefulWidget {
 
   /// Called with `+1` (clockwise) or `-1` (counter-clockwise) per 18° detent.
   final ValueChanged<int> onStepDelta;
+  final bool Function(int direction)? canStep;
   final double size;
   final bool enabled;
 
@@ -370,52 +374,60 @@ class InstrumentRotaryDial extends StatefulWidget {
   State<InstrumentRotaryDial> createState() => _InstrumentRotaryDialState();
 }
 
-class _InstrumentRotaryDialState extends State<InstrumentRotaryDial>
-    with SingleTickerProviderStateMixin {
-  double _angleDeg = 0.0;
-  double _accumulatedDeg = 0.0;
-  double? _lastPointerAngle;
+class _InstrumentRotaryDialState extends State<InstrumentRotaryDial> {
+  static const _step = 18.0;
+  int _ticks = 0;
+  double _offset = 0;
+  double? _lastAngle;
   bool _dragging = false;
 
-  double _pointerAngleDeg(Offset localPos, double size) {
-    final dx = localPos.dx - size / 2;
-    final dy = -(localPos.dy - size / 2);
-    return math.atan2(dx, dy) * 180 / math.pi;
+  double? _angle(Offset localPos) {
+    final r = localPos - Offset(widget.size / 2, widget.size / 2);
+    // Crossing the hub is not a half-turn, even on a fast swipe.
+    if (r.distance < widget.size * .14) return null;
+    return math.atan2(r.dx, -r.dy) * 180 / math.pi;
   }
 
   void _onPanStart(DragStartDetails details) {
     if (!widget.enabled) return;
     _dragging = true;
-    _accumulatedDeg = 0.0;
-    _lastPointerAngle = _pointerAngleDeg(details.localPosition, widget.size);
+    _offset = 0;
+    _lastAngle = _angle(details.localPosition);
   }
 
   void _onPanUpdate(DragUpdateDetails details) {
     if (!widget.enabled || !_dragging) return;
-    final nextAngle = _pointerAngleDeg(details.localPosition, widget.size);
-    final prev = _lastPointerAngle;
-    _lastPointerAngle = nextAngle;
-    if (prev == null) return;
-
-    var delta = nextAngle - prev;
-    if (delta > 180) delta -= 360;
-    if (delta < -180) delta += 360;
-
-    setState(() {
-      _angleDeg += delta;
-    });
-    _accumulatedDeg += delta;
-    while (_accumulatedDeg.abs() >= 18.0) {
-      final dir = _accumulatedDeg > 0 ? 1 : -1;
-      _accumulatedDeg -= dir * 18.0;
-      HapticFeedback.selectionClick();
+    final next = _angle(details.localPosition);
+    final prev = _lastAngle;
+    _lastAngle = next;
+    if (prev == null || next == null) return;
+    final delta = (next - prev + 540) % 360 - 180;
+    if (delta.abs() > 105) return;
+    _offset += delta;
+    var crossed = false;
+    // Hysteresis prevents noise around a notch from changing the load.
+    while (_offset.abs() >= _step * .62) {
+      final dir = _offset > 0 ? 1 : -1;
+      if (!(widget.canStep?.call(dir) ?? true)) {
+        _offset = AdjustmentPhysics.resist(_offset, _step * .58);
+        break;
+      }
+      _ticks += dir;
+      _offset -= dir * _step;
       widget.onStepDelta(dir);
+      crossed = true;
     }
+    if (crossed) HapticFeedback.selectionClick();
+    setState(() {});
   }
 
-  void _onPanEnd(_) {
-    _dragging = false;
-    _lastPointerAngle = null;
+  void _end() {
+    if (!_dragging) return;
+    _lastAngle = null;
+    setState(() {
+      _offset = 0;
+      _dragging = false;
+    });
   }
 
   @override
@@ -423,47 +435,67 @@ class _InstrumentRotaryDialState extends State<InstrumentRotaryDial>
     final c = context.colors;
     return Semantics(
       label: '重量旋钮，当前步进 ${widget.stepLabel} 公斤，左右拖动旋转调整',
-      child: GestureDetector(
-        onPanStart: _onPanStart,
-        onPanUpdate: _onPanUpdate,
-        onPanEnd: _onPanEnd,
-        onPanCancel: () => _onPanEnd(null),
-        behavior: HitTestBehavior.opaque,
-        child: SizedBox.square(
-          dimension: widget.size,
-          child: CustomPaint(
-            painter: _CncRotaryDialPainter(
-              angleDeg: _angleDeg,
-              accent: c.accent,
-              isDark: c.isDark,
-            ),
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    widget.stepLabel,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: c.isDark
-                          ? const Color(0xFFBDBDBD)
-                          : const Color(0xFFEDEDED),
-                      fontFeatures: AppTextStyles.tabular,
+      // The surrounding workout accepts horizontal swipes and vertical
+      // scrolls. Win that gesture arena while the finger is on the dial.
+      child: MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(gestureSettings: const DeviceGestureSettings(touchSlop: 4)),
+        child: GestureDetector(
+          dragStartBehavior: DragStartBehavior.down,
+          onPanStart: widget.enabled ? _onPanStart : null,
+          onPanUpdate: widget.enabled ? _onPanUpdate : null,
+          onPanEnd: widget.enabled ? (_) => _end() : null,
+          onPanCancel: widget.enabled ? _end : null,
+          behavior: HitTestBehavior.opaque,
+          child: SizedBox.square(
+            dimension: widget.size,
+            child: TweenAnimationBuilder<double>(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : Duration(milliseconds: _dragging ? 45 : 245),
+              curve: _dragging ? Curves.easeOut : Curves.easeOutBack,
+              tween: Tween(
+                end:
+                    _ticks * _step +
+                    AdjustmentPhysics.detent(_offset, step: _step),
+              ),
+              builder: (context, angle, child) => CustomPaint(
+                painter: _CncRotaryDialPainter(
+                  angleDeg: angle,
+                  accent: c.accent,
+                  isDark: c.isDark,
+                ),
+                child: child,
+              ),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.stepLabel,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: c.isDark
+                            ? const Color(0xFFBDBDBD)
+                            : const Color(0xFFEDEDED),
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
                     ),
-                  ),
-                  Text(
-                    'STEP',
-                    style: TextStyle(
-                      fontSize: 8.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.0,
-                      color: c.isDark
-                          ? const Color(0xFF666666)
-                          : const Color(0xFF999999),
+                    Text(
+                      'STEP',
+                      style: TextStyle(
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.0,
+                        color: c.isDark
+                            ? const Color(0xFF666666)
+                            : const Color(0xFF999999),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

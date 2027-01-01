@@ -668,6 +668,33 @@ class FitRelayStore {
     }
   }
 
+  /// A swipe may finish after a sync, account switch or a change of day.
+  /// Only remove the exact snapshot the user saw before confirming.
+  Future<bool> cancelTodayPlan(WorkoutPlan expected, {DateTime? now}) async {
+    final epoch = AccountPreferences.currentEpoch;
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.canWrite ||
+        !prefs.isStillActive() ||
+        epoch != AccountPreferences.currentEpoch) {
+      return false;
+    }
+    final value = prefs.getString(_todayCachedPlanKey);
+    if (value == null) return false;
+    final plan = await loadTodayCachedPlan(now: now);
+    if (plan == null ||
+        plan.id != expected.id ||
+        jsonEncode(plan.toJson()) != jsonEncode(expected.toJson()) ||
+        epoch != AccountPreferences.currentEpoch ||
+        !prefs.isStillActive() ||
+        !prefs.canWrite ||
+        prefs.getString(_todayCachedPlanKey) != value) {
+      return false;
+    }
+    final removed = await prefs.remove(_todayCachedPlanKey);
+    if (removed && prefs.isStillActive()) revision.value++;
+    return removed;
+  }
+
   Future<void> clearTodayCachedPlan() async {
     final prefs = await AccountPreferences.resolve();
     if (!prefs.canWrite || !prefs.isStillActive()) return;

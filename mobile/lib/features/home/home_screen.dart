@@ -22,7 +22,9 @@ import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
 import '../../widgets/coach_companion.dart';
+import '../../widgets/course_pack_cover.dart';
 import '../../widgets/kimo_floating_chat.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/plan_thinking_sheet.dart';
@@ -155,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final active = TickerMode.valuesOf(context).enabled;
     if (active && !_warmingImages) {
       _warmingImages = true;
-      for (final asset in const ['cover', 'training', 'pull', 'kimo']) {
+      for (final asset in const ['cover', 'studio', 'kimo']) {
         unawaited(
           precacheImage(AssetImage('assets/today/$asset.webp'), context),
         );
@@ -1126,9 +1128,67 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _cancelTodayPlan(WorkoutPlan plan) async {
+    final epoch = _accountEpoch;
+    bool current() =>
+        mounted &&
+        epoch == AccountPreferences.currentEpoch &&
+        !AccountPreferences.isTransitioning &&
+        !_loading &&
+        !ActiveWorkoutCoordinator.instance.hasLiveWorkout &&
+        _currentPersistedActiveSession == null &&
+        _todayCachedPlan?.id == plan.id;
+    if (!current()) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('取消今日计划？'),
+        content: Text('移除「${plan.title}」后，可以重新安排今天的训练。课程包和训练记录都会保留。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('保留计划'),
+          ),
+          TextButton(
+            key: const ValueKey('confirm_cancel_today_plan'),
+            onPressed: () => Navigator.pop(context, true),
+            style: TextButton.styleFrom(foregroundColor: context.colors.danger),
+            child: const Text('取消今日计划'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !current()) return;
+    final removed = await _store.cancelTodayPlan(plan, now: widget.date);
+    if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+    await _loadLocalState();
+    if (!mounted || epoch != AccountPreferences.currentEpoch) return;
+    // Leave the fixed start button reachable while the result is announced.
+    final media = MediaQuery.of(context);
+    final panels = TrainingPanels.resolve(context, media.size.width);
+    final right = panels?.hinged == true
+        ? media.padding.right + panels!.right + panels.gap + 16
+        : 16.0;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(16, 0, right, 80),
+          duration: const Duration(seconds: 2),
+          content: Text(removed ? '已取消今日计划' : '计划已更新，请重新确认'),
+        ),
+      );
+  }
+
   Future<void> _discardActiveSession() async {
     final epoch = AccountPreferences.currentEpoch;
-    if (epoch != _accountEpoch || _currentMinimizedSession != null) return;
+    final expected = _currentPersistedActiveSession;
+    if (expected == null ||
+        epoch != _accountEpoch ||
+        _currentMinimizedSession != null) {
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1149,7 +1209,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (confirmed == true) {
       if (!mounted ||
           epoch != AccountPreferences.currentEpoch ||
-          _currentMinimizedSession != null) {
+          _currentMinimizedSession != null ||
+          ActiveWorkoutCoordinator.instance.isWorkoutScreenOpen ||
+          _currentPersistedActiveSession?.sessionId != expected.sessionId) {
         return;
       }
       ActiveWorkoutCoordinator.instance.clearWorkout();
@@ -1287,13 +1349,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     // Keep the same workout state as the device folds and unfolds.
     final width = viewportWidth - MediaQuery.paddingOf(context).horizontal;
-    final split =
-        width >= 740 && MediaQuery.textScalerOf(context).scale(14) <= 18.2;
-    final inset = ((width - (split ? 1120 : 680)) / 2).clamp(
-      20.0,
-      double.infinity,
-    );
-    final training = activeSession != null
+    final panels = TrainingPanels.resolve(context, viewportWidth);
+    final split = panels != null;
+    final inset = ((width - 680) / 2).clamp(20.0, double.infinity);
+    final hero = activeSession != null
         ? _buildResumeHero(
             c,
             activeSession,
@@ -1303,6 +1362,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : hasTodayRecord
         ? _buildCompletedHero(c, todayRecord)
         : const SizedBox.shrink();
+    final training = activeSession != null && !isMinimizedActive
+        ? _CancelSwipe(
+            key: ValueKey('discard_${activeSession.sessionId}'),
+            label: '放弃本次进度',
+            onCancel: _discardActiveSession,
+            child: ColoredBox(color: c.background, child: hero),
+          )
+        : hero;
     final utilities = <Widget>[
       // Quick course packs row
       Row(
@@ -1347,6 +1414,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             for (final (index, pack) in displayPacks.indexed) ...[
               if (index > 0) const SizedBox(height: 10),
               _WidePackTile(
+                apiClient: _store.hasRemoteSync ? _apiClient : widget.apiClient,
                 key: ValueKey('home_pack_tile_$index'),
                 index: index,
                 pack: pack,
@@ -1376,7 +1444,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 .clamp(minReadableWidth, 212.0)
                 .clamp(0.0, safeMax)
                 .toDouble();
-            final tileHeight = 56.0 + 74.0 * textScale;
+            final tileHeight = 128.0 + 74.0 * textScale;
             return SizedBox(
               height: tileHeight,
               child: ListView.separated(
@@ -1387,10 +1455,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 itemBuilder: (context, index) {
                   final pack = displayPacks[index];
                   return _CompactPackTile(
+                    apiClient: _store.hasRemoteSync
+                        ? _apiClient
+                        : widget.apiClient,
                     key: ValueKey('home_pack_tile_$index'),
                     openKey: ValueKey('home_pack_open_$index'),
                     startKey: ValueKey('home_pack_start_$index'),
-                    width: tileWidth,
+                    width: displayPacks.length == 1
+                        ? availableWidth
+                        : tileWidth,
                     pack: pack,
                     onTap: () =>
                         _launchCoursePack(pack, startImmediately: false),
@@ -1707,7 +1780,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         store: _store,
         voice: _voiceInputService,
         date: today,
-        split: split,
+        panels: panels,
         busy: _loading,
         onStart: _startPreview,
         onGenerate: _generate,
@@ -1730,7 +1803,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         banner: banner,
         utilities: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: utilities,
+        ),
+        information: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (_todayCachedPlan case final saved?) _savedPlanBanner(c, saved),
             status,
             if (limitation.isNotEmpty && limitation != '暂无')
               Text(
@@ -1757,49 +1835,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
             ],
-            if (_todayCachedPlan case final saved?) _savedPlanBanner(c, saved),
-            const SizedBox(height: 18),
-            ...utilities,
           ],
         ),
       );
     }
 
+    final current = <Widget>[
+      if (banner != null) ...[banner, const SizedBox(height: 12)],
+      status,
+      const SizedBox(height: 18),
+      training,
+    ];
     return Scaffold(
       body: SafeArea(
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(inset, 14, inset, 32),
-          children: [
-            if (banner != null) ...[banner, const SizedBox(height: 12)],
-            status,
-            const SizedBox(height: 18),
-            if (split)
-              Row(
-                key: const ValueKey('home_wide_layout'),
-                crossAxisAlignment: CrossAxisAlignment.start,
+        child: panels == null
+            ? ListView(
+                padding: EdgeInsets.fromLTRB(inset, 14, inset, 32),
                 children: [
-                  Expanded(child: Semantics(container: true, child: training)),
-                  const SizedBox(width: 32),
-                  Expanded(
-                    child: Semantics(
-                      container: true,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: utilities,
-                      ),
-                    ),
-                  ),
+                  ...current,
+                  const SizedBox(height: 28),
+                  Divider(height: 1, color: c.line),
+                  const SizedBox(height: 18),
+                  ...utilities,
                 ],
               )
-            else ...[
-              training,
-              const SizedBox(height: 28),
-              Divider(height: 1, color: c.line),
-              const SizedBox(height: 18),
-              ...utilities,
-            ],
-          ],
-        ),
+            : Builder(
+                builder: (context) => panels.layout(
+                  context,
+                  key: const ValueKey('home_wide_layout'),
+                  first: ListView(
+                    primary: false,
+                    padding: const EdgeInsets.fromLTRB(12, 18, 12, 26),
+                    children: current,
+                  ),
+                  second: ListView(
+                    primary: false,
+                    padding: const EdgeInsets.fromLTRB(12, 18, 12, 26),
+                    children: utilities,
+                  ),
+                ),
+              ),
       ),
     );
   }
@@ -2165,66 +2240,137 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _savedPlanBanner(AppPalette c, WorkoutPlan cachedPlan) => Padding(
     padding: const EdgeInsets.only(top: 14),
-    child: TactilePress(
-      haptic: true,
-      child: InkWell(
-        key: const ValueKey('cached_today_plan_banner'),
-        onTap: () => _openPlan(cachedPlan),
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: c.panel,
-            borderRadius: BorderRadius.circular(AppRadius.lg),
-            border: Border.all(color: c.accent.withValues(alpha: 0.45)),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.bolt_rounded, color: c.accent, size: 20),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final titleStyle = TextStyle(
-                          color: c.text,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        );
-                        final label = AppTextStyles.groupedLines(
-                          context,
-                          ['继续今日计划', cachedPlan.title],
-                          titleStyle,
-                          constraints.maxWidth,
-                        );
-                        return Text(
-                          label,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: titleStyle,
-                        );
-                      },
-                    ),
-                    Text(
-                      '${cachedPlan.estimatedMinutes} 分钟 · ${cachedPlan.exercises.length} 个动作',
-                      style: TextStyle(
-                        color: c.muted,
-                        fontSize: 12,
-                        fontFeatures: AppTextStyles.tabular,
+    child: _CancelSwipe(
+      key: ValueKey('cancel_plan_${cachedPlan.id}'),
+      label: '取消今日计划',
+      onCancel: () => _cancelTodayPlan(cachedPlan),
+      child: TactilePress(
+        haptic: true,
+        child: InkWell(
+          key: const ValueKey('cached_today_plan_banner'),
+          onTap: () => _openPlan(cachedPlan),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: c.panel,
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.bolt_rounded, color: c.accent, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final titleStyle = TextStyle(
+                            color: c.text,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          );
+                          final label = AppTextStyles.groupedLines(
+                            context,
+                            ['继续今日计划', cachedPlan.title],
+                            titleStyle,
+                            constraints.maxWidth,
+                          );
+                          return Text(
+                            label,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: titleStyle,
+                          );
+                        },
                       ),
-                    ),
-                  ],
+                      Text(
+                        '${cachedPlan.estimatedMinutes} 分钟 · ${cachedPlan.exercises.length} 个动作',
+                        style: TextStyle(
+                          color: c.muted,
+                          fontSize: 12,
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Icon(Icons.chevron_right_rounded, color: c.accent),
-            ],
+                IconButton(
+                  tooltip: '取消今日计划',
+                  icon: const Icon(Icons.close_rounded, size: 19),
+                  color: c.muted,
+                  onPressed: () => _cancelTodayPlan(cachedPlan),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     ),
   );
+}
+
+/// Only the backing action slides into view. Mutating the account store
+/// removes the row, so Dismissible must never unmount it independently.
+class _CancelSwipe extends StatelessWidget {
+  const _CancelSwipe({
+    super.key,
+    required this.child,
+    required this.label,
+    required this.onCancel,
+  });
+  final Widget child;
+  final String label;
+  final Future<void> Function() onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final danger = context.colors.danger;
+    return Dismissible(
+      key: ValueKey(label),
+      direction: DismissDirection.endToStart,
+      dismissThresholds: const {DismissDirection.endToStart: .28},
+      resizeDuration: null,
+      movementDuration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : AppMotion.short,
+      background: DecoratedBox(
+        decoration: BoxDecoration(
+          color: danger.withValues(alpha: .12),
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+        ),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.remove_circle_outline_rounded,
+                  size: 20,
+                  color: danger,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(fontWeight: FontWeight.w700, color: danger),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      confirmDismiss: (_) async {
+        AppHaptics.selection();
+        await onCancel();
+        return false;
+      },
+      child: child,
+    );
+  }
 }
 
 class _UpdateBanner extends StatelessWidget {
@@ -2306,12 +2452,14 @@ class _WidePackTile extends StatelessWidget {
     super.key,
     required this.index,
     required this.pack,
+    required this.apiClient,
     required this.onOpen,
     required this.onStart,
   });
 
   final int index;
   final WorkoutCoursePack pack;
+  final ApiClient? apiClient;
   final VoidCallback onOpen;
   final VoidCallback? onStart;
 
@@ -2327,12 +2475,25 @@ class _WidePackTile extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: Row(
         children: [
+          InkWell(
+            onTap: onOpen,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 10),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox.square(
+                  dimension: 60,
+                  child: CoursePackCover(pack: pack, apiClient: apiClient),
+                ),
+              ),
+            ),
+          ),
           Expanded(
             child: InkWell(
               key: ValueKey('home_pack_open_$index'),
               onTap: onOpen,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 15, 8, 15),
+                padding: const EdgeInsets.fromLTRB(12, 15, 4, 15),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -2384,6 +2545,7 @@ class _CompactPackTile extends StatelessWidget {
     super.key,
     required this.width,
     required this.pack,
+    required this.apiClient,
     required this.onTap,
     required this.onStart,
     this.openKey,
@@ -2392,6 +2554,7 @@ class _CompactPackTile extends StatelessWidget {
 
   final double width;
   final WorkoutCoursePack pack;
+  final ApiClient? apiClient;
   final VoidCallback onTap;
   final VoidCallback? onStart;
   final Key? openKey;
@@ -2412,6 +2575,13 @@ class _CompactPackTile extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            InkWell(
+              onTap: onTap,
+              child: SizedBox(
+                height: 72,
+                child: CoursePackCover(pack: pack, apiClient: apiClient),
+              ),
+            ),
             Expanded(
               child: Semantics(
                 container: true,

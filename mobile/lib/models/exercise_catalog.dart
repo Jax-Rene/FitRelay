@@ -90,7 +90,10 @@ class ExerciseCatalogEntry {
         ]
       : instructions;
 
+  // Demonstrations keep their original frames. Cover assets are keyed by
+  // the immutable catalog ID rather than a translated name or search rank.
   String get thumbnailAsset => images.first;
+  String get coverAsset => 'assets/exercise_covers/$sourceId.webp';
 
   String? get animationAsset =>
       images.length >= 2 &&
@@ -519,6 +522,9 @@ ExerciseCatalogEntry resolveExerciseDetailEntry(WorkoutExercise exercise) {
     restSeconds: exercise.restSeconds,
   );
 }
+
+String? exerciseCoverAsset(String slug) =>
+    catalogEntryForSlug(_canonicalDetailAliasSlugs[slug] ?? slug)?.coverAsset;
 
 String exerciseImageAsset(String slug) => slug.startsWith('custom_')
     ? 'assets/branding/logo.png'

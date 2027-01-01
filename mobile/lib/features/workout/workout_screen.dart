@@ -20,6 +20,9 @@ import '../../services/live_adjustment.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
+import '../../widgets/adjustment_scrubber.dart';
+import '../../widgets/exercise_cover.dart';
 import '../../widgets/instrument_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/voice_record_sheet.dart';
@@ -1089,9 +1092,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     }
   }
 
-  void _adjustTimedTarget(int delta) {
-    if (!_canTime || _setTimer != null) return;
-    _setTimedTarget(steppedSetDuration(_currentTimer.targetSeconds, delta));
+  bool _adjustTimedTarget(int delta) {
+    if (!_canTime || _setTimer != null) return false;
+    final before = _currentTimer.targetSeconds;
+    _setTimedTarget(steppedSetDuration(before, delta));
+    return before != _currentTimer.targetSeconds;
   }
 
   void _setTimedTarget(int seconds) {
@@ -1977,7 +1982,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               child: ColoredBox(
                                 color: Colors.white,
                                 child: Image.asset(
-                                  cand.entry.thumbnailAsset,
+                                  cand.entry.coverAsset,
                                   width: 44,
                                   height: 44,
                                   fit: BoxFit.cover,
@@ -2511,6 +2516,176 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     );
   }
 
+  String _slotMetric(int idx) {
+    final ex = _exercises[idx];
+
+    final slotLoad = ex.isCardio
+        ? 0.0
+        : _isSlotCompleted(idx)
+        ? _lastLoggedSetForSlot(idx)?.loadKg ??
+              _loadByExercise[idx] ??
+              ex.loadKg
+        : _loadByExercise[idx] ?? ex.loadKg;
+    final metricLabel = ex.isTimed
+        ? () {
+            final durationText = formatSetDuration(
+              _isSlotCompleted(idx)
+                  ? _lastLoggedSetForSlot(idx)?.durationSeconds ??
+                        ex.timedSeconds(_repsByExercise[idx] ?? ex.initialReps)
+                  : ex.timedSeconds(_repsByExercise[idx] ?? ex.initialReps),
+            );
+            if (!ex.isCardio && slotLoad > 0) {
+              return '${_fmtWeight(slotLoad)} kg · $durationText';
+            }
+            return durationText;
+          }()
+        : slotLoad > 0
+        ? '${_fmtWeight(slotLoad)} kg'
+        : catalogEntryForSlug(ex.slug)?.equipment ==
+              ExerciseEquipment.bodyweight
+        ? '自重'
+        : '未设重量';
+
+    return metricLabel;
+  }
+
+  Widget _buildExercisePanel(AppPalette c) {
+    final entry = exerciseCoverAsset(_exercise.slug) == null
+        ? null
+        : resolveExerciseDetailEntry(_exercise);
+    final cue = _exercise.cue.trim();
+    final locked = _adjusting || _finishing || _minimizing || _restFullScreen;
+    return ListView.builder(
+      key: const PageStorageKey('workout_exercise_panel'),
+      primary: false,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+      itemCount: _exercises.length + 1,
+      itemBuilder: (context, position) {
+        if (position == 0) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (entry != null && !_restActive)
+                AnimatedExercisePreview(key: ValueKey(entry.slug), entry: entry)
+              else
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: SizedBox(height: 222, child: ExerciseCover(_exercise)),
+                ),
+              if (cue.isNotEmpty && !_restActive)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 14, 4, 4),
+                  child: Text(
+                    cue,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: c.textSecondary,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 18, 4, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '训练进度',
+                        style: TextStyle(
+                          color: c.text,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 19,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '$_completedSets / $_totalPlannedSets 组',
+                      style: TextStyle(
+                        fontFeatures: AppTextStyles.tabular,
+                        color: c.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+        final index = position - 1;
+        final ex = _exercises[index];
+        final done = _completedSetsForSlot(index);
+        final selected = index == _exerciseIndex;
+        final complete = done >= ex.sets;
+        final skipped = !complete && _skippedIndices.contains(index);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Material(
+            color: selected ? c.accentSoft : c.panel,
+            shape: RoundedRectangleBorder(
+              side: BorderSide(color: selected ? c.accent : c.line, width: .8),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: ValueKey('workout_queue_$index'),
+              onTap: locked || selected ? null : () => _switchExercise(index),
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: SizedBox.square(
+                        dimension: 46,
+                        child: ExerciseCover(ex),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            exerciseDisplayName(ex.slug, fallbackName: ex.name),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: c.text,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${skipped ? "已跳过 · " : ""}$done / ${ex.sets} 组 · ${_slotMetric(index)}',
+                            style: TextStyle(
+                              color: c.textSecondary,
+                              fontSize: 13,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (complete || selected)
+                      Icon(
+                        complete
+                            ? Icons.check_circle_rounded
+                            : Icons.play_arrow_rounded,
+                        color: complete ? c.sage : c.accent,
+                        size: 20,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   void _showExerciseList() {
     if (!_isCurrentAccount || _adjusting || _finishing || _minimizing) return;
     AppHaptics.selection();
@@ -2541,37 +2716,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 final idx = entry.$1;
                 final ex = entry.$2;
                 final doneSets = _completedSetsForSlot(idx);
-                final slotLoad = ex.isCardio
-                    ? 0.0
-                    : _isSlotCompleted(idx)
-                    ? _lastLoggedSetForSlot(idx)?.loadKg ??
-                          _loadByExercise[idx] ??
-                          ex.loadKg
-                    : _loadByExercise[idx] ?? ex.loadKg;
-                final metricLabel = ex.isTimed
-                    ? () {
-                        final durationText = formatSetDuration(
-                          _isSlotCompleted(idx)
-                              ? _lastLoggedSetForSlot(idx)?.durationSeconds ??
-                                    ex.timedSeconds(
-                                      _repsByExercise[idx] ?? ex.initialReps,
-                                    )
-                              : ex.timedSeconds(
-                                  _repsByExercise[idx] ?? ex.initialReps,
-                                ),
-                        );
-                        if (!ex.isCardio && slotLoad > 0) {
-                          return '${_fmtWeight(slotLoad)} kg · $durationText';
-                        }
-                        return durationText;
-                      }()
-                    : slotLoad > 0
-                    ? '${_fmtWeight(slotLoad)} kg'
-                    : catalogEntryForSlug(ex.slug)?.equipment ==
-                          ExerciseEquipment.bodyweight
-                    ? '自重'
-                    : '未设重量';
                 final done = doneSets >= ex.sets;
+                final metricLabel = _slotMetric(idx);
                 return ListTile(
                   selected: idx == _exerciseIndex,
                   shape: RoundedRectangleBorder(
@@ -3170,8 +3316,50 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         ? const ValueKey('workout_rest_fullscreen')
         : const ValueKey('workout_focus_view');
 
+    final panels = TrainingPanels.resolve(context, viewportWidth);
     final contentInset = EdgeInsets.symmetric(
-      horizontal: ((viewportWidth - 720) / 2).clamp(0.0, double.infinity),
+      horizontal: panels == null
+          ? ((viewportWidth - 720) / 2).clamp(0.0, double.infinity)
+          : 0,
+    );
+    final stage = AnimatedSwitcher(
+      duration: disableAnimations ? Duration.zero : AppMotion.medium,
+      reverseDuration: disableAnimations ? Duration.zero : AppMotion.short,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      // A tap intended for the fading rest controls must not hit
+      // a newly exposed set action underneath.
+      layoutBuilder: (current, previous) => AbsorbPointer(
+        absorbing:
+            !disableAnimations && !showFullScreenRest && previous.isNotEmpty,
+        child: AnimatedSwitcher.defaultLayoutBuilder(current, previous),
+      ),
+      transitionBuilder: (child, animation) {
+        final isExiting = child.key != activeStageKey;
+        final body = disableAnimations
+            ? child
+            : FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: Tween<double>(
+                    begin: isExiting ? 0.985 : 0.97,
+                    end: 1.0,
+                  ).animate(animation),
+                  child: child,
+                ),
+              );
+        return IgnorePointer(
+          ignoring: isExiting,
+          child: ExcludeSemantics(excluding: isExiting, child: body),
+        );
+      },
+      child: showFullScreenRest
+          ? _buildFullScreenRest(c, disableAnimations: disableAnimations)
+          : _buildFocusSetView(
+              c,
+              disableAnimations: disableAnimations,
+              paneWidth: panels?.right,
+            ),
     );
     return PopScope(
       canPop: _allowPop,
@@ -3187,45 +3375,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         backgroundColor: c.focusBackground,
         body: SafeArea(
           minimum: contentInset,
-          child: AnimatedSwitcher(
-            duration: disableAnimations ? Duration.zero : AppMotion.medium,
-            reverseDuration: disableAnimations
-                ? Duration.zero
-                : AppMotion.short,
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            // A tap intended for the fading rest controls must not hit
-            // a newly exposed set action underneath.
-            layoutBuilder: (current, previous) => AbsorbPointer(
-              absorbing:
-                  !disableAnimations &&
-                  !showFullScreenRest &&
-                  previous.isNotEmpty,
-              child: AnimatedSwitcher.defaultLayoutBuilder(current, previous),
-            ),
-            transitionBuilder: (child, animation) {
-              final isExiting = child.key != activeStageKey;
-              final body = disableAnimations
-                  ? child
-                  : FadeTransition(
-                      opacity: animation,
-                      child: ScaleTransition(
-                        scale: Tween<double>(
-                          begin: isExiting ? 0.985 : 0.97,
-                          end: 1.0,
-                        ).animate(animation),
-                        child: child,
-                      ),
-                    );
-              return IgnorePointer(
-                ignoring: isExiting,
-                child: ExcludeSemantics(excluding: isExiting, child: body),
-              );
-            },
-            child: showFullScreenRest
-                ? _buildFullScreenRest(c, disableAnimations: disableAnimations)
-                : _buildFocusSetView(c, disableAnimations: disableAnimations),
-          ),
+          child: panels == null
+              ? stage
+              : Builder(
+                  builder: (context) => panels.layout(
+                    context,
+                    key: const ValueKey('workout_wide_layout'),
+                    first: _buildExercisePanel(c),
+                    second: stage,
+                  ),
+                ),
         ),
       ),
     );
@@ -3233,7 +3392,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   // --- B3 Single-Set Focus Canvas ---
 
-  Widget _buildFocusSetView(AppPalette c, {required bool disableAnimations}) {
+  Widget _buildFocusSetView(
+    AppPalette c, {
+    required bool disableAnimations,
+    double? paneWidth,
+  }) {
     final cap = _capabilities[_exercise.slug];
     final note = _plan.trainingStyle != null && _exercise.blockType == 'core'
         ? _exercise.cue.trim()
@@ -3269,7 +3432,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final safeHeight =
         mediaSize.height - mediaPadding.top - mediaPadding.bottom;
-    final isPortrait = mediaSize.height > mediaSize.width;
+    final isPortrait = mediaSize.height > (paneWidth ?? mediaSize.width);
     // Leave enough vertical space for scrolling on tiny displays and in
     // split-screen mode. On phones the action must stay clear of the tool row
     // even while the next-set banner takes up a line.
@@ -3532,13 +3695,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                         children: [
                                           ColoredBox(
                                             color: Colors.white,
-                                            child: Image.asset(
-                                              exerciseImageAsset(
-                                                _exercise.slug,
-                                              ),
-                                              width: 42,
-                                              height: 42,
-                                              fit: BoxFit.cover,
+                                            child: SizedBox.square(
+                                              dimension: 42,
+                                              child: ExerciseCover(_exercise),
                                             ),
                                           ),
                                           Positioned.fill(
@@ -3620,7 +3779,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               ),
                             ],
                           ),
-                          if (note.isNotEmpty) ...[
+                          // On wide screens the same note sits under the demo.
+                          if (note.isNotEmpty &&
+                              (paneWidth == null || _restActive)) ...[
                             SizedBox(height: compact ? 6 : 8),
                             Container(
                               padding: EdgeInsets.symmetric(
@@ -3690,8 +3851,15 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               : _openWeightInputSheet,
                         )
                       else ...[
-                        GestureDetector(
+                        AdjustmentScrubber(
                           key: const ValueKey('workout_weight_display'),
+                          onStep: _adjusting
+                              ? null
+                              : (direction) {
+                                  final before = _currentLoad;
+                                  _setLoad(before + direction * _weightStep);
+                                  return before != _currentLoad;
+                                },
                           onTap: _adjusting ? null : _openWeightInputSheet,
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
@@ -3732,12 +3900,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                             final textScale =
                                 MediaQuery.textScalerOf(context).scale(14) / 14;
                             final showDial =
-                                !compact &&
-                                dialBox.maxWidth >= 292 &&
+                                (!compact ||
+                                    (paneWidth != null && safeHeight >= 630)) &&
+                                dialBox.maxWidth >= 248 &&
                                 textScale <= 1.35;
                             final dialSize = (dialBox.maxWidth - 136).clamp(
                               112.0,
-                              142.0,
+                              compact ? 112.0 : 142.0,
                             );
                             return Row(
                               mainAxisAlignment: MainAxisAlignment.center,
@@ -3749,8 +3918,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                   size: 56,
                                   onStep: _adjusting
                                       ? null
-                                      : () =>
-                                            _setLoad(currentLoad - _weightStep),
+                                      : () => _setLoad(
+                                          _currentLoad - _weightStep,
+                                        ),
                                 ),
                                 SizedBox(width: showDial ? 12 : 16),
                                 if (showDial)
@@ -3759,9 +3929,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                     size: dialSize,
                                     stepLabel: _fmtWeight(_weightStep),
                                     enabled: !_adjusting,
+                                    canStep: (dir) =>
+                                        _isCurrentAccount &&
+                                        (dir > 0
+                                            ? _currentLoad < 500
+                                            : _currentLoad > 0),
                                     onStepDelta: (dir) {
                                       if (!_isCurrentAccount) return;
-                                      _setLoad(currentLoad + dir * _weightStep);
+                                      _setLoad(
+                                        _currentLoad + dir * _weightStep,
+                                      );
                                     },
                                   )
                                 else
@@ -3769,7 +3946,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                     child: Text(
                                       cap != null && cap.lastLoadKg > 0
                                           ? '上次 ${_fmtWeight(cap.lastLoadKg)} × ${cap.lastReps}'
-                                          : '点数字直接输入',
+                                          : '滑动或点按数字',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
                                         color: c.muted,
@@ -3787,8 +3964,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                   size: 56,
                                   onStep: _adjusting
                                       ? null
-                                      : () =>
-                                            _setLoad(currentLoad + _weightStep),
+                                      : () => _setLoad(
+                                          _currentLoad + _weightStep,
+                                        ),
                                 ),
                               ],
                             );
@@ -3805,7 +3983,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               Text(
                                 cap != null && cap.lastLoadKg > 0
                                     ? '上次 ${_fmtWeight(cap.lastLoadKg)} × ${cap.lastReps}'
-                                    : '旋转旋钮或点数字输入',
+                                    : '左右滑动数字或转动旋钮',
                                 style: TextStyle(
                                   color: c.muted,
                                   fontSize: 12,
@@ -4753,11 +4931,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                     borderRadius: BorderRadius.circular(10),
                     child: ColoredBox(
                       color: Colors.white,
-                      child: Image.asset(
-                        exerciseImageAsset(_exercise.slug),
-                        width: 44,
-                        height: 44,
-                        fit: BoxFit.cover,
+                      child: SizedBox.square(
+                        dimension: 44,
+                        child: ExerciseCover(_exercise),
                       ),
                     ),
                   ),

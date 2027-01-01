@@ -13,10 +13,11 @@ import '../../services/local_planner.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
 import '../../widgets/coach_companion.dart';
 import '../../widgets/kimo_floating_chat.dart';
 import '../../widgets/voice_hold_button.dart';
-import '../../widgets/voice_record_sheet.dart';
+import '../../widgets/start_training_button.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import 'today_plan.dart';
 import 'training_adjustment.dart';
@@ -39,7 +40,8 @@ class TodayBoard extends StatefulWidget {
     required this.onOpenPlan,
     required this.onCalendar,
     required this.utilities,
-    required this.split,
+    required this.panels,
+    required this.information,
     this.banner,
   });
 
@@ -55,15 +57,15 @@ class TodayBoard extends StatefulWidget {
   final ValueChanged<WorkoutPlan> onOpenPlan;
   final VoidCallback onCalendar;
   final Widget utilities;
-  final bool split;
+  final TrainingPanels? panels;
+  final Widget information;
   final Widget? banner;
 
   @override
   State<TodayBoard> createState() => _TodayBoardState();
 }
 
-class _TodayBoardState extends State<TodayBoard>
-    with SingleTickerProviderStateMixin {
+class _TodayBoardState extends State<TodayBoard> {
   final _undo = <TodayDraft>[];
   late TodayPreview _preview = _buildPreview(_initial);
   TodayDraft? _beforeDrag;
@@ -76,23 +78,7 @@ class _TodayBoardState extends State<TodayBoard>
   String? _note;
   Timer? _noticeTimer;
   Timer? _accentTimer;
-  final _surface = GlobalKey();
   final _scroll = ScrollController();
-  final _avatar = GlobalKey();
-  final _finger = ValueNotifier(Offset.zero);
-  late final AnimationController _return;
-
-  @override
-  void initState() {
-    super.initState();
-    _return = AnimationController(vsync: this, duration: AppMotion.medium);
-  }
-
-  Offset? _anchor;
-  int? _over;
-  WorkoutExercise? _suggestion;
-  bool _carrying = false;
-  int _voiceSeq = 0;
 
   bool get _enabled =>
       mounted &&
@@ -120,6 +106,10 @@ class _TodayBoardState extends State<TodayBoard>
   @override
   void didUpdateWidget(covariant TodayBoard old) {
     super.didUpdateWidget(old);
+    if (old.panels?.left != widget.panels?.left && _beforeDrag != null) {
+      _preview = _buildPreview(_beforeDrag!);
+      _beforeDrag = null;
+    }
     if (old.saved?.id != widget.saved?.id) {
       _undo.clear();
       _beforeDrag = null;
@@ -131,17 +121,9 @@ class _TodayBoardState extends State<TodayBoard>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!TickerMode.valuesOf(context).enabled) _voiceSeq++;
-  }
-
-  @override
   void dispose() {
     _noticeTimer?.cancel();
     _accentTimer?.cancel();
-    _return.dispose();
-    _finger.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -171,7 +153,7 @@ class _TodayBoardState extends State<TodayBoard>
   }
 
   void _restore() {
-    if (!_enabled || _undo.isEmpty || _carrying || _beforeDrag != null) return;
+    if (!_enabled || _undo.isEmpty || _beforeDrag != null) return;
     AppHaptics.selection();
     _preview = _buildPreview(_undo.removeLast());
     _feedback(
@@ -200,7 +182,7 @@ class _TodayBoardState extends State<TodayBoard>
   }
 
   Future<void> _adjust({String? transcript}) async {
-    if (!_enabled || _carrying || _beforeDrag != null) return;
+    if (!_enabled || _beforeDrag != null) return;
     final prior = _preview.draft;
     final result = await showModalBottomSheet<Adjustment>(
       context: context,
@@ -233,28 +215,20 @@ class _TodayBoardState extends State<TodayBoard>
     if (result.generate) widget.onGenerate(_preview.checkIn);
   }
 
-  Future<void> _voice() async {
-    if (!_enabled) return;
-    final seq = ++_voiceSeq;
-    final text = await showVoiceRecordSheet(
-      context,
-      apiClient: widget.api,
-      voiceService: widget.voice,
-      prompt: '说说今天有多少时间、状态如何、想避开哪里',
-    );
-    if (mounted && seq == _voiceSeq) _transcript(text ?? '');
-  }
-
   void _transcript(String text) {
     if (text.trim().isEmpty || !_enabled) return;
     _adjust(transcript: text.trim());
   }
 
-  void _chat() {
+  Future<void> _chat() async {
     if (!_enabled) return;
     AppHaptics.selection();
-    setState(() => _reaction++);
-    showKimoChatSheet(context, store: widget.store, apiClient: widget.api);
+    await showKimoChatSheet(
+      context,
+      store: widget.store,
+      apiClient: widget.api,
+    );
+    if (mounted) setState(() => _reaction++);
   }
 
   WorkoutExercise? _candidate(int i) {
@@ -285,51 +259,8 @@ class _TodayBoardState extends State<TodayBoard>
     _remember(before, '换成${next.displayName}，组数不变。', changed: i);
   }
 
-  void _pickUp() {
-    final avatar = _avatar.currentContext!.findRenderObject()! as RenderBox;
-    final surface = _surface.currentContext!.findRenderObject()! as RenderBox;
-    _anchor = surface.globalToLocal(
-      avatar.localToGlobal(avatar.size.center(Offset.zero)),
-    );
-    _return.stop();
-    _return.value = 0;
-    _finger.value = _anchor!;
-    AppHaptics.selection();
-    setState(() => _carrying = true);
-  }
-
-  void _hover(int? index) {
-    if (!_carrying || index == _over) return;
-    if (index != null) AppHaptics.selection();
-    setState(() {
-      _over = index;
-      _suggestion = index == null ? null : _candidate(index);
-    });
-  }
-
-  void _drop(int index) {
-    if (!_enabled || _over != index) return;
-    final offer = _suggestion;
-    if (offer != null) {
-      _swap(index, offer);
-    } else {
-      _feedback('这个动作暂时没有合适的替代。');
-    }
-  }
-
-  Future<void> _putDown() async {
-    if (!mounted) return;
-    setState(() {
-      _carrying = false;
-      _over = null;
-      _suggestion = null;
-    });
-    if (!MediaQuery.disableAnimationsOf(context)) await _return.forward();
-    if (mounted) setState(() => _anchor = null);
-  }
-
   Future<void> _openExercise(int index) async {
-    if (!_enabled || _carrying) return;
+    if (!_enabled) return;
     final current = _preview;
     final item = current.plan!.exercises[index];
     final next = _candidate(index);
@@ -422,16 +353,13 @@ class _TodayBoardState extends State<TodayBoard>
   }
 
   String get _message {
-    if (_carrying) {
-      if (_over == null) return '拖到动作上，移开就取消。';
-      return _suggestion == null
-          ? '当前没有合适的替代动作。'
-          : '松手换成「${_suggestion!.displayName}」';
-    }
     if (_beforeDrag != null) {
       return '${_preview.plan?.exercises.length ?? 0} 个动作 · ${_preview.plan?.totalSets ?? 0} 组';
     }
-    return _note ?? '拖我到动作上，试试换一个。';
+    if (_note != null) return _note!;
+    if (widget.saved != null && _preview.draft.useSaved) return '计划已就绪，按你的节奏来。';
+    if (_preview.checkIn.energyLevel <= 2) return '今天放轻松，留点余力。';
+    return '点卡片换动作，按住说话。';
   }
 
   Widget _coach({required bool compact}) {
@@ -443,65 +371,19 @@ class _TodayBoardState extends State<TodayBoard>
           : const EdgeInsets.fromLTRB(13, 5, 15, 6),
       child: Row(
         children: [
-          Draggable<String>(
-            key: const ValueKey('home_kimo_drag'),
-            data: 'kimo',
-            dragAnchorStrategy: pointerDragAnchorStrategy,
-            maxSimultaneousDrags: widget.busy || _beforeDrag != null ? 0 : 1,
-            feedback: const SizedBox.shrink(),
-            onDragStarted: _pickUp,
-            onDragUpdate: (e) {
-              final box =
-                  _surface.currentContext?.findRenderObject() as RenderBox?;
-              if (box != null) {
-                _finger.value = box.globalToLocal(e.globalPosition);
-              }
-            },
-            onDragEnd: (_) => _putDown(),
+          Semantics(
+            label: '打开 Kimo 教练对话',
+            button: true,
+            excludeSemantics: true,
+            onTap: _chat,
             child: GestureDetector(
-              key: _avatar,
+              key: const ValueKey('home_kimo_avatar'),
               onTap: _chat,
               behavior: HitTestBehavior.opaque,
-              child: Semantics(
-                label: '拖动 Kimo 到动作上替换，点按打开教练对话',
-                button: true,
-                excludeSemantics: true,
-                child: Opacity(
-                  opacity: _carrying ? .18 : 1,
-                  child: SizedBox(
-                    width: compact ? 57 : 66,
-                    height: compact ? 56 : 64,
-                    child: Stack(
-                      alignment: Alignment.topCenter,
-                      children: [
-                        CoachCompanionAvatar(
-                          size: compact ? 51 : 59,
-                          mood: _reaction == 0
-                              ? CoachMood.wave
-                              : CoachMood.cheer,
-                          triggerKey: _reaction,
-                        ),
-                        Positioned(
-                          bottom: 0,
-                          child: Row(
-                            children: [
-                              for (var i = 0; i < 3; i++)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 2,
-                                  ),
-                                  child: CircleAvatar(
-                                    radius: 1.5,
-                                    backgroundColor: c.muted,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              child: CoachCompanionAvatar(
+                size: compact ? 55 : 63,
+                mood: _reaction == 0 ? CoachMood.wave : CoachMood.cheer,
+                triggerKey: _reaction,
               ),
             ),
           ),
@@ -554,8 +436,8 @@ class _TodayBoardState extends State<TodayBoard>
                         style: TextStyle(
                           fontSize: compact ? 13 : 13.5,
                           height: 1.35,
-                          color: _carrying ? c.text : muted,
-                          fontWeight: _carrying
+                          color: muted,
+                          fontWeight: _note != null
                               ? FontWeight.w700
                               : FontWeight.w500,
                         ),
@@ -576,7 +458,6 @@ class _TodayBoardState extends State<TodayBoard>
               voiceService: widget.voice,
               prompt: '说说今天有多少时间、状态如何、想避开哪里',
               enabled: !widget.busy,
-              onTapFallback: _voice,
               onTranscript: _transcript,
               child: SizedBox.square(
                 dimension: 48,
@@ -682,37 +563,13 @@ class _TodayBoardState extends State<TodayBoard>
     );
   }
 
-  Widget _main(BoxConstraints box) {
-    final c = context.colors;
-    final reduced = MediaQuery.disableAnimationsOf(context);
+  Widget _exercises({required bool compact, required double cardHeight}) {
     final plan = _preview.plan;
     final input = _preview.checkIn;
     final list = _list;
-    final top = MediaQuery.paddingOf(context).top;
-    // Keep the dose on each poster above the fixed handle, even inside
-    // the four-tab shell on a 320 × 640 screen.
-    final compact = box.maxHeight - top < 570;
-    final minCover = top + (compact ? 213 : 235);
-    final rows = compact ? 68 + 48 + 22 : 75 + 55 + 36;
-    final room = box.maxHeight - rows - 5 + 26;
-    final cardHeight = math
-        .min(
-          math.min(box.maxWidth * .54, box.maxHeight * .287),
-          room - minCover,
-        )
-        .clamp(compact ? 116.0 : 152.0, 248.0);
-    final cover = (room - cardHeight).clamp(
-      minCover,
-      math.max(475.0, minCover),
-    );
-    final height = list
-        ? math.min(cover.toDouble(), top + 267.0)
-        : cover.toDouble();
-    final paper = Column(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _coach(compact: compact),
-        Divider(indent: 21, endIndent: 21, height: 1, color: c.line),
         _toolbar(compact: compact),
         if (plan != null)
           Padding(
@@ -721,12 +578,8 @@ class _TodayBoardState extends State<TodayBoard>
               plan: plan,
               list: list,
               cardHeight: cardHeight,
+              grid: widget.panels != null,
               compact: compact,
-              carrying: _carrying,
-              hovered: _over,
-              canReplace: _suggestion != null,
-              onHover: _hover,
-              onDrop: _drop,
               onOpen: _openExercise,
               changed: _changed,
             ),
@@ -742,6 +595,47 @@ class _TodayBoardState extends State<TodayBoard>
             icon: const Icon(Icons.edit_note_rounded),
             label: const Text('查看与编辑完整计划'),
           ),
+      ],
+    );
+  }
+
+  Widget _main(BoxConstraints box) {
+    final wide = widget.panels != null;
+    final c = context.colors;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final plan = _preview.plan;
+    final input = _preview.checkIn;
+    final list = _list;
+    final top = wide ? 0.0 : MediaQuery.paddingOf(context).top;
+    // Keep the dose on each poster above the start button, even inside
+    // the four-tab shell on a 320 × 640 screen.
+    final compact = box.maxHeight - top < 570;
+    final minCover = top + (compact ? 213 : 235);
+    final rows = compact ? 68 + 48 + 22 : 75 + 55 + 36;
+    final room = box.maxHeight - rows - 5 + 26;
+    final cardHeight = math
+        .min(
+          math.min(box.maxWidth * .54, box.maxHeight * .287),
+          room - minCover,
+        )
+        .clamp(compact ? 116.0 : 152.0, 248.0);
+    final cover = (room - cardHeight).clamp(
+      minCover,
+      math.max(475.0, minCover),
+    );
+    final height = wide
+        ? (box.maxHeight * .67)
+              .clamp(240.0, math.min(box.maxWidth * 1.55, 645.0))
+              .toDouble()
+        : list
+        ? math.min(cover.toDouble(), top + 267.0)
+        : cover.toDouble();
+    final paper = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _coach(compact: compact),
+        Divider(indent: 21, endIndent: 21, height: 1, color: c.line),
+        if (!wide) _exercises(compact: compact, cardHeight: cardHeight),
       ],
     );
     final content = SingleChildScrollView(
@@ -816,11 +710,20 @@ class _TodayBoardState extends State<TodayBoard>
               ),
             ],
           ),
-          if (!widget.split)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-              child: widget.utilities,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                widget.information,
+                if (wide && box.maxHeight >= 755 && plan != null) ...[
+                  const SizedBox(height: 22),
+                  _MuscleVolume(plan),
+                ],
+                if (!wide) ...[const SizedBox(height: 18), widget.utilities],
+              ],
             ),
+          ),
         ],
       ),
     );
@@ -865,6 +768,7 @@ class _TodayBoardState extends State<TodayBoard>
   Widget build(BuildContext context) {
     final plan = _preview.plan;
     final c = context.colors;
+    final panels = widget.panels;
     final main = Column(
       children: [
         Expanded(child: LayoutBuilder(builder: (_, box) => _main(box))),
@@ -873,12 +777,13 @@ class _TodayBoardState extends State<TodayBoard>
           child: plan == null
               ? FilledButton(onPressed: _adjust, child: const Text('调整训练'))
               : IgnorePointer(
-                  ignoring: _beforeDrag != null || _carrying,
-                  child: PullToTrain(
+                  ignoring: _beforeDrag != null,
+                  child: StartTrainingButton(
+                    key: const ValueKey('home_direct_start'),
                     onStart: widget.busy
                         ? null
                         : () {
-                            if (_enabled && !_carrying && _beforeDrag == null) {
+                            if (_enabled && _beforeDrag == null) {
                               widget.onStart(plan, _preview.checkIn);
                             }
                           },
@@ -890,115 +795,133 @@ class _TodayBoardState extends State<TodayBoard>
     return Scaffold(
       backgroundColor: c.background,
       body: SafeArea(
-        top: widget.split,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: widget.split ? 1120 : 650),
-            child: Stack(
-              key: _surface,
-              fit: StackFit.expand,
-              children: [
-                if (widget.split)
-                  Row(
+        top: panels != null,
+        child: panels == null
+            ? Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 650),
+                  child: main,
+                ),
+              )
+            : Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Builder(
+                  builder: (context) => panels.layout(
+                    context,
                     key: const ValueKey('home_wide_layout'),
-                    children: [
-                      Expanded(child: main),
-                      Expanded(
-                        child: SafeArea(
-                          bottom: false,
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(24),
+                    first: ClipRRect(
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(26),
+                      ),
+                      child: main,
+                    ),
+                    second: SingleChildScrollView(
+                      key: const PageStorageKey('home_training_panel'),
+                      primary: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _exercises(
+                            compact: panels.right < 365,
+                            cardHeight: 254,
+                          ),
+                          Divider(
+                            height: 26,
+                            indent: 16,
+                            endIndent: 16,
+                            color: c.line,
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
                             child: widget.utilities,
                           ),
-                        ),
+                        ],
                       ),
-                    ],
-                  )
-                else
-                  main,
-                if (_anchor != null)
-                  IgnorePointer(
-                    child: _DragOverlay(
-                      start: _anchor!,
-                      finger: _finger,
-                      returning: _return,
                     ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DragOverlay extends StatelessWidget {
-  const _DragOverlay({
-    required this.start,
-    required this.finger,
-    required this.returning,
-  });
-  final Offset start;
-  final ValueNotifier<Offset> finger;
-  final Animation<double> returning;
-
-  @override
-  Widget build(BuildContext context) {
-    return ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: Listenable.merge([finger, returning]),
-        child: const CoachCompanionAvatar(size: 76),
-        builder: (_, child) {
-          final t = Curves.easeOutCubic.transform(returning.value);
-          final end = Offset.lerp(finger.value, start, t)!;
-          return Stack(
-            children: [
-              if (t == 0)
-                Positioned.fill(child: CustomPaint(painter: _Rope(start, end))),
-              Positioned(
-                left: end.dx - 38,
-                top: end.dy - 83 + 48 * t,
-                child: Opacity(
-                  opacity: 1 - t,
-                  child: Transform.rotate(
-                    angle: ((end.dx - start.dx) * .001).clamp(-.15, .15),
-                    child: child,
                   ),
                 ),
               ),
-            ],
-          );
-        },
       ),
     );
   }
 }
 
-class _Rope extends CustomPainter {
-  const _Rope(this.start, this.end);
-  final Offset start;
-  final Offset end;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..moveTo(start.dx, start.dy)
-      ..quadraticBezierTo(
-        (start.dx + end.dx) / 2,
-        math.max(start.dy, end.dy) + 38,
-        end.dx,
-        end.dy,
-      );
-    final paint = Paint()..color = trainingOrange;
-    for (final contour in path.computeMetrics()) {
-      for (var d = 0.0; d < contour.length; d += 8) {
-        canvas.drawCircle(contour.getTangentForOffset(d)!.position, 1.6, paint);
-      }
-    }
-    canvas.drawCircle(end, 8, Paint()..color = Colors.white);
-    canvas.drawCircle(end, 6, paint);
-  }
+class _MuscleVolume extends StatelessWidget {
+  const _MuscleVolume(this.plan);
+  final WorkoutPlan plan;
 
   @override
-  bool shouldRepaint(_Rope old) => old.end != end || old.start != start;
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final groups = <String, int>{};
+    for (final item in plan.exercises) {
+      final target = item.isCardio ? '有氧' : item.primaryMuscle;
+      groups[target] = (groups[target] ?? 0) + item.sets;
+    }
+    if (groups.isEmpty) return const SizedBox.shrink();
+    final tones = [
+      trainingOrange,
+      const Color(0xFFEB9257),
+      c.text,
+      c.textSecondary,
+      c.sage,
+      c.muted,
+    ];
+    final entries = groups.entries.toList();
+    Color tone(int i) => tones[i % tones.length];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '训练分配',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w800,
+            color: c.text,
+          ),
+        ),
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: Row(
+            children: [
+              for (final (i, item) in entries.indexed) ...[
+                if (i > 0) const SizedBox(width: 3),
+                Expanded(
+                  flex: math.max(1, item.value),
+                  child: ColoredBox(
+                    color: tone(i),
+                    child: const SizedBox(height: 8),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 16,
+          runSpacing: 8,
+          children: [
+            for (final (i, item) in entries.indexed)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.circle, color: tone(i), size: 7),
+                  const SizedBox(width: 6),
+                  Text(
+                    '${item.key} ${item.value} 组',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: c.textSecondary,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ],
+    );
+  }
 }

@@ -13,6 +13,7 @@ import 'services/api_client.dart';
 import 'services/local_store.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/adaptive_layout.dart';
 
 class SuilianApp extends StatefulWidget {
   const SuilianApp({
@@ -238,7 +239,10 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
                       ? SystemUiOverlayStyle.light
                       : SystemUiOverlayStyle.dark)
                   .copyWith(statusBarColor: Colors.transparent),
-          child: child!,
+          child: TrainingViewport(
+            singlePane: !_loggedIn || !_onboardingCompleted,
+            child: child!,
+          ),
         ),
         home: !_ready
             ? const Scaffold(body: Center(child: CircularProgressIndicator()))

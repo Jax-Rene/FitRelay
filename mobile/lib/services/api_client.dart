@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -189,6 +191,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   /// from persisting stale state after logout.
   Future<void> clearLocalCredentials() async {
     _authEpoch++;
+    _courseArt.clear();
     final preferences = await SharedPreferences.getInstance();
     await AccountPreferences.signOut(
       preferences,
@@ -1327,6 +1330,88 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     }
   }
 
+  // Match the server's JSON encoding of ordered slugs, including the
+  // HTML-sensitive characters that Go escapes in JSON strings.
+  static String coverSource(WorkoutCoursePack pack) {
+    final slugs = jsonEncode(pack.exercises.map((e) => e.slug).toList())
+        .replaceAll('&', r'\u0026')
+        .replaceAll('<', r'\u003c')
+        .replaceAll('>', r'\u003e')
+        .replaceAll('\u2028', r'\u2028')
+        .replaceAll('\u2029', r'\u2029');
+    return sha256.convert(utf8.encode(slugs)).toString();
+  }
+
+  final _courseArt = <(int, String, String), Future<Uint8List?>>{};
+  int _coverRevision = 0;
+
+  // A queued offline save keeps the original timestamp and movement list.
+  // Revisit a missing photo on the store rebuild that follows a successful PUT.
+  int get courseCoverRevision => _coverRevision;
+
+  /// Shares pending downloads between Home and Courses. A missing cover
+  /// must be retriable after offline edits have synced.
+  Future<Uint8List?> fetchCourseCover(WorkoutCoursePack pack) {
+    if (pack.isBuiltIn ||
+        pack.exercises.isEmpty ||
+        AccountPreferences.isTransitioning) {
+      return Future.value(null);
+    }
+    final epoch = AccountPreferences.currentEpoch;
+    final key = (epoch, pack.id, coverSource(pack));
+    _courseArt.removeWhere((other, _) => other.$1 != epoch);
+    final cached = _courseArt.remove(key);
+    if (cached != null) return _courseArt[key] = cached;
+    if (_courseArt.length >= 20) _courseArt.remove(_courseArt.keys.first);
+    late final Future<Uint8List?> request;
+    request = _readCourseCover(key).then((bytes) {
+      if (bytes == null && identical(_courseArt[key], request)) {
+        _courseArt.remove(key);
+      }
+      return bytes;
+    });
+    return _courseArt[key] = request;
+  }
+
+  Future<Uint8List?> _readCourseCover((int, String, String) key) async {
+    final (epoch, id, signature) = key;
+    bool active() =>
+        epoch == AccountPreferences.currentEpoch &&
+        !AccountPreferences.isTransitioning;
+    try {
+      for (var attempt = 0; attempt < 5 && active(); attempt++) {
+        final response = await _sendAuthed((token) {
+          if (!active()) throw StateError('Account changed');
+          return _client
+              .get(
+                _endpointUri(['v1', 'course-packs', id, 'cover']),
+                headers: {'Authorization': 'Bearer $token'},
+              )
+              .timeout(const Duration(seconds: 21));
+        });
+        if (!active()) return null;
+        if (response.statusCode == 202 && attempt < 4) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          continue;
+        }
+        final bytes = response.bodyBytes;
+        if (response.statusCode != 200 ||
+            response.headers['x-cover-source'] != signature ||
+            response.headers['content-type'] != 'image/jpeg' ||
+            bytes.length > 1 << 20 ||
+            bytes.length < 4 ||
+            bytes[0] != 0xff ||
+            bytes[1] != 0xd8) {
+          return null;
+        }
+        return bytes;
+      }
+    } catch (_) {
+      // A missing photo never prevents opening or starting a course.
+    }
+    return null;
+  }
+
   @override
   Future<List<WorkoutCoursePack>> fetchCoursePacks() async {
     final response = await _sendAuthed(
@@ -1351,6 +1436,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
 
   @override
   Future<WorkoutCoursePack> upsertCoursePack(WorkoutCoursePack pack) async {
+    final epoch = AccountPreferences.currentEpoch;
     final response = await _sendAuthed(
       (token) => _client
           .put(
@@ -1365,6 +1451,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     );
     if (response.statusCode != 200) {
       throw ApiException('无法保存课程包到云端', response.statusCode);
+    }
+    if (epoch == AccountPreferences.currentEpoch) {
+      _courseArt.removeWhere((key, _) => key.$1 == epoch && key.$2 == pack.id);
+      _coverRevision++;
     }
     final decoded = jsonDecode(response.body) as Map<String, dynamic>;
     return WorkoutCoursePack.fromJson(

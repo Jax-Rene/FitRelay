@@ -134,7 +134,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('开始训练  →'), findsOneWidget);
+    expect(find.text('开始训练'), findsOneWidget);
 
     await tester.pumpWidget(
       MaterialApp(

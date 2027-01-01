@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
+import '../../widgets/adjustment_physics.dart';
 
 const trainingOrange = Color(0xFFFF6629);
 
@@ -31,7 +32,8 @@ class _MinuteRulerState extends State<MinuteRuler> {
   double? _position;
   late int _initial;
   late int _selected;
-  late double _down;
+  late double _x;
+  late double _raw;
 
   int _stepped(int steps) =>
       (((widget.minutes / 5).round() + steps) * 5).clamp(10, 180);
@@ -75,17 +77,29 @@ class _MinuteRulerState extends State<MinuteRuler> {
               dragStartBehavior: DragStartBehavior.down,
               onHorizontalDragStart: (event) {
                 _selected = _initial = widget.minutes;
-                _down = event.globalPosition.dx;
+                _x = event.globalPosition.dx;
+                _raw = _initial.toDouble();
                 setState(() => _position = _initial.toDouble());
                 widget.onBegin();
               },
               onHorizontalDragUpdate: (event) {
-                final raw = _initial - (event.globalPosition.dx - _down) / unit;
-                final position = raw.clamp(10.0, 180.0);
+                final delta = (_x - event.globalPosition.dx) / unit;
+                _x = event.globalPosition.dx;
+                // Reversing at the stop should take effect immediately.
+                if (_raw < 10 && delta > 0) _raw = 10;
+                if (_raw > 180 && delta < 0) _raw = 180;
+                _raw = (_raw + delta).clamp(-20.0, 210.0);
+                final position = AdjustmentPhysics.scale(
+                  _raw,
+                  10,
+                  180,
+                  step: 5,
+                  overshoot: 4.5,
+                );
                 setState(() => _position = position);
-                final next = (_initial - position).abs() < 1.7
+                final next = (_initial - _raw).abs() < 1.7
                     ? _initial
-                    : (position / 5).round() * 5;
+                    : ((_raw / 5).round() * 5).clamp(10, 180);
                 if (next != _selected) {
                   _selected = next;
                   AppHaptics.selection();
@@ -169,287 +183,4 @@ class _ScalePainter extends CustomPainter {
   @override
   bool shouldRepaint(_ScalePainter old) =>
       minutes != old.minutes || unit != old.unit;
-}
-
-/// The whole track is tappable. A partial horizontal drag never becomes a tap.
-class PullToTrain extends StatefulWidget {
-  const PullToTrain({super.key, required this.onStart});
-  final VoidCallback? onStart;
-
-  @override
-  State<PullToTrain> createState() => _PullToTrainState();
-}
-
-class _PullToTrainState extends State<PullToTrain>
-    with SingleTickerProviderStateMixin {
-  static const _threshold = .78;
-  late final AnimationController _pull = AnimationController(vsync: this);
-  bool _starting = false;
-  bool _cancelled = false;
-  bool _moved = false;
-  double _down = 0;
-
-  @override
-  void dispose() {
-    _pull.dispose();
-    super.dispose();
-  }
-
-  void _release({bool cancelled = false}) {
-    if (_starting) return;
-    if (!cancelled && _pull.value >= _threshold) {
-      _launch();
-    } else if (MediaQuery.disableAnimationsOf(context)) {
-      _pull.value = 0;
-    } else {
-      _pull.animateBack(
-        0,
-        duration: const Duration(milliseconds: 370),
-        curve: Curves.easeOutBack,
-      );
-    }
-  }
-
-  Future<void> _launch() async {
-    if (_starting || widget.onStart == null) return;
-    _starting = true;
-    if (_pull.value > 0 && !MediaQuery.disableAnimationsOf(context)) {
-      await _pull.animateTo(
-        1,
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOutCubic,
-      );
-    }
-    if (!mounted) return;
-    widget.onStart?.call();
-    _pull.value = 0;
-    _starting = false;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final enabled = widget.onStart != null;
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: '开始训练',
-      hint: '轻点，或把手柄拉到右侧后松开',
-      onTap: enabled ? _launch : null,
-      excludeSemantics: true,
-      child: Listener(
-        onPointerDown: (event) {
-          _cancelled = false;
-          _moved = false;
-          _down = event.position.dx;
-        },
-        onPointerMove: (event) {
-          if ((event.position.dx - _down).abs() > 8) _moved = true;
-        },
-        onPointerCancel: (_) => _cancelled = true,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final span = math.max(1.0, constraints.maxWidth - 58);
-            return GestureDetector(
-              key: const ValueKey('home_direct_start'),
-              behavior: HitTestBehavior.opaque,
-              onTap: enabled
-                  ? () {
-                      if (!_moved && !_cancelled) _launch();
-                    }
-                  : null,
-              dragStartBehavior: DragStartBehavior.down,
-              onHorizontalDragStart: !enabled
-                  ? null
-                  : (e) {
-                      if (_starting) return;
-                      _pull.stop();
-                      _down = e.globalPosition.dx;
-                    },
-              onHorizontalDragUpdate: !enabled
-                  ? null
-                  : (e) {
-                      if (_starting) return;
-                      final armed = _pull.value >= _threshold;
-                      _pull.value = ((e.globalPosition.dx - _down) / span)
-                          .clamp(0.0, 1.0);
-                      if (armed != (_pull.value >= _threshold)) {
-                        AppHaptics.selection();
-                      }
-                    },
-              onHorizontalDragEnd: !enabled
-                  ? null
-                  : (_) => _release(cancelled: _cancelled),
-              onHorizontalDragCancel: () => _release(cancelled: true),
-              child: AnimatedBuilder(
-                animation: _pull,
-                builder: (context, _) {
-                  final t = _pull.value;
-                  final armed = t >= _threshold;
-                  final distance = t * span;
-                  final moving = t > .01;
-                  final ink = armed ? const Color(0xFF20130D) : c.onText;
-                  return ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: ColoredBox(
-                      color: armed ? trainingOrange : c.text,
-                      child: SizedBox(
-                        height: 56,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            if (moving && !armed)
-                              Positioned(
-                                left: 0,
-                                width: distance + 26,
-                                top: 0,
-                                bottom: 0,
-                                child: CustomPaint(painter: _CablePainter(t)),
-                              ),
-                            Positioned(
-                              left: armed ? 4 : distance + 52,
-                              right: armed
-                                  ? 64
-                                  : moving
-                                  ? 6
-                                  : 52,
-                              top: 10,
-                              bottom: 10,
-                              child: Center(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    !enabled
-                                        ? '准备中…'
-                                        : armed
-                                        ? '松手开练'
-                                        : t > .58
-                                        ? '快了'
-                                        : moving
-                                        ? '继续拉'
-                                        : '开始训练',
-                                    style: TextStyle(
-                                      color: ink,
-                                      fontSize: moving ? 15 : 17,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: .6,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (!moving)
-                              Positioned(
-                                right: 18,
-                                child: Row(
-                                  children: [
-                                    for (final alpha in [.3, .6, 1.0])
-                                      SizedBox(
-                                        width: 10,
-                                        child: Icon(
-                                          Icons.chevron_right_rounded,
-                                          color: ink.withValues(alpha: alpha),
-                                          size: 19,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            Positioned(
-                              left: 8 + distance,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(12),
-                                  color: armed ? ink : null,
-                                  gradient: armed
-                                      ? null
-                                      : const LinearGradient(
-                                          begin: Alignment.topLeft,
-                                          end: Alignment.bottomRight,
-                                          colors: [
-                                            Color(0xFFFF894E),
-                                            Color(0xFFFF5010),
-                                          ],
-                                        ),
-                                ),
-                                child: const SizedBox(
-                                  width: 42,
-                                  height: 42,
-                                  child: Center(
-                                    child: CustomPaint(
-                                      size: Size(24, 24),
-                                      painter: _GripPainter(),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _GripPainter extends CustomPainter {
-  const _GripPainter();
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..moveTo(3, 12)
-      ..lineTo(6, 12)
-      ..lineTo(15, 4)
-      ..quadraticBezierTo(19, 2, 19, 6)
-      ..lineTo(19, 18)
-      ..quadraticBezierTo(19, 22, 15, 20)
-      ..lineTo(6, 12);
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.3
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_GripPainter old) => false;
-}
-
-class _CablePainter extends CustomPainter {
-  const _CablePainter(this.t);
-  final double t;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..shader = LinearGradient(
-          colors: [
-            trainingOrange.withValues(alpha: t * .55),
-            trainingOrange.withValues(alpha: 0),
-          ],
-        ).createShader(Offset.zero & size),
-    );
-    final paint = Paint()
-      ..color = trainingOrange
-      ..strokeWidth = 2;
-    for (final y in [13.0, size.height - 13]) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, size.height / 2), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_CablePainter old) => t != old.t;
 }

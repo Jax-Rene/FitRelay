@@ -16,6 +16,8 @@ import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../programs/program_screen.dart';
+import '../../widgets/adaptive_layout.dart';
+import '../../widgets/course_pack_cover.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
@@ -121,6 +123,27 @@ Future<WorkoutCoursePack?> showSaveCoursePackSheet(
   );
 }
 
+class _CoverPreview extends StatelessWidget {
+  const _CoverPreview(this.exercises);
+  final List<WorkoutExercise> exercises;
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(12),
+    child: SizedBox.square(
+      dimension: 68,
+      child: CoursePackCover(
+        pack: WorkoutCoursePack(
+          id: 'preview',
+          name: '',
+          exercises: exercises,
+          createdAtMs: 0,
+          updatedAtMs: 0,
+        ),
+      ),
+    ),
+  );
+}
+
 class _SaveCoursePackSheet extends StatefulWidget {
   const _SaveCoursePackSheet({
     required this.store,
@@ -204,35 +227,61 @@ class _SaveCoursePackSheetState extends State<_SaveCoursePackSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '保存为课程包',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: context.colors.text,
-                ),
+              Row(
+                children: [
+                  _CoverPreview(exercises),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '保存为课程包',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                            color: context.colors.text,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${exercises.length} 个动作 · 约 ${estimatePlanMinutes(exercises)} 分钟',
+                          style: TextStyle(
+                            color: context.colors.accent,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          exercises
+                              .map(
+                                (e) => exerciseDisplayName(
+                                  e.slug,
+                                  fallbackName: e.name,
+                                ),
+                              )
+                              .take(5)
+                              .join(' · '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: context.colors.muted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 12),
               Text(
-                '${exercises.length} 个动作 · 约 ${estimatePlanMinutes(exercises)} 分钟',
-                style: TextStyle(
-                  color: context.colors.accent,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: AppTextStyles.tabular,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                exercises
-                    .map(
-                      (e) => exerciseDisplayName(e.slug, fallbackName: e.name),
-                    )
-                    .take(5)
-                    .join(' · '),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: context.colors.muted, fontSize: 12),
+                widget.store.hasRemoteSync
+                    ? '保存后会根据训练内容自动配图，可直接开练。'
+                    : '封面会根据训练内容自动搭配。',
+                style: TextStyle(fontSize: 12, color: context.colors.muted),
               ),
               const SizedBox(height: 16),
               TextField(
@@ -513,6 +562,26 @@ class _CreateCoursePackSheetState extends State<_CreateCoursePackSheet> {
                 ),
               )
             else ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Row(
+                  children: [
+                    _CoverPreview(_selectedExercises),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Text(
+                        widget.store.hasRemoteSync
+                            ? '保存后会根据训练内容自动配图，可直接开练。'
+                            : '封面会根据训练内容自动搭配。',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: context.colors.muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               Divider(height: 1, color: context.colors.line),
               for (var i = 0; i < _selectedExercises.length; i++) ...[
                 if (i > 0) Divider(height: 1, color: context.colors.line),
@@ -1061,7 +1130,10 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
     final totalMatched = visibleMyPacks.length + visibleStarterPacks.length;
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
 
-    final compact = MediaQuery.sizeOf(context).width < 380 || textScale >= 1.3;
+    final size = MediaQuery.sizeOf(context);
+    final panels = TrainingPanels.resolve(context, size.width);
+    final split = panels != null && panels.hinged;
+    final compact = size.width < 380 || textScale >= 1.3;
     void openPrograms() {
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(builder: (_) => ProgramScreen(store: _store)),
@@ -1070,6 +1142,7 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        centerTitle: split ? false : null,
         title: const FittedBox(fit: BoxFit.scaleDown, child: Text('课程包')),
         actions: [
           if (compact)
@@ -1099,7 +1172,9 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
         top: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final contentWidth = constraints.maxWidth;
+            final contentWidth = split
+                ? math.min(panels.left, panels.right)
+                : constraints.maxWidth;
             final columns = resolveCoursePackColumns(
               contentWidth: contentWidth,
               textScale: textScale,
@@ -1108,7 +1183,26 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
             // A section with one item uses a row even on a multi-column screen.
             final stackedRow = contentWidth < 360 || textScale >= 1.4;
 
-            return RefreshIndicator(
+            final templates = StaggeredEntrance(
+              index: 1,
+              child: _CoursePackSection(
+                apiClient: widget.apiClient,
+                key: const Key('course_pack_starter_section'),
+                title: '常见训练模板',
+                meta: _filter.isActive
+                    ? '${visibleStarterPacks.length} / ${_starterPacks.length} 个'
+                    : '快速开练',
+                packs: visibleStarterPacks,
+                columns: columns,
+                stackedRow: stackedRow,
+                emptyMessage: '当前筛选下暂无匹配的训练模板。',
+                onTapPack: (pack) => _launchPack(pack, startImmediately: false),
+                onStartPack: (pack) =>
+                    _launchPack(pack, startImmediately: true),
+                onMorePack: _showPackMenu,
+              ),
+            );
+            final mine = RefreshIndicator(
               onRefresh: () => _syncNow(),
               child: ListView(
                 key: const PageStorageKey<String>('course_packs_list'),
@@ -1124,7 +1218,10 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                   if (!compact)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.track_changes, color: context.colors.accent),
+                      leading: Icon(
+                        Icons.track_changes,
+                        color: context.colors.accent,
+                      ),
                       title: const Text('专项训练'),
                       subtitle: const Text('分阶段计划 · 间歇跟练 · 成绩复测'),
                       trailing: const Icon(Icons.chevron_right),
@@ -1200,6 +1297,7 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                     StaggeredEntrance(
                       index: 0,
                       child: _CoursePackSection(
+                        apiClient: widget.apiClient,
                         key: const Key('course_pack_my_section'),
                         title: '我的课程包',
                         meta: _filter.isActive
@@ -1218,28 +1316,21 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                         onMorePack: _showPackMenu,
                       ),
                     ),
-                    const SizedBox(height: 26),
-                    StaggeredEntrance(
-                      index: 1,
-                      child: _CoursePackSection(
-                        key: const Key('course_pack_starter_section'),
-                        title: '常见训练模板',
-                        meta: _filter.isActive
-                            ? '${visibleStarterPacks.length} / ${_starterPacks.length} 个'
-                            : '快速开练',
-                        packs: visibleStarterPacks,
-                        columns: columns,
-                        stackedRow: stackedRow,
-                        emptyMessage: '当前筛选下暂无匹配的训练模板。',
-                        onTapPack: (pack) =>
-                            _launchPack(pack, startImmediately: false),
-                        onStartPack: (pack) =>
-                            _launchPack(pack, startImmediately: true),
-                        onMorePack: _showPackMenu,
-                      ),
-                    ),
+
+                    if (!split) ...[const SizedBox(height: 26), templates],
                   ],
                 ],
+              ),
+            );
+            if (!split) return mine;
+            return panels.layout(
+              context,
+              key: const ValueKey('courses_hinge_layout'),
+              first: mine,
+              second: ListView(
+                primary: false,
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
+                children: [templates],
               ),
             );
           },
@@ -1252,6 +1343,7 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
 class _CoursePackRow extends StatelessWidget {
   const _CoursePackRow({
     super.key,
+    required this.apiClient,
     required this.pack,
     required this.onTap,
     required this.onStart,
@@ -1266,6 +1358,7 @@ class _CoursePackRow extends StatelessWidget {
   final VoidCallback onMore;
   final bool cardLayout;
   final bool stackedRow;
+  final ApiClient? apiClient;
 
   @override
   Widget build(BuildContext context) {
@@ -1374,6 +1467,17 @@ class _CoursePackRow extends StatelessWidget {
       icon: Icon(Icons.more_horiz_rounded, size: 20, color: c.muted),
     );
 
+    final cover = ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: SizedBox(
+        width: cardLayout ? double.infinity : 66,
+        height: cardLayout
+            ? (MediaQuery.sizeOf(context).height * .15).clamp(124.0, 182.0)
+            : 72,
+        child: CoursePackCover(pack: pack, apiClient: apiClient),
+      ),
+    );
+
     if (cardLayout) {
       final radius = BorderRadius.circular(AppRadius.sm);
       return DecoratedBox(
@@ -1394,7 +1498,10 @@ class _CoursePackRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  infoColumn,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [cover, const SizedBox(height: 12), infoColumn],
+                  ),
                   Padding(
                     padding: const EdgeInsets.only(top: 12),
                     child: Row(
@@ -1418,7 +1525,13 @@ class _CoursePackRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              infoColumn,
+              Row(
+                children: [
+                  cover,
+                  const SizedBox(width: 12),
+                  Expanded(child: infoColumn),
+                ],
+              ),
               const SizedBox(height: 8),
               Row(children: [startButton, const Spacer(), moreButton]),
             ],
@@ -1433,6 +1546,8 @@ class _CoursePackRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 12),
         child: Row(
           children: [
+            cover,
+            const SizedBox(width: 12),
             Expanded(child: infoColumn),
             const SizedBox(width: 8),
             startButton,
@@ -1447,6 +1562,7 @@ class _CoursePackRow extends StatelessWidget {
 class _CoursePackSection extends StatelessWidget {
   const _CoursePackSection({
     super.key,
+    required this.apiClient,
     required this.title,
     required this.meta,
     required this.packs,
@@ -1463,6 +1579,7 @@ class _CoursePackSection extends StatelessWidget {
   final List<WorkoutCoursePack> packs;
   final int columns;
   final bool stackedRow;
+  final ApiClient? apiClient;
   final String emptyMessage;
   final ValueChanged<WorkoutCoursePack> onTapPack;
   final ValueChanged<WorkoutCoursePack> onStartPack;
@@ -1526,6 +1643,7 @@ class _CoursePackSection extends StatelessWidget {
   Widget _buildRow(WorkoutCoursePack pack, {required bool cardLayout}) {
     final keyPrefix = pack.isBuiltIn ? 'template' : 'mine';
     return _CoursePackRow(
+      apiClient: apiClient,
       key: ValueKey('course_pack_row_${keyPrefix}_${pack.id}'),
       pack: pack,
       cardLayout: cardLayout,

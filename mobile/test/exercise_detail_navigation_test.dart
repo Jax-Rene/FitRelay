@@ -147,31 +147,40 @@ void main() {
     expect(find.text('返回计划'), findsOneWidget);
   });
 
-  testWidgets('tapping WorkoutScreen thumbnail opens detail and keeps workout active', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light,
-        home: WorkoutScreen(plan: fallbackPlan(60)),
-      ),
-    );
-    await tester.pumpAndSettle();
+  testWidgets(
+    'tapping WorkoutScreen thumbnail opens detail and keeps workout active',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: WorkoutScreen(plan: fallbackPlan(60)),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    final workoutThumb = find.byTooltip('查看腿举动作详情');
-    expect(workoutThumb, findsOneWidget);
-    await tester.tap(workoutThumb);
-    await tester.pumpAndSettle();
+      final workoutThumb = find.byTooltip('查看腿举动作详情');
+      expect(workoutThumb, findsOneWidget);
+      await tester.tap(workoutThumb);
+      await tester.pumpAndSettle();
 
-    expect(find.byType(ExerciseDetailScreen), findsOneWidget);
-    expect(find.text('返回训练'), findsOneWidget);
+      expect(find.byType(ExerciseDetailScreen), findsOneWidget);
+      expect(find.text('返回训练'), findsOneWidget);
 
-    await tester.tap(find.text('返回训练'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('返回训练'));
+      await tester.pumpAndSettle();
 
-    expect(find.byType(ExerciseDetailScreen), findsNothing);
-    expect(find.byType(WorkoutScreen), findsOneWidget);
-    expect(find.text('腿举'), findsOneWidget);
-    expect(find.byKey(const ValueKey('complete_set_button')), findsOneWidget);
-  });
+      expect(find.byType(ExerciseDetailScreen), findsNothing);
+      expect(find.byType(WorkoutScreen), findsOneWidget);
+      for (final key in ['workout_queue_0', 'workout_focus_view']) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey(key)),
+            matching: find.text('腿举'),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(find.byKey(const ValueKey('complete_set_button')), findsOneWidget);
+    },
+  );
 }

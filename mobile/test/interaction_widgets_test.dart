@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:suilian_ai/widgets/start_training_button.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -298,114 +299,116 @@ void main() {
   });
 
   group('5. InertiaWheelPicker', () {
-    testWidgets('drags with inertia, rubber-bands at bounds, and responds to taps', (
-      tester,
-    ) async {
-      var selected = 40;
-      const values = [15, 20, 25, 30, 35, 40, 45, 50, 60];
+    testWidgets(
+      'drags with inertia, rubber-bands at bounds, and responds to taps',
+      (tester) async {
+        var selected = 40;
+        const values = [15, 20, 25, 30, 35, 40, 45, 50, 60];
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light,
-          home: Scaffold(
-            body: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: StatefulBuilder(
-                  builder: (context, setState) => InertiaWheelPicker(
-                    values: values,
-                    selectedValue: selected,
-                    unitLabel: '分钟',
-                    itemExtent: 58,
-                    onChanged: (v) => setState(() => selected = v),
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: StatefulBuilder(
+                    builder: (context, setState) => InertiaWheelPicker(
+                      values: values,
+                      selectedValue: selected,
+                      unitLabel: '分钟',
+                      itemExtent: 58,
+                      onChanged: (v) => setState(() => selected = v),
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      // Flick left to advance forward in values.
-      await tester.fling(
-        find.byType(InertiaWheelPicker),
-        const Offset(-160, 0),
-        900,
-      );
-      await tester.pumpAndSettle();
-      expect(selected, greaterThan(40));
+        // Flick left to advance forward in values.
+        await tester.fling(
+          find.byType(InertiaWheelPicker),
+          const Offset(-160, 0),
+          900,
+        );
+        await tester.pumpAndSettle();
+        expect(selected, greaterThan(40));
 
-      // Strong fling right past min boundary rubber-bands back cleanly to min.
-      await tester.fling(
-        find.byType(InertiaWheelPicker),
-        const Offset(600, 0),
-        2200,
-      );
-      await tester.pumpAndSettle();
-      expect(selected, values.first);
+        // Strong fling right past min boundary rubber-bands back cleanly to min.
+        await tester.fling(
+          find.byType(InertiaWheelPicker),
+          const Offset(600, 0),
+          2200,
+        );
+        await tester.pumpAndSettle();
+        expect(selected, values.first);
 
-      // Tapping right side steps forward.
-      final box = tester.getRect(find.byType(InertiaWheelPicker));
-      await tester.tapAt(Offset(box.right - 30, box.center.dy));
-      await tester.pumpAndSettle();
-      expect(selected, greaterThan(values.first));
-    });
+        // Tapping right side steps forward.
+        final box = tester.getRect(find.byType(InertiaWheelPicker));
+        await tester.tapAt(Offset(box.right - 30, box.center.dy));
+        await tester.pumpAndSettle();
+        expect(selected, greaterThan(values.first));
+      },
+    );
   });
 
   group('6. CircularRevealTabScaffold & MainTabShell', () {
-    testWidgets('switches tabs with circular reveal and fits 375x667 @ 1.2x in light & dark', (
-      tester,
-    ) async {
-      final store = FitRelayStore();
-      final api = ApiClient(store: store);
-      final update = UpdateService(baseUrl: api.baseUrl);
-      await tester.binding.setSurfaceSize(const Size(375, 667));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+    testWidgets(
+      'switches tabs with circular reveal and fits 375x667 @ 1.2x in light & dark',
+      (tester) async {
+        final store = FitRelayStore();
+        final api = ApiClient(store: store);
+        final update = UpdateService(baseUrl: api.baseUrl);
+        await tester.binding.setSurfaceSize(const Size(375, 667));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      for (final theme in [AppTheme.light, AppTheme.dark]) {
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: theme,
-            builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                textScaler: const TextScaler.linear(1.2),
+        for (final theme in [AppTheme.light, AppTheme.dark]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(1.2)),
+                child: child!,
               ),
-              child: child!,
+              home: MainTabShell(
+                onLogout: () async {},
+                apiClient: api,
+                updateService: update,
+                store: store,
+                autoCheckUpdate: false,
+              ),
             ),
-            home: MainTabShell(
-              onLogout: () async {},
-              apiClient: api,
-              updateService: update,
-              store: store,
-              autoCheckUpdate: false,
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('今天'), findsOneWidget);
-        expect(tester.takeException(), isNull);
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('今天'), findsOneWidget);
+          expect(tester.takeException(), isNull);
 
-        await tester.tap(find.text('课程'));
-        await tester.pump(const Duration(milliseconds: 60));
-        expect(find.byType(FadeTransition), findsWidgets);
-        await tester.pumpAndSettle();
-        expect(find.text('课程包'), findsWidgets);
-        expect(tester.takeException(), isNull);
+          await tester.tap(find.text('课程'));
+          await tester.pump(const Duration(milliseconds: 60));
+          expect(find.byType(FadeTransition), findsWidgets);
+          await tester.pumpAndSettle();
+          expect(find.text('课程包'), findsWidgets);
+          expect(tester.takeException(), isNull);
 
-        await tester.tap(find.text('记录'));
-        await tester.pumpAndSettle();
-        expect(find.text('训练历史'), findsOneWidget);
-        expect(tester.takeException(), isNull);
+          await tester.tap(find.text('记录'));
+          await tester.pumpAndSettle();
+          expect(find.text('训练历史'), findsOneWidget);
+          expect(tester.takeException(), isNull);
 
-        await tester.tap(find.text('我的'));
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-      }
-    });
+          await tester.tap(find.text('我的'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
   });
 
-  group('7. SlideToStartButton', () {
+  group('7. StartTrainingButton', () {
     testWidgets(
       'meets AA contrast, exposes Semantics enabled/onTap, prevents double fire, and resets after cancel',
       (tester) async {
@@ -418,12 +421,7 @@ void main() {
               home: Scaffold(
                 body: Padding(
                   padding: const EdgeInsets.all(20),
-                  child: SlideToStartButton(
-                    label: '开始训练  →',
-                    hint: '滑动或点击开始  →',
-                    enabled: true,
-                    onTrigger: () => triggers++,
-                  ),
+                  child: StartTrainingButton(onStart: () => triggers++),
                 ),
               ),
             ),
@@ -433,13 +431,13 @@ void main() {
           final track = tester.widget<Container>(
             find
                 .descendant(
-                  of: find.byType(SlideToStartButton),
+                  of: find.byType(StartTrainingButton),
                   matching: find.byType(Container),
                 )
                 .first,
           );
           final bg = (track.decoration as BoxDecoration?)?.color;
-          final label = tester.widget<Text>(find.text('开始训练  →'));
+          final label = tester.widget<Text>(find.text('开始训练'));
           expect(bg, isNotNull);
           expect(label.style?.color, isNotNull);
           expect(
@@ -449,13 +447,11 @@ void main() {
         }
 
         // Enabled semantics include button, enabled state, and tap action.
-        final enabledNode = tester.getSemantics(
-          find.bySemanticsLabel('开始训练  →'),
-        );
+        final enabledNode = tester.getSemantics(find.bySemanticsLabel('开始训练'));
         expect(
           enabledNode,
           matchesSemantics(
-            label: '开始训练  →',
+            label: '开始训练',
             isButton: true,
             hasEnabledState: true,
             isEnabled: true,
@@ -464,58 +460,35 @@ void main() {
         );
 
         // Semantics tap fires once; rapid pointer tap during cooldown does not double fire.
-        enabledNode.owner!.performAction(
-          enabledNode.id,
-          SemanticsAction.tap,
-        );
+        enabledNode.owner!.performAction(enabledNode.id, SemanticsAction.tap);
         await tester.pump();
         expect(triggers, 1);
 
-        await tester.tap(find.byType(SlideToStartButton));
+        await tester.tap(find.byType(StartTrainingButton));
         await tester.pump();
         expect(triggers, 1);
 
         await tester.pump(const Duration(milliseconds: 400));
 
-        // Partial drag followed by cancel resets thumb and label opacity without firing.
-        final rect = tester.getRect(find.byType(SlideToStartButton));
-        final cancelGesture = await tester.startGesture(
-          Offset(rect.left + 24, rect.center.dy),
+        // Drags never start a workout, including a full-width slide.
+        await tester.pump(const Duration(milliseconds: 200));
+        final rect = tester.getRect(find.byType(StartTrainingButton));
+        final first = await tester.startGesture(
+          rect.centerLeft + const Offset(18, 0),
         );
-        await cancelGesture.moveBy(const Offset(30, 0));
-        await tester.pump();
-        await cancelGesture.moveBy(const Offset(80, 0));
-        await tester.pump();
-        expect(find.byIcon(Icons.arrow_forward_rounded), findsOneWidget);
-
-        await cancelGesture.cancel();
-        await tester.pump();
-        expect(find.byIcon(Icons.arrow_forward_rounded), findsNothing);
-        final resetOpacity = tester.widget<Opacity>(
-          find.descendant(
-            of: find.byType(SlideToStartButton),
-            matching: find.byType(Opacity),
-          ),
-        );
-        expect(resetOpacity.opacity, 1.0);
+        await first.moveBy(const Offset(75, 0));
+        await first.cancel();
+        await tester.pumpAndSettle();
         expect(triggers, 1);
-
-        // Full swipe triggers once and prevents immediate double fire on tap.
-        final swipeGesture = await tester.startGesture(
-          Offset(rect.left + 24, rect.center.dy),
+        await tester.dragFrom(
+          rect.centerLeft + const Offset(18, 0),
+          Offset(rect.width * .9, 0),
         );
-        await swipeGesture.moveBy(const Offset(30, 0));
-        await tester.pump();
-        await swipeGesture.moveBy(Offset(rect.width * 0.9, 0));
-        await tester.pump();
-        await swipeGesture.up();
-        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(triggers, 1);
+        await tester.tap(find.byType(StartTrainingButton));
+        await tester.pump(const Duration(milliseconds: 600));
         expect(triggers, 2);
-
-        await tester.tap(find.byType(SlideToStartButton));
-        await tester.pump();
-        expect(triggers, 2);
-        await tester.pump(const Duration(milliseconds: 400));
 
         // Disabled semantics expose disabled state without tap action and ignore input.
         await tester.pumpWidget(
@@ -524,32 +497,25 @@ void main() {
             home: Scaffold(
               body: Padding(
                 padding: const EdgeInsets.all(20),
-                child: SlideToStartButton(
-                  label: '开始训练  →',
-                  hint: '滑动或点击开始  →',
-                  enabled: false,
-                  onTrigger: () => triggers++,
-                ),
+                child: const StartTrainingButton(onStart: null),
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
 
-        final disabledNode = tester.getSemantics(
-          find.bySemanticsLabel('开始训练  →'),
-        );
+        final disabledNode = tester.getSemantics(find.bySemanticsLabel('开始训练'));
         expect(
           disabledNode,
           matchesSemantics(
-            label: '开始训练  →',
+            label: '开始训练',
             isButton: true,
             hasEnabledState: true,
             isEnabled: false,
             hasTapAction: false,
           ),
         );
-        await tester.tap(find.byType(SlideToStartButton));
+        await tester.tap(find.byType(StartTrainingButton));
         await tester.pump();
         expect(triggers, 2);
       },

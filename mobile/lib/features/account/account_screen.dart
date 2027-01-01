@@ -14,6 +14,7 @@ import '../../services/health_connect_service.dart';
 import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
@@ -710,11 +711,14 @@ class _AccountScreenState extends State<AccountScreen>
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) => _page(
-      context,
-      ((box.maxWidth - MediaQuery.paddingOf(context).horizontal - 760) / 2)
-          .clamp(0.0, double.infinity),
+  Widget build(BuildContext context) => TrainingViewport(
+    singlePane: true,
+    child: LayoutBuilder(
+      builder: (context, box) => _page(
+        context,
+        ((box.maxWidth - MediaQuery.paddingOf(context).horizontal - 760) / 2)
+            .clamp(0.0, double.infinity),
+      ),
     ),
   );
 

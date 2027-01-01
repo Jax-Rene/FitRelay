@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -83,37 +84,47 @@ class CoachCompanionAvatar extends StatefulWidget {
 }
 
 class _CoachCompanionAvatarState extends State<CoachCompanionAvatar>
-    with SingleTickerProviderStateMixin {
-  // Frames 0–36 are the original 24 fps nod and wave. The last three frames
-  // close and reopen the eyes independently of the greeting.
-  static const _wave = Duration(milliseconds: 1542);
-  static const _nodFrames = [0, 1, 2, 3, 4, 4, 3, 2, 1, 0];
-  static const _blinkFrames = [37, 38, 38, 39, 0];
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  // Frames 0..36 belong to one continuous gesture. The final three are
+  // eyelids, so a blink can finish without replaying the arm movement.
+  static const _nod = [0, 1, 2, 3, 4, 5, 5, 4, 3, 2, 1, 0];
+  static const _blink = [37, 38, 38, 39, 0];
   bool get _quiet =>
       widget.mood == CoachMood.rest || widget.mood == CoachMood.night;
-  static const _blink = Duration(milliseconds: 208);
-  late final AnimationController _motion = AnimationController(
-    vsync: this,
-    duration: _wave,
-  )..addStatusListener(_scheduleBlink);
-  Timer? _idle;
-  bool _active = false;
-  bool _blinking = false;
+  late final AnimationController _motion = AnimationController(vsync: this)
+    ..addStatusListener(_onMotion);
+  Timer? _pause;
+  int _cycle = 0;
+  bool _visible = false;
+  bool _foreground = true;
+  bool get _active => _visible && _foreground;
+  bool get _greeting => _cycle == 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final state = WidgetsBinding.instance.lifecycleState;
+    _foreground = state == null || state == AppLifecycleState.resumed;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final next = state == AppLifecycleState.resumed;
+    if (next == _foreground) return;
+    _foreground = next;
+    _restart();
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final active =
+    final next =
         TickerMode.valuesOf(context).enabled &&
         !MediaQuery.disableAnimationsOf(context);
-    if (active == _active) return;
-    _active = active;
-    if (active) {
-      _play();
-    } else {
-      _idle?.cancel();
-      _motion.stop();
-    }
+    if (_visible == next) return;
+    _visible = next;
+    _restart();
   }
 
   @override
@@ -121,38 +132,63 @@ class _CoachCompanionAvatarState extends State<CoachCompanionAvatar>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.mood != widget.mood ||
         oldWidget.triggerKey != widget.triggerKey) {
-      _play();
+      _restart();
     }
   }
 
-  void _scheduleBlink(AnimationStatus status) {
+  void _onMotion(AnimationStatus status) {
     if (!_active || status != AnimationStatus.completed) return;
-    _idle?.cancel();
-    _idle = Timer(const Duration(milliseconds: 4250), () {
-      if (mounted && _active) _play(blink: true);
+    _pause?.cancel();
+    _pause = Timer(Duration(milliseconds: _quiet ? 700 : 280), () {
+      if (!mounted || !_active) return;
+      _cycle = (_cycle + 1) % 5;
+      _play();
     });
   }
 
-  void _play({bool blink = false}) {
-    if (!_active) return;
-    _idle?.cancel();
-    _blinking = blink;
-    _motion.duration = blink
-        ? _blink
-        : switch (widget.mood) {
-            CoachMood.night ||
-            CoachMood.rest => const Duration(milliseconds: 730),
-            CoachMood.ready ||
-            CoachMood.cheer => const Duration(milliseconds: 1120),
-            CoachMood.proud => const Duration(milliseconds: 1340),
-            CoachMood.wave => _wave,
-          };
+  void _restart() {
+    _pause?.cancel();
+    _motion.stop();
+    _cycle = 0;
+    if (_active) _play();
+  }
+
+  void _play() {
+    _motion.duration = Duration(
+      milliseconds: !_greeting
+          ? (_quiet ? 3100 : 2320)
+          : switch (widget.mood) {
+              CoachMood.night || CoachMood.rest => 820,
+              CoachMood.ready || CoachMood.cheer => 1160,
+              CoachMood.proud => 1340,
+              CoachMood.wave => 1542,
+            },
+    );
     _motion.forward(from: 0);
+  }
+
+  int _frame(double t) {
+    if (t <= 0 || t >= 1) return 0;
+    if (_greeting) {
+      return _quiet ? _nod[(t * _nod.length).floor()] : (t * 37).floor();
+    }
+    // Alternate glances and blinks; keep the ears and paw in sync with
+    // the original rendered motion instead of stretching the face.
+    final blink = t - (_cycle.isOdd ? .71 : .12);
+    if (blink >= 0 && blink < .09) {
+      return _blink[(blink / .09 * _blink.length).floor().clamp(0, 4)];
+    }
+    final nod = t - (_cycle.isOdd ? .13 : .43);
+    if (nod >= 0 && nod < .39) {
+      return _nod[(nod / .39 * _nod.length).floor().clamp(0, _nod.length - 1)];
+    }
+    return 0;
   }
 
   @override
   void dispose() {
-    _idle?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _pause?.cancel();
     _motion.dispose();
     super.dispose();
   }
@@ -169,18 +205,26 @@ class _CoachCompanionAvatarState extends State<CoachCompanionAvatar>
             animation: _motion,
             builder: (context, _) {
               final t = _active ? _motion.value : 0.0;
-              final frame = !_active || t == 1
-                  ? 0
-                  : _blinking
-                  ? _blinkFrames[(t * _blinkFrames.length).floor()]
-                  : _quiet
-                  ? _nodFrames[(t * _nodFrames.length).floor()]
-                  : (t * 37).floor();
-              return AtlasTile(
-                asset: 'assets/today/kimo.webp',
-                columns: 8,
-                rows: 5,
-                index: frame,
+              final breath = _greeting
+                  ? 0.0
+                  : math.pow(math.sin(math.pi * t), 2).toDouble();
+              final sign = _cycle.isOdd ? 1 : -1;
+              return Transform.translate(
+                key: const ValueKey('kimo_breath'),
+                offset: Offset(
+                  0,
+                  -widget.size * breath * (_quiet ? .025 : .053),
+                ),
+                child: Transform.rotate(
+                  angle: breath * sign * (_quiet ? .022 : .056),
+                  alignment: Alignment.bottomCenter,
+                  child: AtlasTile(
+                    asset: 'assets/today/kimo.webp',
+                    columns: 8,
+                    rows: 5,
+                    index: _frame(t),
+                  ),
+                ),
               );
             },
           ),
@@ -192,7 +236,7 @@ class _CoachCompanionAvatarState extends State<CoachCompanionAvatar>
       behavior: HitTestBehavior.opaque,
       onTap: () {
         HapticFeedback.selectionClick();
-        _play();
+        _restart();
         widget.onTap!();
       },
       child: avatar,

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:suilian_ai/widgets/voice_hold_button.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -668,9 +669,12 @@ void main() {
         const raw = '我想练普拉提深层肌肉';
         final field = find.byKey(const ValueKey('home_checkin_text_input'));
         if (voice) {
-          // Return the transcript at the sheet boundary without recording audio.
-          await tester.tap(find.byKey(const ValueKey('home_voice_orb')));
-          tester.state<NavigatorState>(find.byType(Navigator)).pop(raw);
+          final button = find.byKey(const ValueKey('home_voice_orb'));
+          await tester.tap(button);
+          await tester.pumpAndSettle();
+          expect(find.byType(BottomSheet), findsNothing);
+          expect(field, findsNothing);
+          tester.widget<HoldToTalkVoiceButton>(button).onTranscript(raw);
         } else {
           await tapText(tester, '文字补充');
           await tester.enterText(field, raw);

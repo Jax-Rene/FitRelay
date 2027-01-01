@@ -15,12 +15,11 @@ import 'voice_record_sheet.dart';
 
 /// Instrument-style Hold-to-Speak + Slide-Up-to-Cancel wrapper.
 ///
-/// - Press & hold (~150ms) starts live recording immediately and shows a
+/// - Press & hold (~300ms) starts live recording immediately and shows a
 ///   floating Teenage Engineering tape-reel voice deck with 18-column LED VU
 ///   meter, live Gemini Live streaming transcript, and progressive slide-up
 ///   cancel bar (`>= 72dp` arms cancel with hysteresis back at `<= 56dp`).
-/// - Quick tap optionally invokes [onTapFallback] (e.g. opening the voice
-///   bottom sheet so accessibility & tap-based flows continue seamlessly).
+/// - A short press never opens a sheet, starts recording or sends audio.
 class HoldToTalkVoiceButton extends StatefulWidget {
   const HoldToTalkVoiceButton({
     super.key,
@@ -28,7 +27,6 @@ class HoldToTalkVoiceButton extends StatefulWidget {
     required this.apiClient,
     required this.voiceService,
     required this.onTranscript,
-    this.onTapFallback,
     this.onError,
     this.prompt = '请直接说出今天的时间或状态',
     this.enabled = true,
@@ -39,7 +37,6 @@ class HoldToTalkVoiceButton extends StatefulWidget {
   final ApiClient apiClient;
   final VoiceInputService voiceService;
   final ValueChanged<String> onTranscript;
-  final VoidCallback? onTapFallback;
   final ValueChanged<String>? onError;
   final String prompt;
   final bool enabled;
@@ -336,7 +333,7 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
         LongPressGestureRecognizer:
             GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
               () => LongPressGestureRecognizer(
-                duration: const Duration(milliseconds: 160),
+                duration: const Duration(milliseconds: 300),
               ),
               (instance) {
                 instance
@@ -348,13 +345,6 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
                   ..onLongPressCancel = widget.enabled
                       ? () => unawaited(_finishHold(cancel: true))
                       : null;
-              },
-            ),
-        TapGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-              TapGestureRecognizer.new,
-              (instance) {
-                instance.onTap = widget.enabled ? widget.onTapFallback : null;
               },
             ),
       },

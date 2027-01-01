@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:suilian_ai/widgets/start_training_button.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/home/home_screen.dart';
@@ -8,10 +9,12 @@ import 'package:suilian_ai/features/home/training_cover.dart';
 import 'package:suilian_ai/features/home/training_gallery.dart';
 import 'package:suilian_ai/features/home/workout_controls.dart';
 import 'package:suilian_ai/features/workout/workout_screen.dart';
+import 'package:suilian_ai/models/course_pack.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/models/exercise_preset.dart';
 import 'package:suilian_ai/models/user_profile.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
+import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/services/local_planner.dart';
@@ -88,15 +91,12 @@ Future<void> _choosePull(WidgetTester tester) async {
   expect(_shown(tester).totalSets, 13);
 }
 
-Future<TestGesture> _carry(WidgetTester tester, int index) async {
-  final pointer = await tester.startGesture(
-    tester.getCenter(_key('home_kimo_drag')),
-  );
-  await pointer.moveBy(const Offset(0, 30));
-  await tester.pump();
-  await pointer.moveTo(tester.getCenter(_key('home_exercise_$index')));
-  await tester.pump(const Duration(milliseconds: 250));
-  return pointer;
+Future<void> _swapFirst(WidgetTester tester) async {
+  await tester.tap(_key('home_exercise_0'));
+  await tester.pumpAndSettle();
+  expect(find.text('换成器械高位划船'), findsOneWidget);
+  await tester.tap(_key('home_swap_button'));
+  await tester.pumpAndSettle();
 }
 
 Future<TestGesture> _ruler(WidgetTester tester) async {
@@ -117,6 +117,75 @@ void main() {
     ActiveWorkoutCoordinator.instance.resetForTest();
   });
   tearDown(() => ActiveWorkoutCoordinator.instance.resetForTest());
+
+  testWidgets(
+    'left swipe can be reversed, confirmed once and leaves courses intact',
+    (tester) async {
+      final store = FitRelayStore();
+      final today = DateTime(2027, 1, 1, 14);
+      await store.saveCoursePack(
+        buildStarterCoursePacks().first.copyWith(id: 'mine', isBuiltIn: false),
+      );
+      await store.saveTodayCachedPlan(fallbackPlan(40), now: today);
+      await _home(tester);
+      final banner = _key('cached_today_plan_banner');
+      await tester.ensureVisible(banner);
+      await tester.pumpAndSettle();
+      await tester.drag(banner, const Offset(240, 0));
+      await tester.pumpAndSettle();
+      expect(_key('confirm_cancel_today_plan'), findsNothing);
+      await tester.drag(banner, const Offset(-220, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保留计划'));
+      await tester.pumpAndSettle();
+      expect(await store.loadTodayCachedPlan(now: today), isNotNull);
+      await tester.drag(banner, const Offset(-210, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(_key('confirm_cancel_today_plan'));
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+      expect(await store.loadTodayCachedPlan(now: today), isNull);
+      expect((await store.loadCoursePacks()).single.id, 'mine');
+      expect(_key('home_direct_start').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'a changed, expired or previous-account plan cannot be cancelled',
+    () async {
+      final store = FitRelayStore();
+      final today = DateTime(2027, 1, 1, 10);
+      final prefs = await SharedPreferences.getInstance();
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: 'https://api.test',
+        apiKey: 'first',
+      );
+      final plan = fallbackPlan(40);
+      await store.saveTodayCachedPlan(plan, now: today);
+      final saved = (await store.loadTodayCachedPlan(now: today))!;
+      expect(
+        await store.cancelTodayPlan(
+          saved,
+          now: today.add(const Duration(days: 1)),
+        ),
+        isFalse,
+      );
+      await store.saveTodayCachedPlan(plan.copyWith(title: '新版'), now: today);
+      expect(await store.cancelTodayPlan(saved, now: today), isFalse);
+      expect((await store.loadTodayCachedPlan(now: today))!.title, '新版');
+      final cancel = store.cancelTodayPlan(saved, now: today);
+      await AccountPreferences.activateForLogin(
+        prefs,
+        origin: 'https://api.test',
+        apiKey: 'second',
+      );
+      await store.saveTodayCachedPlan(plan, now: today);
+      expect(await cancel, isFalse);
+      expect(await store.loadTodayCachedPlan(now: today), isNotNull);
+    },
+  );
 
   test(
     'the same pull session is rebalanced, never duplicated or over budget',
@@ -324,7 +393,7 @@ void main() {
     },
   );
 
-  testWidgets('a tap starts once, slight drags and cancelled pulls do not', (
+  testWidgets('a tap starts once, slides and cancelled taps do not', (
     tester,
   ) async {
     var starts = 0;
@@ -334,7 +403,10 @@ void main() {
           body: Center(
             child: SizedBox(
               width: 320,
-              child: PullToTrain(onStart: () => starts++),
+              child: StartTrainingButton(
+                key: const ValueKey('home_direct_start'),
+                onStart: () => starts++,
+              ),
             ),
           ),
         ),
@@ -342,20 +414,21 @@ void main() {
     );
     final track = _key('home_direct_start');
     final finger = await tester.startGesture(tester.getCenter(track));
-    await finger.moveBy(const Offset(12, 0));
+    await finger.moveBy(const Offset(42, 0));
     await finger.up();
     await tester.pumpAndSettle();
     expect(starts, 0);
     await tester.tap(track);
     await tester.pumpAndSettle();
     expect(starts, 1);
+    await tester.pump(const Duration(milliseconds: 520));
   });
 
   testWidgets('Kimo greets once in an empty chat and responds to another tap', (
     tester,
   ) async {
     await _home(tester);
-    await tester.tap(_key('home_kimo_drag'));
+    await tester.tap(_key('home_kimo_avatar'));
     await tester.pumpAndSettle();
     final greeting = find.bySemanticsLabel('和 Kimo 打招呼');
     expect(greeting, findsOneWidget);
@@ -368,29 +441,25 @@ void main() {
     expect(frame.index, inInclusiveRange(1, 36));
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
-    expect(_key('home_kimo_drag'), findsOneWidget);
+    expect(_key('home_kimo_avatar'), findsOneWidget);
   });
 
   testWidgets(
-    'Kimo shows a candidate before release and supports cancel and undo',
+    'Kimo never drags, exercise menus preview a swap and support undo',
     (tester) async {
       await _home(tester);
       await _choosePull(tester);
       final before = _shown(tester);
-      final cancel = await _carry(tester, 0);
-      expect(find.text('松手换成「器械高位划船」'), findsOneWidget);
+      await tester.drag(_key('home_kimo_avatar'), const Offset(100, 8));
+      await tester.pumpAndSettle();
+      expect(find.byType(Draggable<String>), findsNothing);
       expect(_shown(tester), same(before));
-      await cancel.moveTo(const Offset(330, 86));
-      await cancel.up();
+      await tester.tap(_key('home_exercise_0'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
       expect(_shown(tester), same(before));
-      final interrupted = await _carry(tester, 0);
-      await interrupted.cancel();
-      await tester.pumpAndSettle();
-      expect(_shown(tester), same(before));
-      final drop = await _carry(tester, 0);
-      await drop.up();
-      await tester.pumpAndSettle();
+      await _swapFirst(tester);
       expect(_shown(tester).exercises.first.slug, 'ex_lever_high_row');
       expect(_shown(tester).totalSets, 13);
       final time = await _ruler(tester);
@@ -416,13 +485,11 @@ void main() {
   );
 
   testWidgets(
-    'a partial pull springs back, a full pull starts exactly the displayed plan',
+    'a slide never starts a workout, tapping starts exactly the displayed plan',
     (tester) async {
       final store = await _home(tester);
       await _choosePull(tester);
-      final drop = await _carry(tester, 0);
-      await drop.up();
-      await tester.pumpAndSettle();
+      await _swapFirst(tester);
       final time = await _ruler(tester);
       await time.up();
       await tester.pumpAndSettle();
@@ -432,7 +499,7 @@ void main() {
       final short = await tester.startGesture(start);
       await short.moveBy(Offset(track.width * .32, 0));
       await tester.pump();
-      expect(find.text('继续拉'), findsOneWidget);
+      expect(find.text('开始训练'), findsOneWidget);
       await short.up();
       await tester.pumpAndSettle();
       expect(find.byType(WorkoutScreen), findsNothing);
@@ -448,9 +515,12 @@ void main() {
       final full = await tester.startGesture(start);
       await full.moveTo(track.centerRight - const Offset(28, 0));
       await tester.pump();
-      expect(find.text('松手开练'), findsOneWidget);
+      expect(find.text('松手开练'), findsNothing);
       expect(find.byType(WorkoutScreen), findsNothing);
       await full.up();
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutScreen), findsNothing);
+      await tester.tap(_key('home_direct_start'));
       await tester.pumpAndSettle();
       final workout = tester.widget<WorkoutScreen>(find.byType(WorkoutScreen));
       expect(workout.plan, same(plan));
@@ -588,10 +658,15 @@ void main() {
       expect(frame(), inInclusiveRange(1, 36));
       await tester.pump(const Duration(milliseconds: 1100));
       expect(frame(), 0);
-      await tester.pump(const Duration(milliseconds: 4250));
-      await tester.pump(const Duration(milliseconds: 90));
+      // The first idle breath includes a nod and blink without user input.
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 740));
+      expect(frame(), inInclusiveRange(1, 5));
+      final breath = tester.widget<Transform>(_key('kimo_breath'));
+      expect(breath.transform.getTranslation().y, lessThan(-1));
+      await tester.pump(const Duration(milliseconds: 1010));
       expect(frame(), 38);
-      await tester.pump(const Duration(milliseconds: 170));
+      await tester.pump(const Duration(milliseconds: 190));
       expect(frame(), 0);
       await tester.pumpWidget(host(reaction: 1));
       await tester.pump(const Duration(milliseconds: 450));

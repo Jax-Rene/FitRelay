@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Draws one frame of a bundled contact sheet. All frames share one decoded
-/// image, even during a drag when Kimo is visible in two places.
+/// All cells of a bundled sheet share one decoded image.
 class AtlasTile extends StatelessWidget {
   const AtlasTile({
     super.key,

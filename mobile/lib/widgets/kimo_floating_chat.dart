@@ -12,7 +12,6 @@ import '../services/voice_input_service.dart';
 import '../theme/app_theme.dart';
 import 'coach_companion.dart';
 import 'voice_hold_button.dart';
-import 'voice_record_sheet.dart';
 
 /// Draggable floating Kimo bubble overlay mounted above authenticated routes.
 class KimoFloatingOverlay extends StatefulWidget {
@@ -483,16 +482,6 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
     }
   }
 
-  Future<void> _openVoiceInput() async {
-    final text = await showVoiceRecordSheet(
-      context,
-      apiClient: widget.apiClient,
-      prompt: '跟 Kimo 说说你的想法',
-    );
-    if (!mounted || text == null || text.trim().isEmpty) return;
-    await _send(text.trim());
-  }
-
   Future<void> _confirmClearChat() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -709,7 +698,6 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
                       voiceService: const MethodChannelVoiceInputService(),
                       enabled: !_sending,
                       prompt: '跟 Kimo 说说你想调整的训练或偏好',
-                      onTapFallback: _sending ? null : _openVoiceInput,
                       onTranscript: (text) {
                         final cleaned = text.trim();
                         if (!mounted || cleaned.isEmpty) return;

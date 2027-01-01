@@ -13,6 +13,7 @@ import '../../services/account_preferences.dart';
 import '../../services/local_planner.dart' show isCardioCatalogEntry;
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/instrument_widgets.dart';
 import '../../widgets/motion_widgets.dart';
@@ -52,6 +53,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
   late String _prefFilter;
   ExerciseCategory? _category;
   ExerciseEquipment? _equipment;
+  final _search = TextEditingController();
   String _query = '';
   ExercisePreferences _prefs = const ExercisePreferences();
   Map<String, ExerciseTrainingPreset> _presets = const {};
@@ -115,6 +117,7 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
 
   @override
   void dispose() {
+    _search.dispose();
     FitRelayStore.revision.removeListener(_loadPrefs);
     super.dispose();
   }
@@ -196,323 +199,350 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
     ];
     final results = _results;
 
+    final width = MediaQuery.sizeOf(context).width;
+    final panels = TrainingPanels.resolve(context, width);
+    final split = panels != null && panels.hinged;
+    final filters = SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Crisp Flat Search Bar
+            TextField(
+              controller: _search,
+              onChanged: (value) => setState(() => _query = value),
+              decoration: InputDecoration(
+                hintText: '搜索动作、肌群或器械',
+                filled: true,
+                fillColor: context.colors.panelSoft,
+                prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 11,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: context.colors.line),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: context.colors.line),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(
+                    color: context.colors.accent,
+                    width: 1.5,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            // Row 1: Muscle capsule chips
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: muscles
+                    .map(
+                      (muscle) => Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: FilterChip(
+                          label: Text(muscle),
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          selected: _muscle == muscle,
+                          onSelected: (_) {
+                            HapticFeedback.selectionClick();
+                            setState(() => _muscle = muscle);
+                          },
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            // Row 2: Equipment capsule chips
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: const Text('全部器械'),
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      selected: _equipment == null,
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _equipment = null);
+                      },
+                    ),
+                  ),
+                  ...ExerciseEquipment.values
+                      .where(
+                        (equipment) => exerciseCatalog.any(
+                          (entry) => entry.libraryEquipment == equipment,
+                        ),
+                      )
+                      .map(
+                        (equipment) => Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: FilterChip(
+                            label: Text(equipment.label),
+                            showCheckmark: false,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            selected: _equipment == equipment,
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              setState(
+                                () => _equipment = _equipment == equipment
+                                    ? null
+                                    : equipment,
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            // Row 3: Category capsule chips
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: const Text('全部类型'),
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      selected: _category == null,
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _category = null);
+                      },
+                    ),
+                  ),
+                  ...ExerciseCategory.values
+                      .where(
+                        (category) => exerciseCatalog.any(
+                          (entry) => entry.category == category,
+                        ),
+                      )
+                      .map(
+                        (category) => Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: FilterChip(
+                            label: Text(category.label),
+                            showCheckmark: false,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            selected: _category == category,
+                            onSelected: (_) {
+                              HapticFeedback.selectionClick();
+                              setState(
+                                () => _category = _category == category
+                                    ? null
+                                    : category,
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            // Row 4: Preference filter chips
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: const Text('全部偏好'),
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      selected: _prefFilter == 'all',
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _prefFilter = 'all');
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: Text(
+                        _prefs.frequentCount > 0
+                            ? '常做 (${_prefs.frequentCount})'
+                            : '常做',
+                      ),
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      selected: _prefFilter == 'frequent',
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(
+                          () => _prefFilter = _prefFilter == 'frequent'
+                              ? 'all'
+                              : 'frequent',
+                        );
+                      },
+                    ),
+                  ),
+                  FilterChip(
+                    label: Text(
+                      _prefs.dislikedCount > 0
+                          ? '不喜欢 (${_prefs.dislikedCount})'
+                          : '不喜欢',
+                    ),
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    selected: _prefFilter == 'disliked',
+                    onSelected: (_) {
+                      HapticFeedback.selectionClick();
+                      setState(
+                        () => _prefFilter = _prefFilter == 'disliked'
+                            ? 'all'
+                            : 'disliked',
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Text(
+                  '找到 ${results.length} 个动作',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: context.colors.text,
+                    fontFeatures: AppTextStyles.tabular,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  '点击查看演示',
+                  style: TextStyle(color: context.colors.muted, fontSize: 12),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    Widget item(int index) {
+      final entry = results[index];
+      final currentSlug = _normalizedCurrentSlug;
+      final isSelected = currentSlug.isNotEmpty && entry.slug == currentSlug;
+      // In-use state takes priority over cardio exclusion.
+      final disabledReason = !isSelected && _isCardioExcluded(entry)
+          ? _cardioExcludedReason
+          : null;
+      return TactilePress(
+        haptic: true,
+        child: _ExerciseCard(
+          entry: entry,
+          selected: isSelected,
+          isFrequent: _prefs.isFrequent(entry.slug),
+          usageCount: _prefs.usageCount(entry.slug),
+          isDisliked: _prefs.isDisliked(entry.slug),
+          preset: _presets[entry.slug],
+          capability: _capabilities[entry.slug],
+          disabledReason: disabledReason,
+          onTap: () => _showDetails(entry),
+          onSelect: widget.selectionMode && disabledReason == null
+              ? () {
+                  if (!isSelected &&
+                      !_isCardioExcluded(entry) &&
+                      _isAccountSessionActive) {
+                    Navigator.pop(context, entry);
+                  }
+                }
+              : null,
+        ),
+      );
+    }
+
+    final entries = results.isEmpty
+        ? const SliverFillRemaining(hasScrollBody: false, child: _EmptyState())
+        : SliverLayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.crossAxisExtent;
+              final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final columns = (width / (366 * textScale.clamp(1.0, 2.0)))
+                  .floor()
+                  .clamp(1, 3);
+              return SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+                sliver: SliverList.separated(
+                  itemCount: (results.length / columns).ceil(),
+                  separatorBuilder: (_, _) =>
+                      Divider(height: 1, color: context.colors.line),
+                  itemBuilder: (context, row) {
+                    if (columns == 1) return item(row);
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var col = 0; col < columns; col++) ...[
+                          if (col > 0) const SizedBox(width: 24),
+                          Expanded(
+                            child: row * columns + col < results.length
+                                ? item(row * columns + col)
+                                : const SizedBox.shrink(),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+              );
+            },
+          );
+
     return Scaffold(
       appBar: AppBar(
+        centerTitle: split ? false : null,
         title: const Text('动作库'),
         backgroundColor: context.colors.background,
       ),
       body: SafeArea(
         top: false,
-        child: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Crisp Flat Search Bar
-                    TextField(
-                      onChanged: (value) => setState(() => _query = value),
-                      decoration: InputDecoration(
-                        hintText: '搜索动作、肌群或器械',
-                        filled: true,
-                        fillColor: context.colors.panelSoft,
-                        prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 11,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(color: context.colors.line),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(color: context.colors.line),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(
-                            color: context.colors.accent,
-                            width: 1.5,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    // Row 1: Muscle capsule chips
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: muscles
-                            .map(
-                              (muscle) => Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: FilterChip(
-                                  label: Text(muscle),
-                                  showCheckmark: false,
-                                  visualDensity: VisualDensity.compact,
-                                  materialTapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                  selected: _muscle == muscle,
-                                  onSelected: (_) {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _muscle = muscle);
-                                  },
-                                ),
-                              ),
-                            )
-                            .toList(),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    // Row 2: Equipment capsule chips
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: FilterChip(
-                              label: const Text('全部器械'),
-                              showCheckmark: false,
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              selected: _equipment == null,
-                              onSelected: (_) {
-                                HapticFeedback.selectionClick();
-                                setState(() => _equipment = null);
-                              },
-                            ),
-                          ),
-                          ...ExerciseEquipment.values
-                              .where(
-                                (equipment) => exerciseCatalog.any(
-                                  (entry) =>
-                                      entry.libraryEquipment == equipment,
-                                ),
-                              )
-                              .map(
-                                (equipment) => Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: FilterChip(
-                                    label: Text(equipment.label),
-                                    showCheckmark: false,
-                                    visualDensity: VisualDensity.compact,
-                                    materialTapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    selected: _equipment == equipment,
-                                    onSelected: (_) {
-                                      HapticFeedback.selectionClick();
-                                      setState(
-                                        () =>
-                                            _equipment = _equipment == equipment
-                                            ? null
-                                            : equipment,
-                                      );
-                                    },
-                                  ),
-                                ),
-                              ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    // Row 3: Category capsule chips
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: FilterChip(
-                              label: const Text('全部类型'),
-                              showCheckmark: false,
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              selected: _category == null,
-                              onSelected: (_) {
-                                HapticFeedback.selectionClick();
-                                setState(() => _category = null);
-                              },
-                            ),
-                          ),
-                          ...ExerciseCategory.values
-                              .where(
-                                (category) => exerciseCatalog.any(
-                                  (entry) => entry.category == category,
-                                ),
-                              )
-                              .map(
-                                (category) => Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: FilterChip(
-                                    label: Text(category.label),
-                                    showCheckmark: false,
-                                    visualDensity: VisualDensity.compact,
-                                    materialTapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    selected: _category == category,
-                                    onSelected: (_) {
-                                      HapticFeedback.selectionClick();
-                                      setState(
-                                        () => _category = _category == category
-                                            ? null
-                                            : category,
-                                      );
-                                    },
-                                  ),
-                                ),
-                              ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    // Row 4: Preference filter chips
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: FilterChip(
-                              label: const Text('全部偏好'),
-                              showCheckmark: false,
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              selected: _prefFilter == 'all',
-                              onSelected: (_) {
-                                HapticFeedback.selectionClick();
-                                setState(() => _prefFilter = 'all');
-                              },
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: FilterChip(
-                              label: Text(
-                                _prefs.frequentCount > 0
-                                    ? '常做 (${_prefs.frequentCount})'
-                                    : '常做',
-                              ),
-                              showCheckmark: false,
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              selected: _prefFilter == 'frequent',
-                              onSelected: (_) {
-                                HapticFeedback.selectionClick();
-                                setState(
-                                  () => _prefFilter = _prefFilter == 'frequent'
-                                      ? 'all'
-                                      : 'frequent',
-                                );
-                              },
-                            ),
-                          ),
-                          FilterChip(
-                            label: Text(
-                              _prefs.dislikedCount > 0
-                                  ? '不喜欢 (${_prefs.dislikedCount})'
-                                  : '不喜欢',
-                            ),
-                            showCheckmark: false,
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            selected: _prefFilter == 'disliked',
-                            onSelected: (_) {
-                              HapticFeedback.selectionClick();
-                              setState(
-                                () => _prefFilter = _prefFilter == 'disliked'
-                                    ? 'all'
-                                    : 'disliked',
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Text(
-                          '找到 ${results.length} 个动作',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: context.colors.text,
-                            fontFeatures: AppTextStyles.tabular,
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '点击查看演示',
-                          style: TextStyle(
-                            color: context.colors.muted,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+        child: split
+            ? Builder(
+                builder: (context) => panels.layout(
+                  context,
+                  key: const ValueKey('library_hinge_layout'),
+                  first: CustomScrollView(primary: false, slivers: [filters]),
+                  second: CustomScrollView(primary: false, slivers: [entries]),
                 ),
-              ),
-            ),
-            if (results.isEmpty)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: _EmptyState(),
               )
-            else
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
-                sliver: SliverList.separated(
-                  itemCount: results.length,
-                  separatorBuilder: (_, _) =>
-                      Divider(height: 1, color: context.colors.line),
-                  itemBuilder: (context, index) {
-                    final entry = results[index];
-                    final currentSlug = _normalizedCurrentSlug;
-                    final isSelected =
-                        currentSlug.isNotEmpty && entry.slug == currentSlug;
-                    // In-use state takes priority over cardio exclusion.
-                    final disabledReason =
-                        !isSelected && _isCardioExcluded(entry)
-                        ? _cardioExcludedReason
-                        : null;
-                    return TactilePress(
-                      haptic: true,
-                      child: _ExerciseCard(
-                        entry: entry,
-                        selected: isSelected,
-                        isFrequent: _prefs.isFrequent(entry.slug),
-                        usageCount: _prefs.usageCount(entry.slug),
-                        isDisliked: _prefs.isDisliked(entry.slug),
-                        preset: _presets[entry.slug],
-                        capability: _capabilities[entry.slug],
-                        disabledReason: disabledReason,
-                        onTap: () => _showDetails(entry),
-                        onSelect: widget.selectionMode && disabledReason == null
-                            ? () {
-                                if (!isSelected &&
-                                    !_isCardioExcluded(entry) &&
-                                    _isAccountSessionActive) {
-                                  Navigator.pop(context, entry);
-                                }
-                              }
-                            : null,
-                      ),
-                    );
-                  },
+            : Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1220),
+                  child: CustomScrollView(slivers: [filters, entries]),
                 ),
               ),
-          ],
-        ),
       ),
     );
   }
@@ -789,7 +819,17 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => TrainingViewport(
+    singlePane: true,
+    child: LayoutBuilder(
+      builder: (context, bounds) => _details(
+        context,
+        ((bounds.maxWidth - 760) / 2).clamp(0.0, double.infinity),
+      ),
+    ),
+  );
+
+  Widget _details(BuildContext context, double inset) {
     final entry = widget.entry;
     final displayName = exerciseDisplayNameForEntry(entry);
     final isCurrent = widget.isCurrent;
@@ -807,7 +847,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
       body: SafeArea(
         top: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
+          padding: EdgeInsets.fromLTRB(20 + inset, 8, 20 + inset, 110),
           children: [
             AnimatedExercisePreview(entry: entry),
             const SizedBox(height: 16),
@@ -966,7 +1006,7 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
       ),
       bottomNavigationBar: SafeArea(
         child: Container(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+          padding: EdgeInsets.fromLTRB(20 + inset, 12, 20 + inset, 14),
           decoration: BoxDecoration(
             color: context.colors.background,
             border: Border(top: BorderSide(color: context.colors.line)),
@@ -1732,14 +1772,14 @@ class _ExerciseCard extends StatelessWidget {
             SizedBox(
               width: 66,
               height: 66,
-              child: ExerciseMediaFrame(
-                borderRadius: 8,
-                padding: const EdgeInsets.all(2),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
                 child: _ExerciseAssetImage(
-                  path: entry.thumbnailAsset,
+                  key: ValueKey(entry.sourceId),
+                  path: entry.coverAsset,
                   semanticLabel: '$displayName动作封面',
                   cacheWidth: thumbnailCacheWidth,
-                  fit: BoxFit.contain,
+                  fit: BoxFit.cover,
                   compact: true,
                 ),
               ),
