@@ -31,6 +31,7 @@ import '../summary/summary_screen.dart';
 
 part 'duration_sheet.dart';
 part 'set_timer_controls.dart';
+part 'workout_spread.dart';
 
 /// A course pack or a new plan must never overwrite an active set's only
 /// recovery snapshot. Both start paths return here before counting a new use.
@@ -2549,143 +2550,6 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     return metricLabel;
   }
 
-  Widget _buildExercisePanel(AppPalette c) {
-    final entry = exerciseCoverAsset(_exercise.slug) == null
-        ? null
-        : resolveExerciseDetailEntry(_exercise);
-    final cue = _exercise.cue.trim();
-    final locked = _adjusting || _finishing || _minimizing || _restFullScreen;
-    return ListView.builder(
-      key: const PageStorageKey('workout_exercise_panel'),
-      primary: false,
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
-      itemCount: _exercises.length + 1,
-      itemBuilder: (context, position) {
-        if (position == 0) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (entry != null && !_restActive)
-                AnimatedExercisePreview(key: ValueKey(entry.slug), entry: entry)
-              else
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: SizedBox(height: 222, child: ExerciseCover(_exercise)),
-                ),
-              if (cue.isNotEmpty && !_restActive)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 14, 4, 4),
-                  child: Text(
-                    cue,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: c.textSecondary,
-                      height: 1.5,
-                    ),
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 18, 4, 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '训练进度',
-                        style: TextStyle(
-                          color: c.text,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 19,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '$_completedSets / $_totalPlannedSets 组',
-                      style: TextStyle(
-                        fontFeatures: AppTextStyles.tabular,
-                        color: c.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-        }
-        final index = position - 1;
-        final ex = _exercises[index];
-        final done = _completedSetsForSlot(index);
-        final selected = index == _exerciseIndex;
-        final complete = done >= ex.sets;
-        final skipped = !complete && _skippedIndices.contains(index);
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Material(
-            color: selected ? c.accentSoft : c.panel,
-            shape: RoundedRectangleBorder(
-              side: BorderSide(color: selected ? c.accent : c.line, width: .8),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: ValueKey('workout_queue_$index'),
-              onTap: locked || selected ? null : () => _switchExercise(index),
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Row(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: SizedBox.square(
-                        dimension: 46,
-                        child: ExerciseCover(ex),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            exerciseDisplayName(ex.slug, fallbackName: ex.name),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: c.text,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            '${skipped ? "已跳过 · " : ""}$done / ${ex.sets} 组 · ${_slotMetric(index)}',
-                            style: TextStyle(
-                              color: c.textSecondary,
-                              fontSize: 13,
-                              fontFeatures: AppTextStyles.tabular,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (complete || selected)
-                      Icon(
-                        complete
-                            ? Icons.check_circle_rounded
-                            : Icons.play_arrow_rounded,
-                        color: complete ? c.sage : c.accent,
-                        size: 20,
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
   void _showExerciseList() {
     if (!_isCurrentAccount || _adjusting || _finishing || _minimizing) return;
     AppHaptics.selection();
@@ -3377,14 +3241,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           minimum: contentInset,
           child: panels == null
               ? stage
-              : Builder(
-                  builder: (context) => panels.layout(
-                    context,
-                    key: const ValueKey('workout_wide_layout'),
-                    first: _buildExercisePanel(c),
-                    second: stage,
-                  ),
-                ),
+              : Builder(builder: (context) => _spread(context, panels, stage)),
         ),
       ),
     );
@@ -3439,9 +3296,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     final preferDockedStrengthAction =
         !isCompletedSlot &&
         !timed &&
-        isPortrait &&
-        safeHeight >= 440 &&
-        (safeHeight < 740 || textScale > 1.1);
+        (isPortrait || paneWidth != null) &&
+        safeHeight >= (paneWidth == null ? 440 : 390) &&
+        (safeHeight < (paneWidth == null ? 740 : 880) || textScale > 1.1);
     // On the shortest screens the editor needs to scroll. Keep the exact
     // values being submitted visible on the button throughout the edit.
     final repeatSetValues = safeHeight < 540 || textScale >= 1.4;
@@ -3477,64 +3334,64 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             },
       child: Column(
         children: [
-          // Top Minimal Focus Header
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
-            child: Row(
-              children: [
-                IconButton(
-                  key: const ValueKey('workout_minimize_button'),
-                  tooltip: '收起训练',
-                  onPressed: _minimizeWorkout,
-                  icon: Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 28,
-                    color: c.text,
+          if (paneWidth == null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 12, 0),
+              child: Row(
+                children: [
+                  IconButton(
+                    key: const ValueKey('workout_minimize_button'),
+                    tooltip: '收起训练',
+                    onPressed: _minimizeWorkout,
+                    icon: Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 28,
+                      color: c.text,
+                    ),
                   ),
-                ),
-                Text(
-                  _formatElapsed(_elapsedSeconds),
-                  style: TextStyle(
-                    color: c.text,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: AppTextStyles.tabular,
+                  Text(
+                    _formatElapsed(_elapsedSeconds),
+                    style: TextStyle(
+                      color: c.text,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: AppTextStyles.tabular,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: GestureDetector(
-                    onTap: _adjusting ? null : _showExerciseList,
-                    child: Text(
-                      '$_exerciseDisplayName · ${_exerciseIndex + 1}/${_exercises.length}',
-                      textAlign: TextAlign.right,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.muted,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        fontFeatures: AppTextStyles.tabular,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: _adjusting ? null : _showExerciseList,
+                      child: Text(
+                        '$_exerciseDisplayName · ${_exerciseIndex + 1}/${_exercises.length}',
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: c.muted,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: AppTextStyles.tabular,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                TextButton(
-                  onPressed: _requestFinish,
-                  style: TextButton.styleFrom(
-                    foregroundColor: c.accent,
-                    minimumSize: const Size(48, 44),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  const SizedBox(width: 6),
+                  TextButton(
+                    onPressed: _requestFinish,
+                    style: TextButton.styleFrom(
+                      foregroundColor: c.accent,
+                      minimumSize: const Size(48, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: const Text(
+                      '结束',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
                   ),
-                  child: const Text(
-                    '结束',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
 
           // Segmented Set Progress Bar
           Padding(
@@ -3673,142 +3530,157 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                         ? MainAxisAlignment.center
                         : MainAxisAlignment.spaceEvenly,
                     children: [
-                      // Exercise identity pill (thumbnail tappable -> demo)
-                      Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Semantics(
-                                button: true,
-                                label: '查看$_exerciseDisplayName动作详情',
-                                child: Tooltip(
-                                  message: '查看$_exerciseDisplayName动作详情',
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: SizedBox(
-                                      width: 42,
-                                      height: 42,
-                                      child: Stack(
-                                        fit: StackFit.expand,
-                                        children: [
-                                          ColoredBox(
-                                            color: Colors.white,
-                                            child: SizedBox.square(
-                                              dimension: 42,
-                                              child: ExerciseCover(_exercise),
-                                            ),
-                                          ),
-                                          Positioned.fill(
-                                            child: Material(
-                                              type: MaterialType.transparency,
-                                              child: InkWell(
-                                                onTap:
-                                                    _openCurrentExerciseDetail,
+                      if (paneWidth != null)
+                        Text(
+                          setSubtitle,
+                          key: ValueKey(setSubtitle),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: isCompletedSlot ? c.sage : c.textSecondary,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        )
+                      else
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Semantics(
+                                  button: true,
+                                  label: '查看$_exerciseDisplayName动作详情',
+                                  child: Tooltip(
+                                    message: '查看$_exerciseDisplayName动作详情',
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: SizedBox(
+                                        width: 42,
+                                        height: 42,
+                                        child: Stack(
+                                          fit: StackFit.expand,
+                                          children: [
+                                            ColoredBox(
+                                              color: Colors.white,
+                                              child: SizedBox.square(
+                                                dimension: 42,
+                                                child: ExerciseCover(_exercise),
                                               ),
                                             ),
-                                          ),
-                                        ],
+                                            Positioned.fill(
+                                              child: Material(
+                                                type: MaterialType.transparency,
+                                                child: InkWell(
+                                                  onTap:
+                                                      _openCurrentExerciseDetail,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Flexible(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _exerciseDisplayName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: c.text,
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                    AnimatedSwitcher(
-                                      duration: disableAnimations
-                                          ? Duration.zero
-                                          : AppMotion.short,
-                                      reverseDuration: disableAnimations
-                                          ? Duration.zero
-                                          : AppMotion.short,
-                                      switchInCurve: Curves.easeOutCubic,
-                                      switchOutCurve: Curves.easeInCubic,
-                                      layoutBuilder:
-                                          (currentChild, previousChildren) =>
-                                              Stack(
-                                                alignment: Alignment.centerLeft,
-                                                children: [
-                                                  ...previousChildren,
-                                                  ?currentChild,
-                                                ],
-                                              ),
-                                      transitionBuilder: (child, animation) =>
-                                          disableAnimations
-                                          ? child
-                                          : FadeTransition(
-                                              opacity: animation,
-                                              child: SlideTransition(
-                                                position: Tween<Offset>(
-                                                  begin: const Offset(0, 0.14),
-                                                  end: Offset.zero,
-                                                ).animate(animation),
-                                                child: child,
-                                              ),
-                                            ),
-                                      child: Text(
-                                        setSubtitle,
-                                        key: ValueKey(setSubtitle),
+                                const SizedBox(width: 12),
+                                Flexible(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _exerciseDisplayName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
-                                          color: isCompletedSlot
-                                              ? c.sage
-                                              : c.muted,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                          fontFeatures: AppTextStyles.tabular,
+                                          color: c.text,
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w800,
                                         ),
                                       ),
-                                    ),
-                                  ],
+                                      AnimatedSwitcher(
+                                        duration: disableAnimations
+                                            ? Duration.zero
+                                            : AppMotion.short,
+                                        reverseDuration: disableAnimations
+                                            ? Duration.zero
+                                            : AppMotion.short,
+                                        switchInCurve: Curves.easeOutCubic,
+                                        switchOutCurve: Curves.easeInCubic,
+                                        layoutBuilder:
+                                            (currentChild, previousChildren) =>
+                                                Stack(
+                                                  alignment:
+                                                      Alignment.centerLeft,
+                                                  children: [
+                                                    ...previousChildren,
+                                                    ?currentChild,
+                                                  ],
+                                                ),
+                                        transitionBuilder: (child, animation) =>
+                                            disableAnimations
+                                            ? child
+                                            : FadeTransition(
+                                                opacity: animation,
+                                                child: SlideTransition(
+                                                  position: Tween<Offset>(
+                                                    begin: const Offset(
+                                                      0,
+                                                      0.14,
+                                                    ),
+                                                    end: Offset.zero,
+                                                  ).animate(animation),
+                                                  child: child,
+                                                ),
+                                              ),
+                                        child: Text(
+                                          setSubtitle,
+                                          key: ValueKey(setSubtitle),
+                                          style: TextStyle(
+                                            color: isCompletedSlot
+                                                ? c.sage
+                                                : c.muted,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            fontFeatures: AppTextStyles.tabular,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (note.isNotEmpty) ...[
+                              SizedBox(height: compact ? 6 : 8),
+                              Container(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: compact ? 4 : 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.panelSoft,
+                                  borderRadius: BorderRadius.circular(
+                                    AppRadius.md,
+                                  ),
+                                ),
+                                child: Text(
+                                  note,
+                                  textAlign: TextAlign.center,
+                                  maxLines: compact ? 2 : 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: c.textSecondary,
+                                    fontSize: compact ? 12 : 12.5,
+                                    height: 1.35,
+                                  ),
                                 ),
                               ),
                             ],
-                          ),
-                          // On wide screens the same note sits under the demo.
-                          if (note.isNotEmpty &&
-                              (paneWidth == null || _restActive)) ...[
-                            SizedBox(height: compact ? 6 : 8),
-                            Container(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: compact ? 4 : 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: c.panelSoft,
-                                borderRadius: BorderRadius.circular(
-                                  AppRadius.md,
-                                ),
-                              ),
-                              child: Text(
-                                note,
-                                textAlign: TextAlign.center,
-                                maxLines: compact ? 2 : 3,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: c.textSecondary,
-                                  fontSize: compact ? 12 : 12.5,
-                                  height: 1.35,
-                                ),
-                              ),
-                            ),
                           ],
-                        ],
-                      ),
+                        ),
 
                       SizedBox(height: compact ? 8 : 16),
 

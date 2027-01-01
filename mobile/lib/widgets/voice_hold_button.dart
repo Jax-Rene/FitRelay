@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../services/account_preferences.dart';
 import '../services/api_client.dart';
 import '../services/voice_input_service.dart';
 import '../theme/app_theme.dart';
@@ -30,6 +32,7 @@ class HoldToTalkVoiceButton extends StatefulWidget {
     this.onError,
     this.prompt = '请直接说出今天的时间或状态',
     this.enabled = true,
+    this.releaseLabel = '松手完成输入',
     this.webSocketConnector,
   });
 
@@ -40,13 +43,15 @@ class HoldToTalkVoiceButton extends StatefulWidget {
   final ValueChanged<String>? onError;
   final String prompt;
   final bool enabled;
+  final String releaseLabel;
   final LiveWebSocketConnector? webSocketConnector;
 
   @override
   State<HoldToTalkVoiceButton> createState() => _HoldToTalkVoiceButtonState();
 }
 
-class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
+class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton>
+    with WidgetsBindingObserver {
   static const double _cancelArmDp = 72.0;
   static const double _cancelReleaseDp = 56.0;
 
@@ -63,11 +68,67 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
   Completer<void>? _finalDoneCompleter;
   int _sessionSeq = 0;
   bool _recordingActive = false;
+  bool _starting = false;
+  final _streamed = BytesBuilder(copy: false);
+  bool _finishing = false;
+  bool _liveComplete = false;
+  bool _liveGap = false;
+  int _owner = 0;
+  final _pending = <String>[];
+  int _pendingBytes = 0;
+
+  bool _active(int seq) =>
+      mounted &&
+      seq == _sessionSeq &&
+      _owner == AccountPreferences.currentEpoch &&
+      !AccountPreferences.isTransitioning;
+
+  // Live transcribers may send deltas, cumulative text, or a repeated final.
+  // Never lose a restriction from an earlier part of the utterance.
+  String _merge(String previous, String part) {
+    if (part.trim().isEmpty) return previous;
+    if (previous.isEmpty || part.startsWith(previous)) return part;
+    if (previous.endsWith(part)) return previous;
+    return previous + part;
+  }
+
+  void _sendChunk(WebSocket socket, String data) {
+    try {
+      _streamed.add(base64Decode(data));
+      socket.add(jsonEncode({'type': 'audio', 'data': data}));
+    } catch (_) {
+      _liveGap = true;
+    }
+  }
+
+  void _clearPending() {
+    _pending.clear();
+    _pendingBytes = 0;
+  }
+
   bool _holding = false;
   double _startGlobalY = 0;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // A system interruption may eat the pointer-up event. An unfinished
+    // press must never auto-submit on the timer or after returning to the app.
+    if (!_holding || state == AppLifecycleState.resumed) return;
+    if (_starting && state == AppLifecycleState.inactive) return;
+    _holding = false;
+    _teardownSession(cancelRecording: true);
+    _removeOverlay();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _teardownSession(cancelRecording: true);
     _removeOverlay();
     _state.dispose();
@@ -82,6 +143,8 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
 
   void _teardownSession({required bool cancelRecording}) {
     _sessionSeq++;
+    _streamed.clear();
+    _clearPending();
     _elapsedTimer?.cancel();
     _elapsedTimer = null;
     _audioSub?.cancel();
@@ -92,15 +155,24 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
     final socket = _liveSocket;
     _liveSocket = null;
     socket?.close();
-    if (cancelRecording && _recordingActive) {
-      _recordingActive = false;
+    if (cancelRecording && (_recordingActive || _starting)) {
+      _recordingActive = _starting = false;
       unawaited(widget.voiceService.cancelRecording());
     }
   }
 
   Future<void> _startHold(LongPressStartDetails details) async {
-    if (!widget.enabled || _holding) return;
+    if (!widget.enabled ||
+        _holding ||
+        _finishing ||
+        AccountPreferences.isTransitioning) {
+      return;
+    }
+    _owner = AccountPreferences.currentEpoch;
     _holding = true;
+    _liveComplete = _liveGap = false;
+    _finalDoneCompleter = null;
+    _clearPending();
     _startGlobalY = details.globalPosition.dy;
     HapticFeedback.mediumImpact();
 
@@ -111,36 +183,64 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
     _removeOverlay();
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay != null) {
+      final button = context.findRenderObject() as RenderBox?;
+      final anchor = button?.localToGlobal(button.size.center(Offset.zero));
       _overlayEntry = OverlayEntry(
-        builder: (overlayContext) => _TapeVoiceDeckOverlay(
-          stateListenable: _state,
-          levelListenable: _audioLevel,
-          prompt: widget.prompt,
+        builder: (overlayContext) => DisplayFeatureSubScreen(
+          anchorPoint: anchor,
+          child: _TapeVoiceDeckOverlay(
+            stateListenable: _state,
+            levelListenable: _audioLevel,
+            prompt: widget.prompt,
+            releaseLabel: widget.releaseLabel,
+          ),
         ),
       );
       overlay.insert(_overlayEntry!);
     }
 
     try {
-      await widget.voiceService.startRecording();
-      if (!mounted || !_holding || sessionSeq != _sessionSeq) {
-        await widget.voiceService.cancelRecording();
-        return;
-      }
-      _recordingActive = true;
-
+      final voice = widget.voiceService;
+      // Subscribe first. Both native recorders can deliver audio as soon
+      // as they start, before the start callback reaches Dart.
+      _starting = true;
       _audioSub = widget.voiceService.audioStream.listen((chunk) {
+        if (!_active(sessionSeq) || !_holding) return;
         _audioLevel.value = chunk.level;
+        final data = chunk.pcmBase64;
+        if (data.isEmpty || _liveGap) return;
         final socket = _liveSocket;
         if (socket != null &&
             socket.readyState == WebSocket.open &&
-            _state.value.liveReady &&
-            chunk.pcmBase64.isNotEmpty) {
-          try {
-            socket.add(jsonEncode({'type': 'audio', 'data': chunk.pcmBase64}));
-          } catch (_) {}
+            _state.value.liveReady) {
+          _sendChunk(socket, data);
+        } else {
+          // Buffer the start while the token, socket and provider warm up.
+          // A longer outage uses the complete local recording on release.
+          _pendingBytes += data.length;
+          if (_pendingBytes > 512 * 1024) {
+            _liveGap = true;
+            _clearPending();
+          } else {
+            _pending.add(data);
+          }
         }
       });
+
+      await voice.startRecording();
+      if (!_active(sessionSeq) || !_holding) {
+        // Permission prompts may outlive a gesture or its entire route.
+        if (mounted && sessionSeq == _sessionSeq) {
+          _holding = false;
+          _starting = false;
+          _teardownSession(cancelRecording: false);
+          _removeOverlay();
+        }
+        if (!mounted || !_holding) await voice.cancelRecording();
+        return;
+      }
+      _starting = false;
+      _recordingActive = true;
 
       unawaited(_connectLiveSocket(sessionSeq));
 
@@ -153,8 +253,10 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
         }
       });
     } catch (error) {
+      if (!mounted || sessionSeq != _sessionSeq) return;
+      _starting = false;
       _holding = false;
-      _teardownSession(cancelRecording: false);
+      _teardownSession(cancelRecording: true);
       _removeOverlay();
       if (mounted) {
         final msg = error.toString();
@@ -174,7 +276,7 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
       final token = await widget.apiClient.authToken().timeout(
         const Duration(seconds: 5),
       );
-      if (!mounted || !_holding || sessionSeq != _sessionSeq) return;
+      if (!_active(sessionSeq) || !_holding) return;
       final uri = widget.apiClient.liveTranscribeWebSocketUri();
       final headers = widget.apiClient.liveTranscribeWebSocketHeaders(token);
       final connect =
@@ -185,18 +287,22 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
         uri,
         headers,
       ).timeout(const Duration(seconds: 6));
-      if (!mounted || !_holding || sessionSeq != _sessionSeq) {
+      if (!_active(sessionSeq) || !_holding) {
         await socket.close();
         return;
       }
       _liveSocket = socket;
       _wsSub = socket.listen(
         (event) {
-          if (!mounted || sessionSeq != _sessionSeq || event is! String) return;
+          if (!_active(sessionSeq) || event is! String) return;
           try {
             final msg = jsonDecode(event) as Map<String, dynamic>;
             final type = msg['type'] as String?;
             if (type == 'ready') {
+              for (final data in _pending) {
+                _sendChunk(socket, data);
+              }
+              _clearPending();
               _state.value = _state.value.copyWith(liveReady: true);
             } else if (type == 'interim') {
               _state.value = _state.value.copyWith(
@@ -204,10 +310,15 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
               );
             } else if (type == 'final') {
               _state.value = _state.value.copyWith(
-                finalText: (msg['text'] as String?) ?? '',
+                finalText: _merge(
+                  _state.value.finalText,
+                  (msg['text'] as String?) ?? '',
+                ),
                 interimText: '',
               );
             } else if (type == 'done' || type == 'error') {
+              if (type == 'error') _liveGap = true;
+              _liveComplete = type == 'done' && _finalDoneCompleter != null;
               if (_finalDoneCompleter != null &&
                   !_finalDoneCompleter!.isCompleted) {
                 _finalDoneCompleter!.complete();
@@ -216,12 +327,15 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
           } catch (_) {}
         },
         onError: (_) {
+          if (!_active(sessionSeq)) return;
+          _liveGap = true;
           if (_finalDoneCompleter != null &&
               !_finalDoneCompleter!.isCompleted) {
             _finalDoneCompleter!.complete();
           }
         },
         onDone: () {
+          if (!_active(sessionSeq)) return;
           if (_finalDoneCompleter != null &&
               !_finalDoneCompleter!.isCompleted) {
             _finalDoneCompleter!.complete();
@@ -255,17 +369,18 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
     final armed = cancel || _state.value.cancelArmed;
     final sessionSeq = _sessionSeq;
 
-    if (armed || !_recordingActive) {
+    if (armed || !_recordingActive || !_active(sessionSeq)) {
+      final showNotice = _active(sessionSeq);
       _teardownSession(cancelRecording: true);
       _removeOverlay();
-      if (armed && mounted) {
+      if (showNotice) {
         HapticFeedback.lightImpact();
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
-            const SnackBar(
-              content: Text('已取消语音输入'),
-              duration: Duration(milliseconds: 1200),
+            SnackBar(
+              content: Text(armed ? '已取消语音输入' : '麦克风还未就绪，请重新按住说话'),
+              duration: const Duration(milliseconds: 1600),
             ),
           );
       }
@@ -276,52 +391,74 @@ class _HoldToTalkVoiceButtonState extends State<HoldToTalkVoiceButton> {
     _audioSub?.cancel();
     _audioLevel.value = 0.0;
     _recordingActive = false;
+    _finishing = true;
     _state.value = _state.value.copyWith(finishing: true);
 
     try {
       final audio = await widget.voiceService.stopRecording();
+      if (!_active(sessionSeq)) return;
       final socket = _liveSocket;
-      if (socket != null &&
+      if (!_liveGap &&
+          socket != null &&
           socket.readyState == WebSocket.open &&
           _state.value.liveReady) {
-        _finalDoneCompleter = Completer<void>();
-        try {
-          socket.add(jsonEncode({'type': 'end'}));
-          await _finalDoneCompleter!.future.timeout(
-            const Duration(milliseconds: 2600),
-            onTimeout: () {},
-          );
-        } catch (_) {}
+        // A final native read can complete while the microphone is closing.
+        // Send that tail before ending the stream. A missing first or middle
+        // chunk requires a fresh transcription of the full recording.
+        final tail = audio.remainingPcm(_streamed.takeBytes());
+        if (tail == null) {
+          _liveGap = true;
+        } else if (tail.isNotEmpty) {
+          _sendChunk(socket, base64Encode(tail));
+        }
+        if (!_liveGap) {
+          _finalDoneCompleter = Completer<void>();
+          try {
+            socket.add(jsonEncode({'type': 'end'}));
+            await _finalDoneCompleter!.future.timeout(
+              const Duration(milliseconds: 2600),
+              onTimeout: () {},
+            );
+          } catch (_) {}
+        }
       }
-      _wsSub?.cancel();
-      _liveSocket?.close();
-      _liveSocket = null;
-
-      final liveText = _state.value.finalText.trim().isNotEmpty
-          ? _state.value.finalText.trim()
-          : _state.value.interimText.trim();
-      final text = liveText.isNotEmpty
+      if (!_active(sessionSeq)) return;
+      // Interim text may be missing "不" or the entire second sentence.
+      // Submit it only after a clean end. Otherwise transcribe the full WAV.
+      final liveText = _state.value.finalText.trim();
+      final complete =
+          _liveComplete &&
+          !_liveGap &&
+          _pending.isEmpty &&
+          _state.value.interimText.trim().isEmpty &&
+          liveText.isNotEmpty;
+      final text = complete
           ? liveText
           : (await widget.apiClient.transcribeAudio(
               audio.audioBase64,
               mimeType: audio.mimeType,
             )).trim();
-
-      _removeOverlay();
-      if (mounted && sessionSeq == _sessionSeq && text.isNotEmpty) {
-        widget.onTranscript(text);
+      if (!_active(sessionSeq)) return;
+      if (text.isEmpty) {
+        throw const VoiceInputException('没有听清内容，请再说一次');
       }
-    } catch (error) {
       _removeOverlay();
+      if (widget.enabled) widget.onTranscript(text);
+    } catch (error) {
+      if (!mounted || !_active(sessionSeq)) return;
+      final msg = error.toString();
+      if (widget.onError != null) {
+        widget.onError!(msg);
+      } else {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } finally {
       if (mounted && sessionSeq == _sessionSeq) {
-        final msg = error.toString();
-        if (widget.onError != null) {
-          widget.onError!(msg);
-        } else {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(SnackBar(content: Text(msg)));
-        }
+        _finishing = false;
+        _teardownSession(cancelRecording: false);
+        _removeOverlay();
       }
     }
   }
@@ -409,11 +546,13 @@ class _TapeVoiceDeckOverlay extends StatefulWidget {
     required this.stateListenable,
     required this.levelListenable,
     required this.prompt,
+    required this.releaseLabel,
   });
 
   final ValueNotifier<_HoldVoiceState> stateListenable;
   final ValueNotifier<double> levelListenable;
   final String prompt;
+  final String releaseLabel;
 
   @override
   State<_TapeVoiceDeckOverlay> createState() => _TapeVoiceDeckOverlayState();
@@ -483,142 +622,154 @@ class _TapeVoiceDeckOverlayState extends State<_TapeVoiceDeckOverlay>
                 offset: Offset(0, liftOffset),
                 child: Container(
                   width: double.infinity,
+                  constraints: const BoxConstraints(maxWidth: 560),
                   decoration: BoxDecoration(
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(22),
+                    ),
                     color: c.isDark ? const Color(0xFF000000) : c.panel,
-                    border: Border(top: BorderSide(color: c.lineStrong)),
+                    border: Border.all(color: c.lineStrong),
                   ),
+                  clipBehavior: Clip.antiAlias,
                   child: SafeArea(
                     top: false,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // Top cancel progress hairline
-                        FractionallySizedBox(
-                          alignment: Alignment.centerLeft,
-                          widthFactor: cancelFrac,
-                          child: Container(
-                            height: 2.5,
-                            color: st.cancelArmed ? c.danger : c.accent,
+                    child: SingleChildScrollView(
+                      reverse: true,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // Top cancel progress hairline
+                          FractionallySizedBox(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: cancelFrac,
+                            child: Container(
+                              height: 2.5,
+                              color: st.cancelArmed ? c.danger : c.accent,
+                            ),
                           ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(22, 18, 22, 24),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    statusLabel,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 1.0,
-                                      color: statusColor,
-                                    ),
-                                  ),
-                                  Text(
-                                    _fmt(st.elapsedSeconds),
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: c.muted,
-                                      fontFeatures: AppTextStyles.tabular,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 18),
-                              // Dual spinning tape reels + 18-column LED VU meter
-                              AnimatedBuilder(
-                                animation: Listenable.merge([
-                                  _frame,
-                                  widget.levelListenable,
-                                ]),
-                                builder: (context, _) {
-                                  final lvl = widget.levelListenable.value
-                                      .clamp(0.0, 1.0);
-                                  return Column(
-                                    children: [
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        children: [
-                                          _TapeReel(angle: _reelAngle),
-                                          const SizedBox(width: 36),
-                                          _TapeReel(angle: _reelAngle),
-                                        ],
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(22, 18, 22, 24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      statusLabel,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 1.0,
+                                        color: statusColor,
                                       ),
-                                      const SizedBox(height: 16),
-                                      SizedBox(
-                                        height: 46,
-                                        width: 230,
-                                        child: CustomPaint(
-                                          painter: _LedVuPainter(
-                                            level: st.cancelArmed
-                                                ? 0.08
-                                                : math.max(0.18, lvl),
-                                            phase: _simPhase,
-                                            accent: st.cancelArmed
-                                                ? c.danger
-                                                : c.accent,
-                                            litColor: c.text,
-                                            offColor: c.isDark
-                                                ? const Color(0xFF1A1A1A)
-                                                : c.line,
+                                    ),
+                                    Text(
+                                      _fmt(st.elapsedSeconds),
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: c.muted,
+                                        fontFeatures: AppTextStyles.tabular,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 18),
+                                // Dual spinning tape reels + 18-column LED VU meter
+                                AnimatedBuilder(
+                                  animation: Listenable.merge([
+                                    _frame,
+                                    widget.levelListenable,
+                                  ]),
+                                  builder: (context, _) {
+                                    final lvl = widget.levelListenable.value
+                                        .clamp(0.0, 1.0);
+                                    return Column(
+                                      children: [
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            _TapeReel(angle: _reelAngle),
+                                            const SizedBox(width: 36),
+                                            _TapeReel(angle: _reelAngle),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 16),
+                                        SizedBox(
+                                          height: 46,
+                                          width: 230,
+                                          child: CustomPaint(
+                                            painter: _LedVuPainter(
+                                              level: st.cancelArmed
+                                                  ? 0.08
+                                                  : math.max(0.18, lvl),
+                                              phase: _simPhase,
+                                              accent: st.cancelArmed
+                                                  ? c.danger
+                                                  : c.accent,
+                                              litColor: c.text,
+                                              offColor: c.isDark
+                                                  ? const Color(0xFF1A1A1A)
+                                                  : c.line,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
-                                  );
-                                },
-                              ),
-                              const SizedBox(height: 16),
-                              Container(
-                                constraints: const BoxConstraints(minHeight: 44),
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  st.displayText.isNotEmpty
-                                      ? '> ${st.displayText}'
-                                      : '> ${widget.prompt}',
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    height: 1.45,
-                                    fontWeight: FontWeight.w600,
-                                    color: st.cancelArmed
-                                        ? c.muted
-                                        : st.displayText.isNotEmpty
-                                        ? c.text
-                                        : c.muted,
-                                    decoration: st.cancelArmed
-                                        ? TextDecoration.lineThrough
-                                        : null,
+                                      ],
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: 16),
+                                Container(
+                                  constraints: const BoxConstraints(
+                                    minHeight: 44,
+                                  ),
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    st.displayText.isNotEmpty
+                                        ? '> ${st.displayText}'
+                                        : '> ${widget.prompt}',
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      height: 1.45,
+                                      fontWeight: FontWeight.w600,
+                                      color: st.cancelArmed
+                                          ? c.muted
+                                          : st.displayText.isNotEmpty
+                                          ? c.text
+                                          : c.muted,
+                                      decoration: st.cancelArmed
+                                          ? TextDecoration.lineThrough
+                                          : null,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                st.cancelArmed
-                                    ? '松开手指，取消本次语音'
-                                    : '↑ 上滑取消 · 松手完成输入',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.8,
-                                  color: st.cancelArmed ? c.danger : c.muted,
+                                const SizedBox(height: 12),
+                                Text(
+                                  st.cancelArmed
+                                      ? '松开手指，取消本次语音'
+                                      : st.finishing
+                                      ? '正在识别语音…'
+                                      : '↑ 上滑取消 · ${widget.releaseLabel}',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.8,
+                                    color: st.cancelArmed ? c.danger : c.muted,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

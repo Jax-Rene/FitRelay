@@ -384,12 +384,15 @@ void main() {
       };
       // Dislike every non-knee exercise except the two safe moves in the plan so
       // the blocked knee exercise at index 0 must be dropped rather than replaced.
+      final kept = {
+        'machine_chest_press',
+        'lat_pulldown',
+      }.map(exerciseSourceId).toSet();
       final disliked = allSlugs
           .where(
             (s) =>
                 !riskTagsForSlug(s).contains('knee_stress') &&
-                s != 'machine_chest_press' &&
-                s != 'lat_pulldown',
+                !kept.contains(exerciseSourceId(s)),
           )
           .toSet();
       const plan = WorkoutPlan(

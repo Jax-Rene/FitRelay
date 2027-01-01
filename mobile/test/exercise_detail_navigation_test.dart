@@ -42,31 +42,42 @@ void main() {
       expect(entry.instructions, isNotEmpty);
     });
 
-    test('resolves legacy canonical slugs with loop animation and original slug', () {
-      final cases = <(String slug, String name, ExerciseCategory category)>[
-        ('leg_press', '腿举', ExerciseCategory.strength),
-        ('lat_pulldown', '高位下拉', ExerciseCategory.strength),
-        ('machine_leg_curl', '坐姿腿弯举', ExerciseCategory.strength),
-        ('incline_treadmill_walk', '跑步机快走', ExerciseCategory.cardio),
-        ('elliptical', '椭圆机', ExerciseCategory.cardio),
-      ];
+    test(
+      'resolves legacy canonical slugs with loop animation and original slug',
+      () {
+        final cases = <(String slug, String name, ExerciseCategory category)>[
+          ('leg_press', '腿举', ExerciseCategory.strength),
+          ('lat_pulldown', '高位下拉', ExerciseCategory.strength),
+          ('machine_leg_curl', '坐姿腿弯举', ExerciseCategory.strength),
+          ('incline_treadmill_walk', '跑步机快走', ExerciseCategory.cardio),
+          ('elliptical', '椭圆机', ExerciseCategory.cardio),
+        ];
 
-      for (final (slug, name, expectedCategory) in cases) {
-        final isCardio = expectedCategory == ExerciseCategory.cardio;
-        final entry = resolveExerciseDetailEntry(
-          _makeExercise(
-            slug: slug,
-            name: name,
-            blockType: isCardio ? 'cardio' : 'strength',
-          ),
-        );
-        expect(entry.slug, slug, reason: '$slug must keep its own slug');
-        expect(entry.name, name, reason: '$slug must keep Chinese display name');
-        expect(entry.hasLoopAnimation, isTrue, reason: '$slug should animate');
-        expect(entry.instructions, isNotEmpty);
-        expect(entry.category, expectedCategory);
-      }
-    });
+        for (final (slug, name, expectedCategory) in cases) {
+          final isCardio = expectedCategory == ExerciseCategory.cardio;
+          final entry = resolveExerciseDetailEntry(
+            _makeExercise(
+              slug: slug,
+              name: name,
+              blockType: isCardio ? 'cardio' : 'strength',
+            ),
+          );
+          expect(entry.slug, slug, reason: '$slug must keep its own slug');
+          expect(
+            entry.name,
+            name,
+            reason: '$slug must keep Chinese display name',
+          );
+          expect(
+            entry.hasLoopAnimation,
+            isTrue,
+            reason: '$slug should animate',
+          );
+          expect(entry.instructions, isNotEmpty);
+          expect(entry.category, expectedCategory);
+        }
+      },
+    );
 
     test('synthesizes safe fallback entry for unknown slugs', () {
       final entry = resolveExerciseDetailEntry(
@@ -85,44 +96,45 @@ void main() {
     });
   });
 
-  testWidgets('tapping PlanScreen exercise thumbnail opens detail and returns', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light,
-        home: PlanScreen(plan: fallbackPlan(60)),
-      ),
-    );
-    await tester.pumpAndSettle();
+  testWidgets(
+    'tapping PlanScreen exercise thumbnail opens detail and returns',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: PlanScreen(plan: fallbackPlan(60)),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    final legPressThumb = find.byTooltip('查看腿举动作详情');
-    expect(legPressThumb, findsOneWidget);
-    await tester.tap(legPressThumb);
-    await tester.pumpAndSettle();
+      final legPressThumb = find.byTooltip('查看腿举动作详情');
+      expect(legPressThumb, findsOneWidget);
+      await tester.tap(legPressThumb);
+      await tester.pumpAndSettle();
 
-    expect(find.byType(ExerciseDetailScreen), findsOneWidget);
-    expect(find.text('腿举'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('发力肌群'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('发力肌群'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('动作步骤'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('动作步骤'), findsOneWidget);
-    expect(find.text('返回计划'), findsOneWidget);
+      expect(find.byType(ExerciseDetailScreen), findsOneWidget);
+      expect(find.text('腿举'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('发力肌群'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('发力肌群'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('动作步骤'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('动作步骤'), findsOneWidget);
+      expect(find.text('返回计划'), findsOneWidget);
 
-    await tester.tap(find.text('返回计划'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('返回计划'));
+      await tester.pumpAndSettle();
 
-    expect(find.byType(ExerciseDetailScreen), findsNothing);
-    expect(find.byType(PlanScreen), findsOneWidget);
-  });
+      expect(find.byType(ExerciseDetailScreen), findsNothing);
+      expect(find.byType(PlanScreen), findsOneWidget);
+    },
+  );
 
   testWidgets('tapping PlanScreen exercise menu thumbnail opens detail', (
     tester,
@@ -171,7 +183,7 @@ void main() {
 
       expect(find.byType(ExerciseDetailScreen), findsNothing);
       expect(find.byType(WorkoutScreen), findsOneWidget);
-      for (final key in ['workout_queue_0', 'workout_focus_view']) {
+      for (final key in ['workout_queue_0', 'workout_instruction']) {
         expect(
           find.descendant(
             of: find.byKey(ValueKey(key)),
@@ -180,6 +192,7 @@ void main() {
           findsOneWidget,
         );
       }
+      expect(find.byKey(const ValueKey('workout_focus_view')), findsOneWidget);
       expect(find.byKey(const ValueKey('complete_set_button')), findsOneWidget);
     },
   );

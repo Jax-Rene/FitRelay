@@ -197,40 +197,41 @@ void main() {
     },
   );
 
-  testWidgets(
-    'HomeScreen offers direct 去授权 action when permission is denied',
-    (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      final healthService = _FakeHealthConnectService(
-        granted: false,
-        requestResult: false,
-      );
+  testWidgets('HomeScreen offers direct 去授权 action when permission is denied', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final healthService = _FakeHealthConnectService(
+      granted: false,
+      requestResult: false,
+    );
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light,
-          home: HomeScreen(
-            date: DateTime(2026, 12, 20),
-            environmentService: _FakeEnvironmentService(),
-            healthService: healthService,
-            autoCheckUpdate: false,
-          ),
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: HomeScreen(
+          date: DateTime(2026, 12, 20),
+          environmentService: _FakeEnvironmentService(),
+          healthService: healthService,
+          autoCheckUpdate: false,
         ),
-      );
-      await tester.pumpAndSettle();
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.text('连接 Android 健康'));
-      await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('连接 Android 健康'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('连接 Android 健康').hitTestable());
+    await tester.pumpAndSettle();
 
-      expect(healthService.requestCalls, 1);
-      expect(find.text('尚未开启健康数据读取权限'), findsOneWidget);
-      expect(find.text('去授权'), findsOneWidget);
+    expect(healthService.requestCalls, 1);
+    expect(find.text('尚未开启健康数据读取权限'), findsOneWidget);
+    expect(find.text('去授权'), findsOneWidget);
 
-      await tester.tap(find.text('去授权'));
-      await tester.pumpAndSettle();
-      expect(healthService.openSettingsCalls, 1);
-    },
-  );
+    await tester.tap(find.text('去授权'));
+    await tester.pumpAndSettle();
+    expect(healthService.openSettingsCalls, 1);
+  });
 
   testWidgets(
     'HomeScreen never loads or sends cached health metrics when permission is revoked',

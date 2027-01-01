@@ -881,7 +881,9 @@ void main() {
       expect(nativeRequestCalls, 0);
 
       // Cancel in dialog keeps B unconsented with zero OS prompts.
-      await tester.tap(find.text('本设备已授权健康数据 · 确认当前账号读取'));
+      await tester.ensureVisible(find.text('本设备已授权健康数据 · 确认当前账号读取'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('本设备已授权健康数据 · 确认当前账号读取').hitTestable());
       await tester.pumpAndSettle();
       expect(find.text('允许当前账号读取健康数据？'), findsOneWidget);
       await tester.tap(find.text('取消'));
@@ -893,7 +895,9 @@ void main() {
       expect(nativeRequestCalls, 0);
 
       // Accept grants existing 1/5 only and shows partial 补充授权 CTA separately.
-      await tester.tap(find.text('本设备已授权健康数据 · 确认当前账号读取'));
+      await tester.ensureVisible(find.text('本设备已授权健康数据 · 确认当前账号读取'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('本设备已授权健康数据 · 确认当前账号读取').hitTestable());
       await tester.pumpAndSettle();
       await tester.tap(find.text('允许读取'));
       await tester.pumpAndSettle();
@@ -905,7 +909,9 @@ void main() {
       expect(find.text('已开启部分健康权限 · 补充授权'), findsOneWidget);
 
       // Separate 补充授权 triggers native requestPermissions for elevation.
-      await tester.tap(find.text('已开启部分健康权限 · 补充授权'));
+      await tester.ensureVisible(find.text('已开启部分健康权限 · 补充授权'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('已开启部分健康权限 · 补充授权').hitTestable());
       await tester.pumpAndSettle();
 
       expect(nativeRequestCalls, 1);

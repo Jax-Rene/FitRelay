@@ -16,25 +16,16 @@ class TrainingAdjustment extends StatefulWidget {
     super.key,
     required this.initial,
     required this.preview,
-    this.transcript,
   });
   final TodayDraft initial;
   final TodayPreview Function(TodayDraft draft) preview;
-  final String? transcript;
 
   @override
   State<TrainingAdjustment> createState() => _TrainingAdjustmentState();
 }
 
 class _TrainingAdjustmentState extends State<TrainingAdjustment> {
-  late TodayOptions _options = widget.transcript == null
-      ? widget.initial.options
-      : TodayOptions(
-          minutes: widget.initial.options.minutes,
-          energy: widget.initial.options.energy,
-          avoid: widget.initial.options.avoid,
-          text: widget.transcript!,
-        );
+  late TodayOptions _options = widget.initial.options;
   late final _controller = TextEditingController(text: _options.text);
   final _focus = FocusNode();
   late bool _expanded = _options.text.isNotEmpty;

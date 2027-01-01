@@ -698,14 +698,8 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
                       voiceService: const MethodChannelVoiceInputService(),
                       enabled: !_sending,
                       prompt: '跟 Kimo 说说你想调整的训练或偏好',
-                      onTranscript: (text) {
-                        final cleaned = text.trim();
-                        if (!mounted || cleaned.isEmpty) return;
-                        _inputController.text = cleaned;
-                        _inputController.selection = TextSelection.collapsed(
-                          offset: cleaned.length,
-                        );
-                      },
+                      releaseLabel: '松手发送给 Kimo',
+                      onTranscript: (text) => unawaited(_send(text)),
                       child: Tooltip(
                         message: '按住语音输入，上滑取消',
                         child: Container(

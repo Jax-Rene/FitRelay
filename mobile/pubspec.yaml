@@ -70,6 +70,7 @@ flutter:
   assets:
     - assets/branding/
     - assets/today/cover.webp
+    - assets/today/panorama.webp
     - assets/today/kimo.webp
     - assets/today/studio.webp
     - assets/today/courses.webp

@@ -16,6 +16,7 @@ Future<PlanGenerationResult?> showPlanThinkingSheet(
   Future<PlanGenerationResult> Function()? fallbackTask,
   required int minutes,
   required int energyLevel,
+  String? requestText,
   HealthSnapshot? healthSnapshot,
   int recentWorkoutCount = 0,
 }) {
@@ -27,6 +28,7 @@ Future<PlanGenerationResult?> showPlanThinkingSheet(
     builder: (context) => _PlanThinkingSheet(
       task: task,
       fallbackTask: fallbackTask,
+      requestText: requestText,
       minutes: minutes,
       energyLevel: energyLevel,
       healthSnapshot: healthSnapshot,
@@ -39,6 +41,7 @@ class _PlanThinkingSheet extends StatefulWidget {
   const _PlanThinkingSheet({
     required this.task,
     this.fallbackTask,
+    required this.requestText,
     required this.minutes,
     required this.energyLevel,
     required this.healthSnapshot,
@@ -47,6 +50,7 @@ class _PlanThinkingSheet extends StatefulWidget {
 
   final Future<PlanGenerationResult> Function() task;
   final Future<PlanGenerationResult> Function()? fallbackTask;
+  final String? requestText;
   final int minutes;
   final int energyLevel;
   final HealthSnapshot? healthSnapshot;
@@ -177,7 +181,7 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
         _elapsedSeconds >= 5;
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(22, 6, 22, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -251,6 +255,21 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                 ),
               ],
             ),
+            if (widget.requestText?.trim().isNotEmpty ?? false) ...[
+              const SizedBox(height: 12),
+              Text(
+                '“${widget.requestText!.trim()}”',
+                key: const ValueKey('plan_request_text'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.45,
+                  color: c.text,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),

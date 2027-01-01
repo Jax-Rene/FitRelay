@@ -4,7 +4,7 @@ import '../models/exercise_catalog.dart';
 import '../models/workout_plan.dart';
 import 'atlas_tile.dart';
 
-/// Catalog and legacy names share the correct plate. An unrecognized custom
+/// Catalog and legacy names share the same photograph. An unrecognized custom
 /// movement must not inherit a leg press (or any other exercise's pose).
 class ExerciseCover extends StatelessWidget {
   const ExerciseCover(this.exercise, {super.key});

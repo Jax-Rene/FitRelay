@@ -1183,10 +1183,86 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
             // A section with one item uses a row even on a multi-column screen.
             final stackedRow = contentWidth < 360 || textScale >= 1.4;
 
+            final fold = split ? panels : null;
+            final tools = <Widget>[
+              if (!compact)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.track_changes,
+                    color: context.colors.accent,
+                  ),
+                  title: const Text('专项训练'),
+                  subtitle: const Text('分阶段计划 · 间歇跟练 · 成绩复测'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: openPrograms,
+                ),
+              if (_store.hasRemoteSync) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _store.lastSyncSucceeded.value
+                            ? Icons.cloud_done_outlined
+                            : Icons.cloud_off_outlined,
+                        size: 14,
+                        color: _store.lastSyncSucceeded.value
+                            ? context.colors.sage
+                            : context.colors.muted,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _store.lastSyncSucceeded.value
+                              ? '已同步云端'
+                              : '已存本机，联网后自动同步',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: context.colors.muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ];
+            final filterBar = _CoursePackFilterBar(
+              filter: _filter,
+              matchedCount: totalMatched,
+              totalCount: allPacks.length,
+              onSelectMuscle: () => _pickMuscleFilter(allPacks),
+              onSelectType: () => _pickTypeFilter(allPacks),
+              onReset: _resetFilter,
+            );
+            final mine = StaggeredEntrance(
+              index: 0,
+              child: _CoursePackSection(
+                apiClient: widget.apiClient,
+                fold: fold,
+                key: const Key('course_pack_my_section'),
+                title: '我的课程包',
+                meta: _filter.isActive
+                    ? '${visibleMyPacks.length} / ${_packs.length} 个'
+                    : '${_packs.length} 个',
+                packs: visibleMyPacks,
+                columns: columns,
+                stackedRow: stackedRow,
+                emptyMessage: _packs.isEmpty
+                    ? '可以导入教练发来的课程截图，也可以从训练复盘中保存。'
+                    : '当前筛选下暂无匹配的我的课程包。',
+                onTapPack: (pack) => _launchPack(pack, startImmediately: false),
+                onStartPack: (pack) =>
+                    _launchPack(pack, startImmediately: true),
+                onMorePack: _showPackMenu,
+              ),
+            );
             final templates = StaggeredEntrance(
               index: 1,
               child: _CoursePackSection(
                 apiClient: widget.apiClient,
+                fold: fold,
                 key: const Key('course_pack_starter_section'),
                 title: '常见训练模板',
                 meta: _filter.isActive
@@ -1202,135 +1278,73 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
                 onMorePack: _showPackMenu,
               ),
             );
-            final mine = RefreshIndicator(
+            // One collection and one scroll position, including on a device
+            // with a physical gap. Actions and cards never straddle that gap.
+            Widget inset(Widget child) => Padding(
+              padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+              child: child,
+            );
+            final empty = _filter.isActive && totalMatched == 0;
+            final emptyState = _CoursePackEmptyFilterState(
+              filter: _filter,
+              onReset: _resetFilter,
+            );
+            return RefreshIndicator(
               onRefresh: () => _syncNow(),
               child: ListView(
                 key: const PageStorageKey<String>('course_packs_list'),
                 controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(
-                  horizontalPadding,
-                  10,
-                  horizontalPadding,
-                  32,
-                ),
+                padding: EdgeInsets.symmetric(
+                  horizontal: split ? 0 : horizontalPadding,
+                ).add(const EdgeInsets.only(top: 10, bottom: 32)),
                 children: [
-                  if (!compact)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        Icons.track_changes,
-                        color: context.colors.accent,
-                      ),
-                      title: const Text('专项训练'),
-                      subtitle: const Text('分阶段计划 · 间歇跟练 · 成绩复测'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: openPrograms,
-                    ),
-                  if (_store.hasRemoteSync) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Row(
-                        children: [
-                          Icon(
-                            _store.lastSyncSucceeded.value
-                                ? Icons.cloud_done_outlined
-                                : Icons.cloud_off_outlined,
-                            size: 14,
-                            color: _store.lastSyncSucceeded.value
-                                ? context.colors.sage
-                                : context.colors.muted,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              _store.lastSyncSucceeded.value
-                                  ? '已同步云端'
-                                  : '已存本机，联网后自动同步',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: context.colors.muted,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  if (contentWidth >= 800 && textScale < 1.3)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: _CoursePackFilterBar(
-                            filter: _filter,
-                            matchedCount: totalMatched,
-                            totalCount: allPacks.length,
-                            onSelectMuscle: () => _pickMuscleFilter(allPacks),
-                            onSelectType: () => _pickTypeFilter(allPacks),
-                            onReset: _resetFilter,
-                          ),
+                  if (fold != null)
+                    fold.layout(
+                      context,
+                      key: const ValueKey('courses_hinge_layout'),
+                      first: inset(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [...tools, filterBar],
                         ),
-                        const SizedBox(width: 16),
-                        SizedBox(width: 292, child: _importButton()),
-                      ],
+                      ),
+                      second: inset(_importButton()),
+                      alignment: CrossAxisAlignment.center,
                     )
                   else ...[
-                    _importButton(),
-                    const SizedBox(height: 12),
-                    _CoursePackFilterBar(
-                      filter: _filter,
-                      matchedCount: totalMatched,
-                      totalCount: allPacks.length,
-                      onSelectMuscle: () => _pickMuscleFilter(allPacks),
-                      onSelectType: () => _pickTypeFilter(allPacks),
-                      onReset: _resetFilter,
-                    ),
+                    ...tools,
+                    if (contentWidth >= 800 && textScale < 1.3)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: filterBar),
+                          const SizedBox(width: 16),
+                          SizedBox(width: 292, child: _importButton()),
+                        ],
+                      )
+                    else ...[
+                      _importButton(),
+                      const SizedBox(height: 12),
+                      filterBar,
+                    ],
                   ],
                   const SizedBox(height: 16),
-                  if (_filter.isActive && totalMatched == 0)
-                    _CoursePackEmptyFilterState(
-                      filter: _filter,
-                      onReset: _resetFilter,
-                    )
+                  if (empty)
+                    fold == null
+                        ? emptyState
+                        : fold.layout(
+                            context,
+                            first: inset(emptyState),
+                            second: const SizedBox.shrink(),
+                            alignment: CrossAxisAlignment.start,
+                          )
                   else ...[
-                    StaggeredEntrance(
-                      index: 0,
-                      child: _CoursePackSection(
-                        apiClient: widget.apiClient,
-                        key: const Key('course_pack_my_section'),
-                        title: '我的课程包',
-                        meta: _filter.isActive
-                            ? '${visibleMyPacks.length} / ${_packs.length} 个'
-                            : '${_packs.length} 个',
-                        packs: visibleMyPacks,
-                        columns: columns,
-                        stackedRow: stackedRow,
-                        emptyMessage: _packs.isEmpty
-                            ? '可以导入教练发来的课程截图，也可以从训练复盘中保存。'
-                            : '当前筛选下暂无匹配的我的课程包。',
-                        onTapPack: (pack) =>
-                            _launchPack(pack, startImmediately: false),
-                        onStartPack: (pack) =>
-                            _launchPack(pack, startImmediately: true),
-                        onMorePack: _showPackMenu,
-                      ),
-                    ),
-
-                    if (!split) ...[const SizedBox(height: 26), templates],
+                    mine,
+                    const SizedBox(height: 26),
+                    templates,
                   ],
                 ],
-              ),
-            );
-            if (!split) return mine;
-            return panels.layout(
-              context,
-              key: const ValueKey('courses_hinge_layout'),
-              first: mine,
-              second: ListView(
-                primary: false,
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
-                children: [templates],
               ),
             );
           },
@@ -1562,6 +1576,7 @@ class _CoursePackRow extends StatelessWidget {
 class _CoursePackSection extends StatelessWidget {
   const _CoursePackSection({
     super.key,
+    this.fold,
     required this.apiClient,
     required this.title,
     required this.meta,
@@ -1574,6 +1589,7 @@ class _CoursePackSection extends StatelessWidget {
     required this.onMorePack,
   });
 
+  final TrainingPanels? fold;
   final String title;
   final String meta;
   final List<WorkoutCoursePack> packs;
@@ -1588,6 +1604,48 @@ class _CoursePackSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final panels = fold;
+    if (panels != null) {
+      Widget inset(Widget child) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: child,
+      );
+      Widget tile(int i) => i < packs.length
+          ? inset(_buildRow(packs[i], cardLayout: true))
+          : const SizedBox.shrink();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          panels.layout(
+            context,
+            alignment: CrossAxisAlignment.center,
+            first: inset(EditorialSectionHeader(title: title, meta: meta)),
+            second: packs.isNotEmpty
+                ? const SizedBox.shrink()
+                : inset(
+                    Text(
+                      emptyMessage,
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 13,
+                        height: 1.5,
+                      ),
+                    ),
+                  ),
+          ),
+          for (var start = 0; start < packs.length; start += 2) ...[
+            const SizedBox(height: 12),
+            IntrinsicHeight(
+              child: panels.layout(
+                context,
+                first: tile(start),
+                second: tile(start + 1),
+              ),
+            ),
+          ],
+        ],
+      );
+    }
     // Fit each section to its item count, including before a filter is set.
     final visibleColumns = packs.length.clamp(1, columns);
     return Column(

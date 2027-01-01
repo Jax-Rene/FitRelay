@@ -19,6 +19,9 @@ import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
 Set<String> _dislikedAllNonKneeExcept(Set<String> keepSlugs) {
+  // Keep both names for a retained movement. Disliking its catalog alias
+  // would also rule out the legacy slot this fixture expects to reuse.
+  final keepIds = keepSlugs.map(exerciseSourceId).toSet();
   final allSlugs = <String>{
     ...exerciseNames.keys,
     ...exerciseCatalog.map((e) => e.slug),
@@ -27,7 +30,7 @@ Set<String> _dislikedAllNonKneeExcept(Set<String> keepSlugs) {
       .where(
         (slug) =>
             !riskTagsForSlug(slug).contains('knee_stress') &&
-            !keepSlugs.contains(slug),
+            !keepIds.contains(exerciseSourceId(slug)),
       )
       .toSet();
 }

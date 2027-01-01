@@ -394,7 +394,7 @@ class _PlanScreenState extends State<PlanScreen> {
       final prefs = await _store.loadExercisePreferences();
       if (!mounted || !_canMutatePlan(initial)) return;
       final blocked = normalizeAreaToRiskTags(constraints);
-      if (prefs.dislikedSlugs.contains(slug) ||
+      if (containsExerciseSlug(prefs.dislikedSlugs, slug) ||
           blocked.intersection(riskTagsForSlug(slug)).isNotEmpty) {
         ScaffoldMessenger.of(
           context,
@@ -784,6 +784,7 @@ class _PlanScreenState extends State<PlanScreen> {
       if (strengthSets > 0) '$strengthSets 组',
       if (_activeConstraint != null) '训练限制 · $_activeConstraint',
       if (_plan.source == 'course_pack') '课程包',
+      if (_plan.source == 'ai' || _plan.source == 'repaired_ai') 'AI 规划',
       if (isLocalPlan) '本地规则',
     ];
 
@@ -800,7 +801,7 @@ class _PlanScreenState extends State<PlanScreen> {
         _plan.title,
         style: TextStyle(
           color: c.text,
-          fontSize: 26,
+          fontSize: panels == null ? 26 : 31,
           height: 1.2,
           fontWeight: FontWeight.w800,
           letterSpacing: -0.5,
@@ -826,7 +827,7 @@ class _PlanScreenState extends State<PlanScreen> {
         ),
       ],
 
-      const SizedBox(height: 22),
+      if (panels == null) const SizedBox(height: 22),
     ];
     final timeline = <Widget>[
       if (!_hasExercises)
@@ -844,9 +845,18 @@ class _PlanScreenState extends State<PlanScreen> {
             Column(
               children: [
                 for (var i = 0; i < _plan.exercises.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 14),
+                  if (i > 0)
+                    if (panels == null)
+                      const SizedBox(height: 14)
+                    else
+                      Divider(
+                        height: 26,
+                        color: c.line,
+                        indent: 16,
+                        endIndent: 16,
+                      ),
                   _TimelineExerciseRow(
-                    expanded: panels != null,
+                    panels: panels,
                     key: ValueKey(
                       '${_plan.exercises[i].slug}_${_plan.exercises[i].sets}_${_plan.exercises[i].loadKg}_$i',
                     ),
@@ -886,12 +896,24 @@ class _PlanScreenState extends State<PlanScreen> {
           ],
         ),
     ];
-    final adjustments = <Widget>[
+    final editActions = <Widget>[
+      _QuickPlanChip(
+        label: '＋ 加动作',
+        enabled: !_adjusting,
+        onTap: _addExerciseFromLibrary,
+      ),
+      _QuickPlanChip(
+        label: '一句话调整',
+        enabled: !_adjusting,
+        onTap: _showFreeTextAdjust,
+      ),
+    ];
+    final rationale = <Widget>[
       if (_hasExercises) ...[
         // "为什么这样排" Rationale Card
         if (_plan.coachMessage.trim().isNotEmpty ||
             provenanceNotice != null) ...[
-          const SizedBox(height: 22),
+          if (panels == null) const SizedBox(height: 22),
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -936,7 +958,11 @@ class _PlanScreenState extends State<PlanScreen> {
             ),
           ),
         ],
-
+      ],
+    ];
+    final adjustments = <Widget>[
+      if (_hasExercises) ...[
+        if (panels == null) ...rationale,
         const SizedBox(height: 16),
         Wrap(
           spacing: 8,
@@ -967,16 +993,7 @@ class _PlanScreenState extends State<PlanScreen> {
               muted: !hasCardio && _cardioExcludedByConstraint,
               onTap: _toggleCardio,
             ),
-            _QuickPlanChip(
-              label: '＋ 加动作',
-              enabled: !_adjusting,
-              onTap: _addExerciseFromLibrary,
-            ),
-            _QuickPlanChip(
-              label: '一句话调整',
-              enabled: !_adjusting,
-              onTap: _showFreeTextAdjust,
-            ),
+            if (panels == null) ...editActions,
           ],
         ),
       ],
@@ -1010,47 +1027,74 @@ class _PlanScreenState extends State<PlanScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
                 children: [...overview, ...timeline, ...adjustments],
               )
-            : Builder(
-                builder: (context) => panels.layout(
-                  context,
+            : Center(
+                child: SizedBox(
                   key: const ValueKey('plan_wide_layout'),
-                  first: Column(
+                  width: panels.width,
+                  child: Column(
                     children: [
                       Expanded(
                         child: ListView(
-                          primary: false,
-                          padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+                          key: const ValueKey('plan_scroll'),
+                          padding: const EdgeInsets.only(top: 8, bottom: 26),
                           children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(20),
-                              child: SizedBox(
-                                height: (panels.left * .6).clamp(155.0, 264.0),
-                                child: ExerciseCover(_plan.exercises.first),
+                            panels.layout(
+                              context,
+                              alignment: CrossAxisAlignment.start,
+                              first: Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 4, 6, 0),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [...overview, ...adjustments],
+                                ),
+                              ),
+                              second: Padding(
+                                padding: const EdgeInsets.only(right: 16),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: rationale,
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 20),
-                            ...overview,
-                            ...adjustments,
+                            const SizedBox(height: 28),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                              ),
+                              child: Text(
+                                '训练动作',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                  color: c.text,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            ...timeline,
                           ],
                         ),
                       ),
-                      start,
-                    ],
-                  ),
-                  second: ListView(
-                    primary: false,
-                    padding: const EdgeInsets.fromLTRB(14, 4, 14, 32),
-                    children: [
-                      Text(
-                        '训练动作',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: c.text,
-                        ),
+                      Divider(
+                        height: 1,
+                        color: c.line,
+                        indent: 12,
+                        endIndent: 12,
                       ),
-                      const SizedBox(height: 16),
-                      ...timeline,
+                      panels.layout(
+                        context,
+                        alignment: CrossAxisAlignment.center,
+                        first: Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 8, 4, 14),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: editActions,
+                          ),
+                        ),
+                        second: start,
+                      ),
                     ],
                   ),
                 ),
@@ -1336,7 +1380,10 @@ class _QuickPlanChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
           constraints: const BoxConstraints(minHeight: 44),
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+          padding: EdgeInsets.symmetric(
+            horizontal: MediaQuery.sizeOf(context).width < 315 ? 9 : 15,
+            vertical: 10,
+          ),
           child: Center(
             widthFactor: 1,
             heightFactor: 1,
@@ -1358,7 +1405,7 @@ class _QuickPlanChip extends StatelessWidget {
 class _TimelineExerciseRow extends StatelessWidget {
   const _TimelineExerciseRow({
     super.key,
-    required this.expanded,
+    required this.panels,
     required this.index,
     required this.exercise,
     required this.showCoreCue,
@@ -1373,7 +1420,7 @@ class _TimelineExerciseRow extends StatelessWidget {
   });
 
   final int index;
-  final bool expanded;
+  final TrainingPanels? panels;
   final WorkoutExercise exercise;
   final bool showCoreCue;
   final int estimatedMinutes;
@@ -1407,12 +1454,13 @@ class _TimelineExerciseRow extends StatelessWidget {
       fallbackName: exercise.name,
     );
     final isCoreCue = showCoreCue && exercise.blockType == 'core';
-    final note = isCoreCue || expanded
+    final spread = panels;
+    final note = isCoreCue || spread != null
         ? exercise.cue.trim()
         : exercise.courseNote;
-    final thumb = expanded
-        ? (MediaQuery.sizeOf(context).width * .218).clamp(66.0, 112.0)
-        : 48.0;
+    final thumb = spread == null
+        ? 48.0
+        : (spread.left * .255).clamp(76.0, 124.0);
     final subtitle = exercise.isTimed
         ? [
             '${exercise.sets > 1 ? '${exercise.sets} 组 × ' : ''}${formatSetDuration(exercise.timedSeconds(exercise.initialReps))}',
@@ -1424,6 +1472,52 @@ class _TimelineExerciseRow extends StatelessWidget {
         ? '${exercise.sets} 组 × ${exercise.repsLabel} · ${_formatWeight(exercise.loadKg)} kg · 休 ${exercise.restSeconds} 秒'
         : '${exercise.sets} 组 × ${exercise.repsLabel} · 休 ${exercise.restSeconds} 秒';
 
+    final photo = Semantics(
+      button: true,
+      label: '查看$displayName动作详情',
+      child: Tooltip(
+        message: '查看$displayName动作详情',
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          child: SizedBox(
+            width: thumb,
+            height: thumb,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: Colors.white, child: ExerciseCover(exercise)),
+                Positioned.fill(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(onTap: () => _openDetail(context)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    // Keep the rest interval together at compact tablet widths. The
+    // duration belongs next to the muscle when space for the dose is tight.
+    final compact = spread != null && spread.right < 360;
+    final duration = Text(
+      '$estimatedMinutes′',
+      style: TextStyle(
+        color: c.muted,
+        fontSize: 12.5,
+        fontWeight: FontWeight.w600,
+        fontFeatures: AppTextStyles.tabular,
+      ),
+    );
+    final actions = <Widget>[
+      if (!compact) duration,
+      IconButton(
+        tooltip: '调整$displayName',
+        onPressed: () => _showExerciseMenu(context),
+        icon: Icon(Icons.more_horiz_rounded, color: c.muted, size: 20),
+      ),
+    ];
     return Dismissible(
       key: ValueKey('swipe_${exercise.slug}_$index'),
       direction: DismissDirection.endToStart,
@@ -1454,108 +1548,184 @@ class _TimelineExerciseRow extends StatelessWidget {
           ],
         ),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Semantics(
-            button: true,
-            label: '查看$displayName动作详情',
-            child: Tooltip(
-              message: '查看$displayName动作详情',
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                child: SizedBox(
-                  width: thumb,
-                  height: thumb,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ColoredBox(
-                        color: Colors.white,
-                        child: ExerciseCover(exercise),
-                      ),
-                      Positioned.fill(
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: InkWell(onTap: () => _openDetail(context)),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: InkWell(
-              onTap: () => _showExerciseMenu(context),
-              borderRadius: BorderRadius.circular(AppRadius.sm),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      child: spread != null
+          ? spread.layout(
+              context,
+              alignment: CrossAxisAlignment.center,
+              key: ValueKey('plan_row_$index'),
+              first: Padding(
+                padding: const EdgeInsets.only(left: 16),
+                child: Row(
                   children: [
-                    Text(
-                      displayName,
-                      maxLines: expanded ? 2 : 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.text,
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines:
-                          expanded ||
-                              MediaQuery.textScalerOf(context).scale(12.5) > 18
-                          ? 2
-                          : 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.muted,
-                        fontSize: 12.5,
-                        fontFeatures: AppTextStyles.tabular,
-                      ),
-                    ),
-                    if (note.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        note,
-                        maxLines: isCoreCue ? 4 : 2,
-                        overflow: TextOverflow.ellipsis,
+                    SizedBox(
+                      width: 32,
+                      child: Text(
+                        (index + 1).toString().padLeft(2, '0'),
+                        textScaler: TextScaler.noScaling,
                         style: TextStyle(
-                          color: c.textSecondary,
-                          fontSize: 12,
-                          height: 1.35,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                          fontStyle: FontStyle.italic,
+                          color: c.muted,
+                          fontFeatures: AppTextStyles.tabular,
                         ),
                       ),
-                    ],
+                    ),
+                    photo,
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => _showExerciseMenu(context),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                displayName,
+                                style: TextStyle(
+                                  color: c.text,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              Wrap(
+                                spacing: 10,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    exercise.primaryMuscle,
+                                    style: TextStyle(
+                                      color: c.textSecondary,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  if (compact) duration,
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
+              second: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => _showExerciseMenu(context),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                subtitle,
+                                style: TextStyle(
+                                  fontSize: compact ? 14 : 15,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.text,
+                                  fontFeatures: AppTextStyles.tabular,
+                                ),
+                              ),
+                              if (note.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  note,
+                                  style: TextStyle(
+                                    color: c.textSecondary,
+                                    height: 1.45,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    SizedBox(width: compact ? 3 : 10),
+                    if (spread.right >= 380)
+                      IconButton(
+                        tooltip: '替换$displayName',
+                        onPressed: onQuickSwap,
+                        icon: Icon(
+                          Icons.swap_horiz_rounded,
+                          size: 20,
+                          color: c.muted,
+                        ),
+                      ),
+                    ...actions,
+                  ],
+                ),
+              ),
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                photo,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _showExerciseMenu(context),
+                    borderRadius: BorderRadius.circular(AppRadius.sm),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            maxLines:
+                                MediaQuery.textScalerOf(context).scale(12.5) >
+                                    18
+                                ? 2
+                                : 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: c.muted,
+                              fontSize: 12.5,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                          if (note.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              note,
+                              maxLines: isCoreCue ? 4 : 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: c.textSecondary,
+                                fontSize: 12,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ...actions,
+              ],
             ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            '$estimatedMinutes′',
-            style: TextStyle(
-              color: c.muted,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              fontFeatures: AppTextStyles.tabular,
-            ),
-          ),
-          IconButton(
-            tooltip: '调整$displayName',
-            onPressed: () => _showExerciseMenu(context),
-            icon: Icon(Icons.more_horiz_rounded, color: c.muted, size: 20),
-          ),
-        ],
-      ),
     );
   }
 

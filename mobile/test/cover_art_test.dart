@@ -14,6 +14,8 @@ import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/api_client.dart';
 import 'package:suilian_ai/widgets/course_pack_cover.dart';
 
+import '../tool/render_covers.dart' show readPhotos;
+
 const _origin = 'https://api.test';
 const _source =
     '10079f799d53ed4fa9ce4f57cee3fe44b2dea901803fb733fc04102eb8289423';
@@ -40,7 +42,42 @@ void main() {
     });
   });
 
+  test('planning, dislike and previous use resolve exercise aliases once', () {
+    const modern = 'ex_cable_lat_pulldown_full_range_of_motion';
+    const legacy = 'lat_pulldown';
+    List<String> choices({
+      Set<String> frequent = const {},
+      Set<String> disliked = const {},
+    }) => selectCandidateExerciseSlugs(
+      avoidedAreas: const {},
+      constraints: const {},
+      preferences: const [],
+      wantedFocus: const ['back'],
+      avoidedFocus: const ['cardio'],
+      frequentSlugs: frequent,
+      dislikedSlugs: disliked,
+    );
+    final ordinary = choices();
+    expect(ordinary, contains(legacy));
+    expect(ordinary.map(exerciseSourceId).toSet(), hasLength(ordinary.length));
+    final preferred = choices(frequent: {modern});
+    expect(preferred.first, modern);
+    expect(preferred, isNot(contains(legacy)));
+    for (final blocked in [legacy, modern]) {
+      final available = choices(
+        frequent: {modern, legacy},
+        disliked: {blocked},
+      );
+      expect(
+        available.map(exerciseSourceId),
+        isNot(contains(exerciseSourceId(legacy))),
+      );
+    }
+  });
+
   test('every catalog entry has its own WebP, including curated movements', () {
+    final photos = {for (final photo in readPhotos()) photo.id: photo};
+    expect(photos.length, exerciseCatalog.length);
     final paths = <String>{};
     final art = <String>{};
     for (final entry in exerciseCatalog) {
@@ -50,7 +87,11 @@ void main() {
       expect(paths.add(path!), isTrue, reason: path);
       final bytes = File(path).readAsBytesSync();
       expect(String.fromCharCodes(bytes, 8, 12), 'WEBP', reason: path);
-      expect(art.add(sha256.convert(bytes).toString()), isTrue, reason: path);
+      final digest = sha256.convert(bytes).toString();
+      final photo = photos[entry.sourceId];
+      expect(photo?.slug, entry.slug, reason: path);
+      expect(photo?.digest, digest, reason: path);
+      expect(art.add(digest), isTrue, reason: path);
     }
     expect(paths.length, exerciseCatalog.length);
     expect(

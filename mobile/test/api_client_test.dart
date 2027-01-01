@@ -733,59 +733,66 @@ void main() {
     },
   );
 
-  test(
-    'reports truthful local-rule notice when server plan includes disliked movement',
-    () async {
-      SharedPreferences.setMockInitialValues({
-        'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
-        'access_token_origin': 'https://api.test',
-      });
-      final store = FitRelayStore();
-      await store.setDislikedExercise('leg_press', true);
+  for (final blocked in ['leg_press', 'ex_sled_45_leg_press']) {
+    test(
+      'reports truthful local-rule notice for a disliked movement ($blocked)',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'access_token': 'abcdefghijklmnopqrstuvwxyz1234567890',
+          'access_token_origin': 'https://api.test',
+        });
+        final store = FitRelayStore();
+        await store.setDislikedExercise(blocked, true);
 
-      final client = MockClient(
-        (_) async => http.Response(
-          jsonEncode({
-            'result_type': 'workout_plan',
-            'request_id': 'req_disliked',
-            'source': 'ai',
-            'plan': {
-              'plan_id': 'plan_disliked',
-              'title': '下肢训练',
-              'goal_summary': '下肢力量',
-              'coach_message': '控制节奏',
-              'estimated_minutes': 35,
-              'exercises': [
-                {
-                  'exercise_slug': 'leg_press',
-                  'sets': 4,
-                  'reps_min': 10,
-                  'reps_max': 12,
-                  'rest_seconds': 90,
-                  'cue': '保持稳定',
-                },
-              ],
-            },
-          }),
-          200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
-        ),
-      );
+        final client = MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'result_type': 'workout_plan',
+              'request_id': 'req_disliked',
+              'source': 'ai',
+              'plan': {
+                'plan_id': 'plan_disliked',
+                'title': '下肢训练',
+                'goal_summary': '下肢力量',
+                'coach_message': '控制节奏',
+                'estimated_minutes': 35,
+                'exercises': [
+                  {
+                    'exercise_slug': 'leg_press',
+                    'sets': 4,
+                    'reps_min': 10,
+                    'reps_max': 12,
+                    'rest_seconds': 90,
+                    'cue': '保持稳定',
+                  },
+                ],
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        );
 
-      final plan = await ApiClient(
-        client: client,
-        baseUrl: 'https://api.test',
-        store: store,
-      ).generatePlan('今天 35 分钟');
+        final plan = await ApiClient(
+          client: client,
+          baseUrl: 'https://api.test',
+          store: store,
+        ).generatePlan('今天 35 分钟');
 
-      expect(plan.source, 'local_fallback');
-      expect(plan.exercises.any((e) => e.slug == 'leg_press'), isFalse);
-      expect(plan.fallbackNotice, contains('已屏蔽'));
-      expect(plan.fallbackNotice, contains('本地规则'));
-      expect(plan.fallbackNotice, isNot(contains('网络')));
-      expect(plan.fallbackNotice, isNot(contains('离线')));
-    },
-  );
+        expect(plan.source, 'local_fallback');
+        expect(
+          plan.exercises.any(
+            (e) => e.slug == 'leg_press' || e.slug == 'ex_sled_45_leg_press',
+          ),
+          isFalse,
+        );
+        expect(plan.fallbackNotice, contains('已屏蔽'));
+        expect(plan.fallbackNotice, contains('本地规则'));
+        expect(plan.fallbackNotice, isNot(contains('网络')));
+        expect(plan.fallbackNotice, isNot(contains('离线')));
+      },
+    );
+  }
 
   test(
     'reports friendly connection and service notices without technical error details',

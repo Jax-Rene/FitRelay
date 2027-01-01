@@ -679,12 +679,17 @@ void main() {
           await tapText(tester, '文字补充');
           await tester.enterText(field, raw);
         }
-        await tester.pumpAndSettle();
-        expect(tester.widget<TextField>(field).controller?.text, raw);
-        expect(find.text('垫上普拉提 · 深层核心'), findsOneWidget);
-        final start = find.byKey(const ValueKey('home_generate_plan'));
-        await tester.ensureVisible(start);
-        await tester.tap(start);
+        if (voice) {
+          expect(field, findsNothing);
+          expect(find.byKey(const ValueKey('home_generate_plan')), findsNothing);
+        } else {
+          await tester.pumpAndSettle();
+          expect(tester.widget<TextField>(field).controller?.text, raw);
+          expect(find.text('垫上普拉提 · 深层核心'), findsOneWidget);
+          final start = find.byKey(const ValueKey('home_generate_plan'));
+          await tester.ensureVisible(start);
+          await tester.tap(start);
+        }
         await tester.pumpAndSettle();
 
         expect(sent, hasLength(1));

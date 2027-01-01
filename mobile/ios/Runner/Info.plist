@@ -26,6 +26,8 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>按住说话时，随练会把语音发给语音识别服务转为文字，用于生成训练计划或与教练对话。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>随练 AI 使用当前位置获取本地天气和湿度，不会将位置写入训练记录。</string>
 	<key>UIApplicationSceneManifest</key>

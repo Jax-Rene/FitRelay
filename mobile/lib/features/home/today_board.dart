@@ -181,7 +181,7 @@ class _TodayBoardState extends State<TodayBoard> {
     _remember(before, '${_preview.checkIn.availableMinutes} 分钟，$comment。');
   }
 
-  Future<void> _adjust({String? transcript}) async {
+  Future<void> _adjust() async {
     if (!_enabled || _beforeDrag != null) return;
     final prior = _preview.draft;
     final result = await showModalBottomSheet<Adjustment>(
@@ -190,11 +190,8 @@ class _TodayBoardState extends State<TodayBoard> {
       useSafeArea: true,
       showDragHandle: true,
       backgroundColor: context.colors.panel,
-      builder: (_) => TrainingAdjustment(
-        initial: prior,
-        preview: _buildPreview,
-        transcript: transcript,
-      ),
+      builder: (_) =>
+          TrainingAdjustment(initial: prior, preview: _buildPreview),
     );
     if (!mounted ||
         result == null ||
@@ -216,8 +213,17 @@ class _TodayBoardState extends State<TodayBoard> {
   }
 
   void _transcript(String text) {
-    if (text.trim().isEmpty || !_enabled) return;
-    _adjust(transcript: text.trim());
+    final spoken = text.trim();
+    if (spoken.isEmpty || !_enabled || _beforeDrag != null) return;
+    // A spoken request is a fresh check-in. Explicit duration and energy
+    // override the dial, while manual exclusions still apply.
+    final input = TodayOptions(
+      minutes: _preview.checkIn.availableMinutes,
+      energy: _preview.checkIn.energyLevel,
+      avoid: _preview.draft.options.avoid,
+      text: spoken,
+    ).checkIn;
+    widget.onGenerate(input);
   }
 
   Future<void> _chat() async {
@@ -359,7 +365,7 @@ class _TodayBoardState extends State<TodayBoard> {
     if (_note != null) return _note!;
     if (widget.saved != null && _preview.draft.useSaved) return '计划已就绪，按你的节奏来。';
     if (_preview.checkIn.energyLevel <= 2) return '今天放轻松，留点余力。';
-    return '点卡片换动作，按住说话。';
+    return '按住说出需求，松手生成计划。';
   }
 
   Widget _coach({required bool compact}) {
@@ -451,12 +457,13 @@ class _TodayBoardState extends State<TodayBoard> {
           const SizedBox(width: 6),
           Semantics(
             button: true,
-            label: '按住说话，上滑取消',
+            label: '按住说话，松手生成计划，上滑取消',
             child: HoldToTalkVoiceButton(
               key: const ValueKey('home_voice_orb'),
               apiClient: widget.api,
               voiceService: widget.voice,
-              prompt: '说说今天有多少时间、状态如何、想避开哪里',
+              prompt: '比如「今天练背 30 分钟，不做有氧」',
+              releaseLabel: '松手生成计划',
               enabled: !widget.busy,
               onTranscript: _transcript,
               child: SizedBox.square(
@@ -486,7 +493,9 @@ class _TodayBoardState extends State<TodayBoard> {
 
   Widget _toolbar({required bool compact}) {
     final c = context.colors;
-    final count = _preview.plan?.exercises.length ?? 0;
+    final plan = _preview.plan;
+    final count = plan?.exercises.length ?? 0;
+    final panels = widget.panels;
     return Padding(
       padding: compact
           ? const EdgeInsets.symmetric(horizontal: 17)
@@ -524,6 +533,22 @@ class _TodayBoardState extends State<TodayBoard> {
               ),
             ),
           ),
+          if (panels != null && plan != null)
+            if (panels.right >= 398 &&
+                MediaQuery.textScalerOf(context).scale(14) <= 18)
+              TextButton.icon(
+                key: const ValueKey('home_full_plan'),
+                onPressed: () => widget.onOpenPlan(plan),
+                icon: const Icon(Icons.edit_note_rounded, size: 18),
+                label: const Text('查看与编辑完整计划'),
+              )
+            else
+              IconButton(
+                key: const ValueKey('home_full_plan'),
+                tooltip: '查看与编辑完整计划',
+                icon: const Icon(Icons.edit_note_rounded),
+                onPressed: () => widget.onOpenPlan(plan),
+              ),
           if (_undo.isNotEmpty)
             IconButton(
               tooltip: '撤销上次修改',
@@ -573,12 +598,14 @@ class _TodayBoardState extends State<TodayBoard> {
         _toolbar(compact: compact),
         if (plan != null)
           Padding(
-            padding: EdgeInsets.symmetric(horizontal: list ? 20 : 15),
+            padding: EdgeInsets.symmetric(
+              horizontal: list && widget.panels == null ? 20 : 15,
+            ),
             child: TrainingGallery(
               plan: plan,
               list: list,
               cardHeight: cardHeight,
-              grid: widget.panels != null,
+              panels: widget.panels,
               compact: compact,
               onOpen: _openExercise,
               changed: _changed,
@@ -589,7 +616,7 @@ class _TodayBoardState extends State<TodayBoard> {
             padding: const EdgeInsets.all(21),
             child: Text(input.highRiskMessage ?? '没有符合当前限制的动作。请调整时长或训练偏好。'),
           ),
-        if (plan != null)
+        if (widget.panels == null && plan != null)
           TextButton.icon(
             onPressed: () => widget.onOpenPlan(plan),
             icon: const Icon(Icons.edit_note_rounded),
@@ -599,14 +626,38 @@ class _TodayBoardState extends State<TodayBoard> {
     );
   }
 
+  TrainingCover _cover(double height) {
+    final input = _preview.checkIn;
+    return TrainingCover(
+      date: widget.date,
+      panels: widget.panels,
+      height: height,
+      minutes: input.availableMinutes,
+      energy: input.energyLevel,
+      plan: _preview.plan,
+      scrubbing: _beforeDrag != null,
+      onCalendar: widget.onCalendar,
+      onAdjust: _adjust,
+      ruler: MinuteRuler(
+        minutes: input.availableMinutes,
+        onAdjust: _adjust,
+        onBegin: () => setState(() => _beforeDrag = _preview.draft),
+        onChanged: (value) {
+          final initial = _beforeDrag;
+          if (initial != null) {
+            setState(() => _preview = _buildPreview(initial.retime(value)));
+          }
+        },
+        onEnd: _finishTime,
+      ),
+    );
+  }
+
   Widget _main(BoxConstraints box) {
-    final wide = widget.panels != null;
     final c = context.colors;
     final reduced = MediaQuery.disableAnimationsOf(context);
-    final plan = _preview.plan;
-    final input = _preview.checkIn;
     final list = _list;
-    final top = wide ? 0.0 : MediaQuery.paddingOf(context).top;
+    final top = MediaQuery.paddingOf(context).top;
     // Keep the dose on each poster above the start button, even inside
     // the four-tab shell on a 320 × 640 screen.
     final compact = box.maxHeight - top < 570;
@@ -623,11 +674,7 @@ class _TodayBoardState extends State<TodayBoard> {
       minCover,
       math.max(475.0, minCover),
     );
-    final height = wide
-        ? (box.maxHeight * .67)
-              .clamp(240.0, math.min(box.maxWidth * 1.55, 645.0))
-              .toDouble()
-        : list
+    final height = list
         ? math.min(cover.toDouble(), top + 267.0)
         : cover.toDouble();
     final paper = Column(
@@ -635,7 +682,7 @@ class _TodayBoardState extends State<TodayBoard> {
       children: [
         _coach(compact: compact),
         Divider(indent: 21, endIndent: 21, height: 1, color: c.line),
-        if (!wide) _exercises(compact: compact, cardHeight: cardHeight),
+        _exercises(compact: compact, cardHeight: cardHeight),
       ],
     );
     final content = SingleChildScrollView(
@@ -658,30 +705,7 @@ class _TodayBoardState extends State<TodayBoard> {
                 value: SystemUiOverlayStyle.light.copyWith(
                   statusBarColor: Colors.transparent,
                 ),
-                child: TrainingCover(
-                  date: widget.date,
-                  height: height,
-                  minutes: input.availableMinutes,
-                  energy: input.energyLevel,
-                  plan: plan,
-                  scrubbing: _beforeDrag != null,
-                  onCalendar: widget.onCalendar,
-                  onAdjust: _adjust,
-                  ruler: MinuteRuler(
-                    minutes: input.availableMinutes,
-                    onAdjust: _adjust,
-                    onBegin: () => setState(() => _beforeDrag = _preview.draft),
-                    onChanged: (value) {
-                      final initial = _beforeDrag;
-                      if (initial != null) {
-                        setState(
-                          () => _preview = _buildPreview(initial.retime(value)),
-                        );
-                      }
-                    },
-                    onEnd: _finishTime,
-                  ),
-                ),
+                child: _cover(height),
               ),
               Padding(
                 padding: EdgeInsets.only(top: height - 26),
@@ -716,11 +740,8 @@ class _TodayBoardState extends State<TodayBoard> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 widget.information,
-                if (wide && box.maxHeight >= 755 && plan != null) ...[
-                  const SizedBox(height: 22),
-                  _MuscleVolume(plan),
-                ],
-                if (!wide) ...[const SizedBox(height: 18), widget.utilities],
+                const SizedBox(height: 18),
+                widget.utilities,
               ],
             ),
           ),
@@ -764,83 +785,136 @@ class _TodayBoardState extends State<TodayBoard> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _start() {
     final plan = _preview.plan;
+    return plan == null
+        ? FilledButton(onPressed: _adjust, child: const Text('调整训练'))
+        : IgnorePointer(
+            ignoring: _beforeDrag != null,
+            child: StartTrainingButton(
+              key: const ValueKey('home_direct_start'),
+              onStart: widget.busy
+                  ? null
+                  : () {
+                      if (_enabled && _beforeDrag == null) {
+                        widget.onStart(plan, _preview.checkIn);
+                      }
+                    },
+            ),
+          );
+  }
+
+  Widget _spread(
+    BuildContext context,
+    TrainingPanels panels,
+    BoxConstraints box,
+  ) {
     final c = context.colors;
-    final panels = widget.panels;
-    final main = Column(
+    final plan = _preview.plan;
+    final compact = box.maxHeight < 660;
+    final height = math
+        .min(panels.width * .345, box.maxHeight * .38)
+        .clamp(220.0, 390.0);
+    final cardHeight = math
+        .min(panels.width * .28, box.maxHeight - height - 144)
+        .clamp(152.0, 282.0);
+    final info = Padding(
+      padding: const EdgeInsets.fromLTRB(18, 15, 10, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (plan != null) ...[
+            _MuscleVolume(plan),
+            const SizedBox(height: 20),
+          ],
+          widget.information,
+        ],
+      ),
+    );
+    return Column(
+      key: const ValueKey('home_wide_layout'),
       children: [
-        Expanded(child: LayoutBuilder(builder: (_, box) => _main(box))),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 6, 20, 11),
-          child: plan == null
-              ? FilledButton(onPressed: _adjust, child: const Text('调整训练'))
-              : IgnorePointer(
-                  ignoring: _beforeDrag != null,
-                  child: StartTrainingButton(
-                    key: const ValueKey('home_direct_start'),
-                    onStart: widget.busy
-                        ? null
-                        : () {
-                            if (_enabled && _beforeDrag == null) {
-                              widget.onStart(plan, _preview.checkIn);
-                            }
-                          },
+        Expanded(
+          child: SingleChildScrollView(
+            key: const ValueKey('home_scroll'),
+            controller: _scroll,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.banner != null)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: SizedBox(width: panels.right, child: widget.banner),
+                  ),
+                Padding(
+                  padding: EdgeInsets.only(
+                    top: compact ? 6 : 12,
+                    bottom: compact ? 0 : 6,
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(24),
+                    child: _cover(height),
                   ),
                 ),
+                _exercises(compact: compact, cardHeight: cardHeight),
+                Divider(indent: 16, endIndent: 16, color: c.line, height: 31),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  child: panels.layout(
+                    context,
+                    alignment: CrossAxisAlignment.start,
+                    first: info,
+                    second: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 16, 0),
+                      child: widget.utilities,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Divider(indent: 14, endIndent: 14, color: c.line, height: 1),
+        panels.layout(
+          context,
+          alignment: CrossAxisAlignment.center,
+          first: _coach(compact: compact || panels.left < 365),
+          second: Padding(
+            padding: const EdgeInsets.fromLTRB(6, 7, 14, 9),
+            child: _start(),
+          ),
         ),
       ],
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final panels = widget.panels;
     return Scaffold(
-      backgroundColor: c.background,
+      backgroundColor: context.colors.background,
       body: SafeArea(
         top: panels != null,
-        child: panels == null
-            ? Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 650),
-                  child: main,
-                ),
-              )
-            : Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Builder(
-                  builder: (context) => panels.layout(
-                    context,
-                    key: const ValueKey('home_wide_layout'),
-                    first: ClipRRect(
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(26),
+        child: Center(
+          child: SizedBox(
+            width: panels?.width ?? 650,
+            child: panels != null
+                ? LayoutBuilder(
+                    builder: (context, box) => _spread(context, panels, box),
+                  )
+                : Column(
+                    children: [
+                      Expanded(
+                        child: LayoutBuilder(builder: (_, box) => _main(box)),
                       ),
-                      child: main,
-                    ),
-                    second: SingleChildScrollView(
-                      key: const PageStorageKey('home_training_panel'),
-                      primary: false,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _exercises(
-                            compact: panels.right < 365,
-                            cardHeight: 254,
-                          ),
-                          Divider(
-                            height: 26,
-                            indent: 16,
-                            endIndent: 16,
-                            color: c.line,
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
-                            child: widget.utilities,
-                          ),
-                        ],
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 6, 20, 11),
+                        child: _start(),
                       ),
-                    ),
+                    ],
                   ),
-                ),
-              ),
+          ),
+        ),
       ),
     );
   }

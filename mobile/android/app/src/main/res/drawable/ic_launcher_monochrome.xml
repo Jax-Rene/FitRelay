@@ -2,7 +2,11 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:pathData="M 30.024,68.500 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 37.274,61.250 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 44.524,54.000 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 44.524,68.500 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 51.774,46.750 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 51.774,61.250 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 59.024,39.500 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 59.024,54.000 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 66.274,32.250 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 66.274,46.750 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z M 73.524,39.500 a 2.226,2.226 0 1,0 4.452,0 a 2.226,2.226 0 1,0 -4.452,0 Z" />
+    android:viewportWidth="392"
+    android:viewportHeight="392">
+    <!-- Centre the 256-unit mark inside Android's 66dp safe circle. -->
+    <group android:translateX="68" android:translateY="68">
+        <path android:fillColor="#FFFFFF" android:pathData="M49,204 L89,94 Q103,55 147,55 H221 L207,94 H145 Q133,94 128,107 L93,204 Z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M138,116 H193 L180,152 H125 Z" />
+    </group>
 </vector>

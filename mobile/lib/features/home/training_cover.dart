@@ -5,6 +5,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../models/workout_plan.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
 import 'today_plan.dart';
 import 'workout_controls.dart';
 
@@ -52,6 +53,7 @@ class TrainingCover extends StatelessWidget {
     required this.onCalendar,
     required this.onAdjust,
     required this.ruler,
+    this.panels,
   });
   final DateTime date;
   final double height;
@@ -62,6 +64,7 @@ class TrainingCover extends StatelessWidget {
   final VoidCallback onCalendar;
   final VoidCallback onAdjust;
   final Widget ruler;
+  final TrainingPanels? panels;
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +74,11 @@ class TrainingCover extends StatelessWidget {
     final dark = context.colors.isDark;
     final top = MediaQuery.paddingOf(context).top;
     final compact = height - top < 288;
+    final wide = panels != null;
+    final inset = wide && height >= 288 ? 31.0 : 21.0;
+    final left = panels?.left;
+    final right = panels?.right;
+    final gap = panels?.gap ?? 0;
     final day = '一二三四五六日'[date.weekday - 1];
     final label = '${date.month} 月 ${date.day} 日 · 周$day';
     final total = plan?.totalSets ?? 0;
@@ -98,28 +106,44 @@ class TrainingCover extends StatelessWidget {
                 child: child,
               ),
               child: Image.asset(
-                'assets/today/cover.webp',
+                wide ? 'assets/today/panorama.webp' : 'assets/today/cover.webp',
                 fit: BoxFit.cover,
                 alignment: const Alignment(0, -.32),
                 excludeFromSemantics: true,
               ),
             ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Color(0xB3000000),
-                    Color(0x09000000),
-                    Color(0x17000000),
-                    Color(0x9D040404),
-                    Color(0xFF070707),
-                  ],
-                  stops: [0, .32, .46, .71, .97],
+            if (wide)
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0x84000000),
+                      Colors.transparent,
+                      Color(0xC4000000),
+                    ],
+                    stops: [0, .43, 1],
+                  ),
+                ),
+              )
+            else
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0xB3000000),
+                      Color(0x09000000),
+                      Color(0x17000000),
+                      Color(0x9D040404),
+                      Color(0xFF070707),
+                    ],
+                    stops: [0, .32, .46, .71, .97],
+                  ),
                 ),
               ),
-            ),
             const DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -132,16 +156,23 @@ class TrainingCover extends StatelessWidget {
             ),
             AnimatedContainer(
               duration: fade,
-              color: Colors.black.withValues(alpha: scrubbing ? .71 : 0),
+              color: Colors.black.withValues(
+                alpha: scrubbing ? (wide ? .57 : .71) : 0,
+              ),
             ),
             Padding(
-              padding: EdgeInsets.fromLTRB(21, top + 3, 18, 0),
+              padding: EdgeInsets.fromLTRB(
+                inset,
+                top + (wide ? 8 : 3),
+                wide ? inset : 18,
+                0,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   AnimatedOpacity(
                     duration: fade,
-                    opacity: scrubbing ? .13 : 1,
+                    opacity: !wide && scrubbing ? .13 : 1,
                     child: Row(
                       children: [
                         Expanded(
@@ -227,145 +258,247 @@ class TrainingCover extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  AnimatedOpacity(
-                    opacity: scrubbing ? 0 : 1,
-                    duration: fade,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          height: compact ? 22 : 26,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Row(
-                              children: [
-                                Transform(
-                                  transform: Matrix4.skewX(-.29),
-                                  child: Row(
-                                    children: [
-                                      for (int i = 0; i < 3; i++)
-                                        const Padding(
-                                          padding: EdgeInsets.only(right: 3),
-                                          child: ColoredBox(
-                                            color: trainingOrange,
-                                            child: SizedBox(
-                                              width: 4,
-                                              height: 13,
+                  Padding(
+                    padding: EdgeInsets.only(right: (right ?? 0) + gap),
+                    child: AnimatedOpacity(
+                      opacity: !wide && scrubbing ? 0 : 1,
+                      duration: fade,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            height: compact ? 22 : 26,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                children: [
+                                  Transform(
+                                    transform: Matrix4.skewX(-.29),
+                                    child: Row(
+                                      children: [
+                                        for (int i = 0; i < 3; i++)
+                                          const Padding(
+                                            padding: EdgeInsets.only(right: 3),
+                                            child: ColoredBox(
+                                              color: trainingOrange,
+                                              child: SizedBox(
+                                                width: 4,
+                                                height: 13,
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 7),
-                                Text(
-                                  heading.title,
-                                  style: white.copyWith(
-                                    fontSize: compact ? 16 : 18,
-                                    letterSpacing: 1,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        SizedBox(height: compact ? 5 : 9),
-                        _Nameplate(
-                          key: ValueKey(heading.headline),
-                          title: heading.headline,
-                          maxHeight: height - top < 235
-                              ? 39
-                              : compact
-                              ? 45
-                              : 63,
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(height: compact ? 5 : 11),
-                  Row(
-                    children: [
-                      GestureDetector(
-                        onTap: onAdjust,
-                        behavior: HitTestBehavior.opaque,
-                        child: SizedBox(
-                          height: 48,
-                          width: minutes > 99 ? 88 : 72,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text.rich(
-                              TextSpan(
-                                children: [
-                                  TextSpan(
-                                    text: '$minutes',
-                                    style: white.copyWith(
-                                      fontSize: 35,
-                                      height: 1.05,
-                                      color: scrubbing
-                                          ? trainingOrange
-                                          : Colors.white,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: -1.1,
+                                      ],
                                     ),
                                   ),
-                                  TextSpan(
-                                    text: ' 分钟',
-                                    style: white.copyWith(fontSize: 12),
+                                  const SizedBox(width: 7),
+                                  Text(
+                                    heading.title,
+                                    style: white.copyWith(
+                                      fontSize: compact ? 16 : 18,
+                                      letterSpacing: 1,
+                                    ),
                                   ),
                                 ],
                               ),
                             ),
                           ),
-                        ),
+                          SizedBox(height: compact ? 5 : 9),
+                          _Nameplate(
+                            key: ValueKey(heading.headline),
+                            title: heading.headline,
+                            maxHeight: wide
+                                ? height * .227
+                                : height - top < 235
+                                ? 39
+                                : compact
+                                ? 45
+                                : 63,
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(child: ruler),
-                      const SizedBox(width: 10),
-                      GestureDetector(
-                        onTap: onAdjust,
+                    ),
+                  ),
+                  SizedBox(
+                    height: wide
+                        ? height * .055
+                        : compact
+                        ? 5
+                        : 11,
+                  ),
+                  Padding(
+                    padding: EdgeInsets.only(right: (right ?? 0) + gap),
+                    child: Row(
+                      children: [
+                        GestureDetector(
+                          onTap: onAdjust,
+                          behavior: HitTestBehavior.opaque,
+                          child: SizedBox(
+                            height: 48,
+                            width: minutes > 99 ? 88 : 72,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: '$minutes',
+                                      style: white.copyWith(
+                                        fontSize: 35,
+                                        height: 1.05,
+                                        color: scrubbing
+                                            ? trainingOrange
+                                            : Colors.white,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: -1.1,
+                                      ),
+                                    ),
+                                    TextSpan(
+                                      text: ' 分钟',
+                                      style: white.copyWith(fontSize: 12),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(child: ruler),
+                        if (!wide) ...[
+                          const SizedBox(width: 10),
+                          GestureDetector(
+                            onTap: onAdjust,
+                            behavior: HitTestBehavior.opaque,
+                            child: SizedBox(
+                              width: 52,
+                              height: 48,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerRight,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Text(
+                                      '$total 组',
+                                      style: white.copyWith(fontSize: 16),
+                                    ),
+                                    Text(
+                                      energy <= 2
+                                          ? '低强度'
+                                          : energy >= 4
+                                          ? '高强度'
+                                          : '中等强度',
+                                      style: white.copyWith(
+                                        color: Colors.white70,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  SizedBox(
+                    height: wide
+                        ? height * .057
+                        : compact
+                        ? 31
+                        : 36,
+                  ),
+                ],
+              ),
+            ),
+            if (left != null && plan != null)
+              Positioned(
+                left: left + gap + inset,
+                right: inset,
+                bottom: height * .057,
+                child: IgnorePointer(
+                  ignoring: scrubbing,
+                  child: AnimatedOpacity(
+                    duration: fade,
+                    opacity: scrubbing ? 0 : 1,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
+                        onTap: onAdjust,
                         child: SizedBox(
-                          width: 52,
                           height: 48,
                           child: FittedBox(
-                            fit: BoxFit.scaleDown,
                             alignment: Alignment.centerRight,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
+                            fit: BoxFit.scaleDown,
+                            child: Row(
                               children: [
-                                Text(
-                                  '$total 组',
-                                  style: white.copyWith(fontSize: 16),
-                                ),
+                                for (final pair in [
+                                  ('${plan!.exercises.length}', '动作'),
+                                  ('$total', '组'),
+                                ]) ...[
+                                  Text(
+                                    pair.$1,
+                                    style: white.copyWith(
+                                      fontSize: 28,
+                                      height: 1,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    pair.$2,
+                                    style: white.copyWith(fontSize: 13),
+                                  ),
+                                  const SizedBox(width: 18),
+                                ],
+                                for (int j = 0; j < 3; j++)
+                                  Container(
+                                    height: 8.0 + 5 * j,
+                                    width: 4,
+                                    margin: EdgeInsets.only(
+                                      right: 3,
+                                      top: 10.0 - 5 * j,
+                                    ),
+                                    color:
+                                        j == 0 ||
+                                            (j == 1 && energy > 2) ||
+                                            energy >= 4
+                                        ? trainingOrange
+                                        : Colors.white38,
+                                  ),
+                                const SizedBox(width: 5),
                                 Text(
                                   energy <= 2
                                       ? '低强度'
                                       : energy >= 4
                                       ? '高强度'
                                       : '中等强度',
-                                  style: white.copyWith(
-                                    color: Colors.white70,
-                                    fontSize: 11.5,
-                                  ),
+                                  style: white.copyWith(fontSize: 13),
                                 ),
                               ],
                             ),
                           ),
                         ),
                       ),
-                    ],
+                    ),
                   ),
-                  SizedBox(height: compact ? 31 : 36),
-                ],
+                ),
               ),
-            ),
-            if (plan case final current?)
+            if (plan case final current? when current.exercises.isNotEmpty)
               Positioned(
-                left: 21,
-                right: 21,
-                top: top + (compact ? 2 : 36),
-                bottom: 90,
+                left: (left ?? 0) + gap + inset,
+                right: inset,
+                top:
+                    top +
+                    (wide
+                        ? 56
+                        : compact
+                        ? 2
+                        : 36),
+                bottom: wide ? 20 : 90,
                 child: IgnorePointer(
                   child: AnimatedSlide(
                     offset: Offset(0, scrubbing ? 0 : .07),

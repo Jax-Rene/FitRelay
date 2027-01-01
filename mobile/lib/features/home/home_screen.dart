@@ -157,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final active = TickerMode.valuesOf(context).enabled;
     if (active && !_warmingImages) {
       _warmingImages = true;
-      for (final asset in const ['cover', 'studio', 'kimo']) {
+      for (final asset in const ['cover', 'panorama', 'studio', 'kimo']) {
         unawaited(
           precacheImage(AssetImage('assets/today/$asset.webp'), context),
         );
@@ -999,7 +999,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _generate([ParsedCheckIn? input]) async {
-    if (_loading) return;
+    if (_loading ||
+        _launchingCoursePack ||
+        !_tabActive ||
+        AccountPreferences.isTransitioning ||
+        _accountEpoch != AccountPreferences.currentEpoch) {
+      return;
+    }
     final minimized = _currentMinimizedSession;
     if (minimized != null || _currentPersistedActiveSession != null) {
       _showActiveWorkoutGuardNotice(isMinimized: minimized != null);
@@ -1016,7 +1022,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final cloudHealthEnabled = await _store.loadHealthCloudSharingEnabled();
       if (!mounted) return;
-      if (epoch != AccountPreferences.currentEpoch) {
+      if (epoch != AccountPreferences.currentEpoch ||
+          !_tabActive ||
+          ModalRoute.isCurrentOf(context) != true) {
         setState(() => _loading = false);
         return;
       }
@@ -1024,6 +1032,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final result = await showPlanThinkingSheet(
         context,
         minutes: snapshot.availableMinutes,
+        requestText: input?.rawText,
         energyLevel: snapshot.energyLevel,
         healthSnapshot: cloudHealthEnabled ? authorizedHealth : null,
         recentWorkoutCount: recentWorkoutCount,
@@ -1370,6 +1379,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             child: ColoredBox(color: c.background, child: hero),
           )
         : hero;
+    final libraryEntry = <Widget>[
+      const SizedBox(height: 18),
+      // Exercise Library single clean row
+      InkWell(
+        onTap: () => Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => ExerciseLibraryScreen(store: _store),
+          ),
+        ),
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          decoration: BoxDecoration(
+            color: c.panel,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(color: c.line),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.menu_book_outlined, size: 20, color: c.muted),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '动作库',
+                      style: TextStyle(
+                        color: c.text,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      '${exerciseCatalog.length} 个动作演示与个人重量记忆',
+                      style: TextStyle(
+                        color: c.muted,
+                        fontSize: 12,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, color: c.muted),
+            ],
+          ),
+        ),
+      ),
+    ];
     final utilities = <Widget>[
       // Quick course packs row
       Row(
@@ -1477,55 +1537,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           },
         ),
 
-      const SizedBox(height: 18),
-      // Exercise Library single clean row
-      InkWell(
-        onTap: () => Navigator.of(context).push<void>(
-          MaterialPageRoute(
-            builder: (_) => ExerciseLibraryScreen(store: _store),
-          ),
-        ),
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-          decoration: BoxDecoration(
-            color: c.panel,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(color: c.line),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.menu_book_outlined, size: 20, color: c.muted),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '动作库',
-                      style: TextStyle(
-                        color: c.text,
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      '${exerciseCatalog.length} 个动作演示与个人重量记忆',
-                      style: TextStyle(
-                        color: c.muted,
-                        fontSize: 12,
-                        fontFeatures: AppTextStyles.tabular,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right_rounded, color: c.muted),
-            ],
-          ),
-        ),
-      ),
+      if (!split) ...libraryEntry,
 
       if (latest != null && !hasTodayRecord) ...[
         const SizedBox(height: 18),
@@ -1815,6 +1827,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 '需留意的部位：$limitation。',
                 style: TextStyle(color: c.textSecondary),
               ),
+            if (split) ...libraryEntry,
             if (companion.greeting.isNotEmpty) ...[
               const SizedBox(height: 12),
               if (companion.tag.isNotEmpty)
@@ -1859,22 +1872,153 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ...utilities,
                 ],
               )
-            : Builder(
-                builder: (context) => panels.layout(
-                  context,
-                  key: const ValueKey('home_wide_layout'),
-                  first: ListView(
-                    primary: false,
-                    padding: const EdgeInsets.fromLTRB(12, 18, 12, 26),
-                    children: current,
-                  ),
-                  second: ListView(
-                    primary: false,
-                    padding: const EdgeInsets.fromLTRB(12, 18, 12, 26),
-                    children: utilities,
-                  ),
+            : SingleChildScrollView(
+                key: const ValueKey('home_wide_layout'),
+                padding: const EdgeInsets.fromLTRB(0, 18, 0, 32),
+                child: Column(
+                  children: [
+                    panels.layout(
+                      context,
+                      alignment: CrossAxisAlignment.center,
+                      first: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: current,
+                        ),
+                      ),
+                      second: _sessionPortrait(c, activeSession, todayRecord),
+                    ),
+                    const SizedBox(height: 26),
+                    SizedBox(
+                      width: panels.width - 24,
+                      child: Divider(height: 1, color: c.line),
+                    ),
+                    panels.layout(
+                      context,
+                      alignment: CrossAxisAlignment.start,
+                      first: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: libraryEntry,
+                        ),
+                      ),
+                      second: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: utilities,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
+      ),
+    );
+  }
+
+  // One photo from the current session. Only show a completed exercise
+  // when we have a log for it, including after an early finish.
+  Widget _sessionPortrait(
+    AppPalette c,
+    ActiveWorkoutSession? session,
+    WorkoutRecord? record,
+  ) {
+    final moves = session?.plan.exercises;
+    final index = session?.currentExerciseIndex;
+    final current = moves != null && index != null && moves.isNotEmpty
+        ? moves[index.clamp(0, moves.length - 1)]
+        : null;
+    final last = record?.setLogs.lastOrNull;
+    final slug = current?.slug ?? last?.exerciseSlug;
+    final asset = slug == null ? null : exerciseCoverAsset(slug);
+    final name = slug == null
+        ? (record?.planTitle ?? '今日训练')
+        : exerciseDisplayName(
+            slug,
+            fallbackName: current?.name ?? last?.exerciseName ?? '',
+          );
+    final label = current != null
+        ? '当前动作'
+        : last != null
+        ? '最后完成'
+        : '训练回顾';
+    final total = moves?.fold<int>(0, (n, e) => n + e.sets) ?? 0;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: LayoutBuilder(
+        builder: (context, box) => ClipRRect(
+          key: const ValueKey('home_session_portrait'),
+          borderRadius: BorderRadius.circular(20),
+          child: SizedBox(
+            height: (box.maxWidth * .81).clamp(245.0, 350.0),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Image.asset(
+                  asset ?? 'assets/today/panorama.webp',
+                  fit: BoxFit.cover,
+                  alignment: const Alignment(.25, -.35),
+                  excludeFromSemantics: true,
+                ),
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.transparent, Colors.black87],
+                      stops: [.28, 1],
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Text(
+                        label,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        name,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 2,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 22,
+                          height: 1.2,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      if (total > 0 && session != null) ...[
+                        const SizedBox(height: 16),
+                        LinearProgressIndicator(
+                          value: (session.completedSets / total).clamp(
+                            0.0,
+                            1.0,
+                          ),
+                          color: c.accent,
+                          backgroundColor: Colors.white24,
+                          borderRadius: BorderRadius.circular(8),
+                          semanticsLabel: '整场完成进度',
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

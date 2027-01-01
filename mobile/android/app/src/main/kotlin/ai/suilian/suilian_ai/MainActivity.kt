@@ -785,7 +785,8 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Throwable) {
                         break
                     }
-                    if (read <= 0) continue
+                    if (read < 0) break
+                    if (read == 0) continue
                     val slice = readBuf.copyOf(read)
                     synchronized(output) {
                         if (output.size() + read <= maxPcmBytes) {
@@ -795,6 +796,9 @@ class MainActivity : FlutterActivity() {
                     val level = computeNormalizedRms(slice)
                     val pcmB64 = Base64.encodeToString(slice, Base64.NO_WRAP)
                     mainHandler.post {
+                        // A queued event may belong to a previous hold. Any
+                        // final read is still present in that hold's WAV.
+                        if (audioRecord !== recorder) return@post
                         voiceEventSink?.success(
                             mapOf(
                                 "event" to "chunk",
@@ -1157,6 +1161,11 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun cleanupRecorder() {
+        // A press may end while the system microphone permission sheet is
+        // open. Consume that request now so a late grant cannot start capture.
+        val pending = pendingRecordStartResult
+        pendingRecordStartResult = null
+        pending?.error("CANCELLED", "已取消语音输入", null)
         isRecording = false
         val recorder = audioRecord
         val thread = recordingThread
@@ -1354,6 +1363,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         isInForeground = false
+        if (isRecording) cleanupRecorder()
         super.onPause()
     }
 

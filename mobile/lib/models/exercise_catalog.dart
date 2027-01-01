@@ -452,6 +452,19 @@ final _exercisesBySlug = {
 ExerciseCatalogEntry? catalogEntryForSlug(String slug) =>
     _exercisesBySlug[slug];
 
+final _alternateSlugs = {
+  ..._canonicalDetailAliasSlugs,
+  for (final entry in _canonicalDetailAliasSlugs.entries)
+    entry.value: entry.key,
+};
+
+/// A preference set in the library also applies to a historical plan slug.
+bool containsExerciseSlug(Set<String> slugs, String slug) {
+  if (slugs.isEmpty) return false;
+  final alias = _alternateSlugs[slug];
+  return slugs.contains(slug) || (alias != null && slugs.contains(alias));
+}
+
 /// Stable identity shared by legacy plan slugs and their catalog aliases.
 String exerciseSourceId(String slug) =>
     catalogEntryForSlug(_canonicalDetailAliasSlugs[slug] ?? slug)?.sourceId ??
@@ -815,7 +828,7 @@ bool isExerciseBlocked(
   Set<String> avoidedMuscles = const {},
   Set<String> dislikedSlugs = const {},
 }) {
-  if (dislikedSlugs.contains(exercise.slug)) return true;
+  if (containsExerciseSlug(dislikedSlugs, exercise.slug)) return true;
   if (avoidedMuscles.contains(exercise.primaryMuscle)) return true;
   if (blockedTags.isEmpty) return false;
   final tags = {
@@ -880,7 +893,7 @@ List<String> selectCandidateExerciseSlugs({
 
   bool isAllowed(String slug, ExerciseCatalogEntry? entry) {
     if (homeOnly && !isHomeBodyweightExerciseSlug(slug)) return false;
-    if (dislikedSlugs.contains(slug)) return false;
+    if (containsExerciseSlug(dislikedSlugs, slug)) return false;
     if (avoidRunning && containsRunningWord(slug)) return false;
     final muscle = isCardioExercise(slug) ? '有氧' : muscleForExercise(slug);
     if (avoidedMuscles.contains(muscle)) return false;
@@ -892,15 +905,13 @@ List<String> selectCandidateExerciseSlugs({
   }
 
   final selected = <String>[];
+  // A historical slug and its library entry represent the same movement.
+  // Preserve the preferred spelling so recorded weights still resolve.
   final seen = <String>{};
   void addSlug(String slug) {
-    if (selected.length >= clampedMax ||
-        seen.contains(slug) ||
-        dislikedSlugs.contains(slug)) {
-      return;
+    if (selected.length < clampedMax && seen.add(exerciseSourceId(slug))) {
+      selected.add(slug);
     }
-    seen.add(slug);
-    selected.add(slug);
   }
 
   // Prioritize the user's real frequent exercises first if safe and not disliked.

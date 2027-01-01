@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/workout_plan.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
 import '../../widgets/exercise_cover.dart';
 import 'today_plan.dart';
 import 'workout_controls.dart';
@@ -17,11 +18,11 @@ class TrainingGallery extends StatefulWidget {
     required this.compact,
     required this.onOpen,
     required this.changed,
-    this.grid = false,
+    this.panels,
   });
   final WorkoutPlan plan;
   final bool list;
-  final bool grid;
+  final TrainingPanels? panels;
   final double cardHeight;
   final bool compact;
   final ValueChanged<int> onOpen;
@@ -114,6 +115,79 @@ class _TrainingGalleryState extends State<TrainingGallery> {
     final c = context.colors;
     final count = widget.plan.exercises.length;
     final reduced = MediaQuery.disableAnimationsOf(context);
+    if (widget.panels case final panels?) {
+      const gap = 12.0;
+      final left = panels.left - 15;
+      final right = panels.right - 15;
+      final list = widget.list;
+      int capacity(double width) =>
+          list ? 1 : ((width + gap) / 130).floor().clamp(1, 6);
+      final columns = list
+          ? 2
+          : panels.hinged
+          ? capacity(left) + capacity(right)
+          : capacity(panels.width - 30);
+      final rows = <Widget>[];
+      // Balance short final rows and keep a physical hinge in a gutter.
+      for (int start = 0; start < count;) {
+        final remaining = count - start;
+        final n = (remaining / (remaining / columns).ceil()).ceil();
+        final split = panels.hinged || list;
+        final before = !split
+            ? n
+            : n == 1
+            ? 1
+            : (n * left / (left + right))
+                  .round()
+                  .clamp(
+                    math.max(1, n - capacity(right)),
+                    math.min(n - 1, capacity(left)),
+                  )
+                  .toInt();
+        Widget group(int first, int length) => Row(
+          crossAxisAlignment: list
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.stretch,
+          children: [
+            for (int j = 0; j < length; j++) ...[
+              if (j > 0) const SizedBox(width: gap),
+              Expanded(child: _tile(first + j)),
+            ],
+          ],
+        );
+        final w = (panels.width - 30 - (n - 1) * gap) / n;
+        if (start > 0) {
+          rows.add(
+            list
+                ? Divider(height: 1, color: c.line)
+                : const SizedBox(height: gap),
+          );
+        }
+        rows.add(
+          SizedBox(
+            height: list ? null : (w * 1.18).clamp(150.0, widget.cardHeight),
+            child: split
+                ? Row(
+                    crossAxisAlignment: list
+                        ? CrossAxisAlignment.start
+                        : CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(width: left, child: group(start, before)),
+                      SizedBox(width: panels.gap),
+                      Expanded(child: group(start + before, n - before)),
+                    ],
+                  )
+                : group(start, n),
+          ),
+        );
+        start += n;
+      }
+      return Column(
+        key: ValueKey(list ? 'home_exercise_list' : 'home_exercise_grid'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: rows,
+      );
+    }
     if (widget.list) {
       return Column(
         key: const ValueKey('home_exercise_list'),
@@ -123,53 +197,6 @@ class _TrainingGalleryState extends State<TrainingGallery> {
             _tile(i),
           ],
         ],
-      );
-    }
-    if (widget.grid) {
-      return LayoutBuilder(
-        builder: (context, bounds) {
-          const gap = 12.0;
-          final columns = bounds.maxWidth >= 525 && count != 4 ? 3 : 2;
-          final width = (bounds.maxWidth - (columns - 1) * gap) / columns;
-          final height = (width * 1.14).clamp(154.0, widget.cardHeight);
-          // Use a wide lead photo for an odd pair, then balance the final
-          // row so there are no empty slots when the plan changes length.
-          final lead = count % columns == 1;
-          final start = lead ? 1 : 0;
-          return Column(
-            key: const ValueKey('home_exercise_grid'),
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (lead)
-                SizedBox(
-                  height: (bounds.maxWidth * .52).clamp(
-                    156.0,
-                    widget.cardHeight,
-                  ),
-                  child: _tile(0),
-                ),
-              for (var i = start; i < count; i += columns) ...[
-                if (i > 0) const SizedBox(height: gap),
-                SizedBox(
-                  height: height,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (
-                        var j = i;
-                        j < math.min(count, i + columns);
-                        j++
-                      ) ...[
-                        if (j > i) const SizedBox(width: gap),
-                        Expanded(child: _tile(j)),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          );
-        },
       );
     }
     return Column(

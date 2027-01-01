@@ -339,16 +339,12 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         constraintAvoidsCardio ||
         (preferenceAvoidsCardio && !explicitCardio);
     final pullDay =
-        interactive &&
         checkin.wantedFocus.contains('back') &&
         checkin.wantedFocus.every(
           const {'back', 'arms', 'biceps', 'cardio'}.contains,
         ) &&
         !checkin.avoidedFocus.contains('back') &&
         !isHomeTrainingEnvironment(context.profile.defaultEnvironment);
-    final wantsCardio =
-        !avoidCardio && (explicitCardio || !pullDay && minutes >= 50);
-
     final sessionAvoidedFocus = normalizeSessionAvoidedFocus([
       ...checkin.avoidedFocus,
       if (sessionAvoidCardio) 'cardio',
@@ -415,6 +411,14 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       return bScore.compareTo(aScore);
     });
 
+    // Keep a specific check-in focused when the cloud cannot plan it.
+    // Rotate through the requested muscles, always picking a new safe movement.
+    final focus = checkin.wantedFocus.contains('full_body')
+        ? const <String>[]
+        : candidateMuscles.where(wantedMuscles.contains).toList();
+    final wantsCardio =
+        !avoidCardio && (explicitCardio || focus.isEmpty && minutes >= 50);
+
     // Consolidate onto fewer distinct stations/machines with 4 sets per strength exercise.
     final strengthTargetCount = pullDay
         ? (minutes <= 25
@@ -440,11 +444,15 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final targets = pullDay
         ? [
             for (var i = 0; i < strengthTargetCount; i++)
-              if (i == strengthTargetCount - 1 &&
-                  !avoidedMuscles.contains('二头'))
+              if (i == strengthTargetCount - 1 && focus.contains('二头'))
                 '二头'
               else
                 '背部',
+          ]
+        : focus.isNotEmpty
+        ? [
+            for (var i = 0; i < strengthTargetCount; i++)
+              focus[i % focus.length],
           ]
         : candidateMuscles;
     // Spread the budget across stations before trimming for actual rest
@@ -490,7 +498,8 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           targetSets ~/ strengthTargetCount +
           (chosen.length < targetSets % strengthTargetCount ? 1 : 0);
       final baseSets =
-          (preset?.sets ?? (interactive ? distributed : defaultStrengthSets))
+          (preset?.sets ??
+                  (interactive || pullDay ? distributed : defaultStrengthSets))
               .clamp(1, 8);
       final cap = context.capabilities[pick.slug];
       final loadInfo = preset?.loadKg != null
@@ -531,7 +540,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       );
     }
 
-    if (chosen.isEmpty && !pullDay) {
+    if (chosen.isEmpty && focus.isEmpty && !pullDay) {
       for (final muscle in candidateMuscles) {
         final fallback = _pickSafeExercise(
           muscle: muscle,
@@ -579,7 +588,10 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       String cardioName = '跑步机快走';
       String cardioCue = '保持能够说完整句子的坡度快走强度。';
       if (!homeOnly &&
-          !context.dislikedSlugs.contains('incline_treadmill_walk') &&
+          !containsExerciseSlug(
+            context.dislikedSlugs,
+            'incline_treadmill_walk',
+          ) &&
           blockedTags
               .intersection(riskTagsForSlug('incline_treadmill_walk'))
               .isEmpty) {
@@ -588,7 +600,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         final altCardio = exerciseCatalog.where(
           (entry) =>
               entry.category == ExerciseCategory.cardio &&
-              !context.dislikedSlugs.contains(entry.slug) &&
+              !containsExerciseSlug(context.dislikedSlugs, entry.slug) &&
               (!homeOnly || isHomeBodyweightExerciseSlug(entry.slug)) &&
               !(avoidRunning && isRunningCatalogEntry(entry)) &&
               blockedTags.intersection(riskTagsForEntry(entry)).isEmpty,
@@ -735,8 +747,16 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
 
     final hasCardio = chosen.any((e) => e.isCardio);
     final hasStrength = chosen.any((e) => !e.isCardio);
-    final title = pullDay
-        ? (chosen.any((e) => e.primaryMuscle == '二头') ? '背部与二头' : '背部专项')
+    final trained = chosen
+        .where((e) => !e.isCardio)
+        .map((e) => e.primaryMuscle)
+        .toSet();
+    final title =
+        focus.isNotEmpty &&
+            trained.isNotEmpty &&
+            trained.length <= 2 &&
+            !hasCardio
+        ? (trained.length == 1 ? '${trained.single}专项' : trained.join('与'))
         : detrained
         ? '恢复型全身训练'
         : minutes <= 30
@@ -1464,9 +1484,13 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final blockedTags = normalizeAreaToRiskTags(constraints);
     final currentEntry = catalogEntryForSlug(current.slug);
 
+    final excludedIds = {
+      exerciseSourceId(current.slug),
+      ...excludeSlugs.map(exerciseSourceId),
+    };
     final pool = exerciseCatalog.where((entry) {
       if (homeOnly && !isHomeBodyweightExerciseSlug(entry.slug)) return false;
-      if (excludeSlugs.contains(entry.slug) || entry.slug == current.slug) {
+      if (excludedIds.contains(entry.sourceId)) {
         return false;
       }
       if (avoidRunning && isRunningCatalogEntry(entry)) return false;
@@ -1527,13 +1551,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     required Set<String> excludeSlugs,
     Set<String> frequentSlugs = const {},
   }) {
-    final excludedIds = preferred.isEmpty
-        ? const <String>{}
-        : excludeSlugs.map(exerciseSourceId).toSet();
+    final excludedIds = excludeSlugs.map(exerciseSourceId).toSet();
     bool excluded(String slug) =>
-        excludeSlugs.contains(slug) ||
-        (excludedIds.isNotEmpty &&
-            excludedIds.contains(exerciseSourceId(slug))) ||
+        excludedIds.contains(exerciseSourceId(slug)) ||
         (homeOnly && !isHomeBodyweightExerciseSlug(slug));
     if (muscle == '有氧') {
       final cardioCandidates = exerciseCatalog

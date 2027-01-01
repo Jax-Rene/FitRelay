@@ -3,13 +3,18 @@ import 'dart:ui' show DisplayFeatureType, DisplayFeatureState;
 
 import 'package:flutter/material.dart';
 
-/// Real folding features may be off centre or have zero width. Ignore
-/// notches, rounded corners, and a flat horizontal crease on a continuous panel.
+/// A fully open, flexible display can still report a fold line. It does
+/// not occlude content. Only reserve space for a hinge or a bent display.
 Rect? _crease(MediaQueryData data, {required bool vertical}) {
   for (final feature in data.displayFeatures) {
     final r = feature.bounds;
     if (feature.type != DisplayFeatureType.hinge &&
         feature.type != DisplayFeatureType.fold) {
+      continue;
+    }
+    if (feature.type == DisplayFeatureType.fold &&
+        feature.state != DisplayFeatureState.postureHalfOpened &&
+        (vertical ? r.width : r.height) == 0) {
       continue;
     }
     if (vertical &&
@@ -88,14 +93,15 @@ class TrainingViewport extends StatelessWidget {
   }
 }
 
-/// Measured before SafeArea, laid out inside it. Keep independent scrolling
-/// and all controls off the hinge, even with asymmetric system insets.
+/// Measure inside the system insets. A spread can share a single canvas
+/// while putting controls on either side of a physical hinge.
 class TrainingPanels {
   const TrainingPanels._(this.left, this.gap, this.right, this.hinged);
   final double left;
   final double gap;
   final double right;
   final bool hinged;
+  double get width => left + gap + right;
 
   static TrainingPanels? resolve(BuildContext context, double viewportWidth) {
     final data = MediaQuery.of(context);
@@ -110,10 +116,10 @@ class TrainingPanels {
       return null;
     }
     final largeText = data.textScaler.scale(14) > 19;
-    if (width < (largeText ? 820 : 660)) return null;
+    if (width < (largeText ? 820 : 600)) return null;
     final gutter = width >= 960 ? 28.0 : 16.0;
     final inner = math.min(1240.0, width - (width >= 880 ? 48 : 24)) - gutter;
-    final left = (inner * .47).clamp(304.0, 540.0);
+    final left = (inner * .47).clamp(270.0, 540.0);
     return TrainingPanels._(left, gutter, inner - left, false);
   }
 
@@ -122,6 +128,7 @@ class TrainingPanels {
     Key? key,
     required Widget first,
     required Widget second,
+    CrossAxisAlignment alignment = CrossAxisAlignment.stretch,
   }) {
     final media = MediaQuery.of(context);
     Widget pane(double width, Widget child) => SizedBox(
@@ -137,7 +144,7 @@ class TrainingPanels {
     return Row(
       key: key,
       mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: alignment,
       children: [
         pane(left, first),
         SizedBox(width: gap),
@@ -145,4 +152,17 @@ class TrainingPanels {
       ],
     );
   }
+}
+
+/// Constrain the form itself, even in split-screen or a resized desktop window.
+class TrainingFormArea extends StatelessWidget {
+  const TrainingFormArea({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Center(
+      child: SizedBox(width: 618, height: double.infinity, child: child),
+    ),
+  );
 }

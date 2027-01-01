@@ -6,6 +6,7 @@ import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../services/voice_input_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
@@ -108,7 +109,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
+      body: TrainingFormArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 16, 24, 22),
           child: Column(
@@ -762,34 +763,37 @@ class _ScaleInstrument extends StatelessWidget {
     ),
     child: Column(
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
-          children: [
-            AnimatedValueText(
-              '$value',
-              slideOffset: 4.0,
-              duration: const Duration(milliseconds: 140),
-              style: TextStyle(
-                fontSize: 58,
-                height: 1.0,
-                fontWeight: FontWeight.w800,
-                color: context.colors.text,
-                letterSpacing: -1.8,
-                fontFeatures: AppTextStyles.tabular,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              AnimatedValueText(
+                '$value',
+                slideOffset: 4.0,
+                duration: const Duration(milliseconds: 140),
+                style: TextStyle(
+                  fontSize: 58,
+                  height: 1.0,
+                  fontWeight: FontWeight.w800,
+                  color: context.colors.text,
+                  letterSpacing: -1.8,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              unit,
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: context.colors.muted,
+              const SizedBox(width: 8),
+              Text(
+                unit,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: context.colors.muted,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         const SizedBox(height: 22),
         TactileScaleRuler(
@@ -808,9 +812,12 @@ class _ScaleInstrument extends StatelessWidget {
               onTap: () => onChanged((value - 1).clamp(min, max)),
             ),
             const SizedBox(width: 20),
-            Text(
-              '左右拖动标尺微调',
-              style: TextStyle(color: context.colors.muted, fontSize: 12),
+            Flexible(
+              child: Text(
+                '左右拖动标尺微调',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: context.colors.muted, fontSize: 12),
+              ),
             ),
             const SizedBox(width: 20),
             _StepButton(

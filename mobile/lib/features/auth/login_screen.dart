@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
+import '../../widgets/adaptive_layout.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/motion_widgets.dart';
 
@@ -13,8 +14,10 @@ String normalizeLoginErrorMessage(Object error) {
   if (message.isEmpty) {
     return '访问密钥验证失败，请重试';
   }
-  final hasApiKey = RegExp(r'api[\s_-]*key', caseSensitive: false)
-      .hasMatch(message);
+  final hasApiKey = RegExp(
+    r'api[\s_-]*key',
+    caseSensitive: false,
+  ).hasMatch(message);
   if (hasApiKey) {
     message = message.replaceAll(
       RegExp(r'api[\s_-]*key', caseSensitive: false),
@@ -30,9 +33,7 @@ String normalizeLoginErrorMessage(Object error) {
       (match) => '访问密钥${match.group(1)}',
     );
     if (RegExp(r'invalid', caseSensitive: false).hasMatch(message) &&
-        !RegExp(r'[\u4e00-\u9fff]').hasMatch(
-          message.replaceAll('访问密钥', ''),
-        )) {
+        !RegExp(r'[\u4e00-\u9fff]').hasMatch(message.replaceAll('访问密钥', ''))) {
       return '访问密钥无效';
     }
   }
@@ -94,17 +95,17 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final minHeight =
-        MediaQuery.of(context).size.height -
-        MediaQuery.of(context).padding.vertical -
-        48;
+    final media = MediaQuery.of(context);
+    final minHeight = media.size.height - media.padding.vertical - 48;
 
     return Scaffold(
-      body: SafeArea(
+      body: TrainingFormArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 28, 24, 28),
           child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: minHeight > 0 ? minHeight : 0),
+            constraints: BoxConstraints(
+              minHeight: minHeight > 0 ? minHeight : 0,
+            ),
             child: IntrinsicHeight(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

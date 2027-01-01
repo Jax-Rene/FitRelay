@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
@@ -7,6 +9,32 @@ class RecordedAudio {
 
   final String audioBase64;
   final String mimeType;
+
+  /// Both native implementations wrap 16 kHz mono PCM in a 44-byte WAV
+  /// header. Only append a short, verified suffix to the live transcription.
+  /// A gap or any other audio format must use the full-file endpoint.
+  Uint8List? remainingPcm(Uint8List sent) {
+    if (mimeType != 'audio/wav' || sent.isEmpty) return null;
+    final Uint8List wav;
+    try {
+      wav = base64Decode(audioBase64);
+    } on FormatException {
+      return null;
+    }
+    final end = 44 + sent.length;
+    if (wav.length < end || wav.length - end > 16000) return null;
+    final header = ByteData.sublistView(wav);
+    if (header.getUint32(0) != 0x52494646 || // RIFF
+        header.getUint32(8) != 0x57415645 || // WAVE
+        header.getUint32(36) != 0x64617461 || // data
+        header.getUint32(40, Endian.little) != wav.length - 44) {
+      return null;
+    }
+    for (var i = 0; i < sent.length; i++) {
+      if (sent[i] != wav[i + 44]) return null;
+    }
+    return Uint8List.sublistView(wav, end);
+  }
 }
 
 class VoiceAudioChunk {
@@ -62,10 +90,7 @@ class MethodChannelVoiceInputService implements VoiceInputService {
     try {
       await _channel.invokeMethod<bool>('startStreamingRecording');
     } on MissingPluginException {
-      throw const VoiceInputException(
-        '当前环境不支持录音，请改用文字输入。',
-        unavailable: true,
-      );
+      throw const VoiceInputException('当前环境不支持录音，请改用文字输入。', unavailable: true);
     } on PlatformException catch (error) {
       throw VoiceInputException(
         error.message ?? '无法启动录音，请检查麦克风权限。',
@@ -87,10 +112,7 @@ class MethodChannelVoiceInputService implements VoiceInputService {
       }
       return RecordedAudio(audioBase64: base64, mimeType: mimeType);
     } on MissingPluginException {
-      throw const VoiceInputException(
-        '当前环境不支持录音，请改用文字输入。',
-        unavailable: true,
-      );
+      throw const VoiceInputException('当前环境不支持录音，请改用文字输入。', unavailable: true);
     } on PlatformException catch (error) {
       throw VoiceInputException(error.message ?? '录音结束失败，请重试。');
     }

@@ -1859,7 +1859,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       final ex = plan.exercises[i];
       if (skip != null && skip(i, ex)) continue;
       checkedExercises.add(ex);
-      if (dislikedSlugs.contains(ex.slug)) return 'disliked';
+      if (containsExerciseSlug(dislikedSlugs, ex.slug)) return 'disliked';
       if ((avoidRunning && isRunningExercise(ex)) ||
           isExerciseBlocked(
             ex,
