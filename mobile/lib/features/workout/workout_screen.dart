@@ -13,7 +13,6 @@ import '../../models/workout_record.dart';
 import '../../services/account_preferences.dart';
 import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
-import '../../services/cdn_media.dart';
 import '../../services/deep_core.dart';
 import '../../services/device_service.dart';
 import '../../services/local_planner.dart';
@@ -1983,22 +1982,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               borderRadius: BorderRadius.circular(8),
                               child: ColoredBox(
                                 color: Colors.white,
-                                child: Image(
-                                  image: exerciseImageProvider(
+                                child: SizedBox.square(
+                                  dimension: 44,
+                                  child: ExercisePhoto(
                                     cand.entry.coverAsset,
                                     cacheWidth: 132,
-                                  ),
-                                  width: 44,
-                                  height: 44,
-                                  fit: BoxFit.cover,
-                                  gaplessPlayback: true,
-                                  errorBuilder: (_, _, _) => const SizedBox(
-                                    width: 44,
-                                    height: 44,
-                                    child: Icon(
-                                      Icons.fitness_center_rounded,
-                                      size: 20,
-                                    ),
                                   ),
                                 ),
                               ),

@@ -46,22 +46,55 @@ class ExerciseCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final asset = exerciseCoverAsset(exercise.slug);
-    if (asset != null) {
-      return Image(
-        image: exerciseImageProvider(asset),
-        key: ValueKey(asset),
-        fit: BoxFit.cover,
-        alignment: const Alignment(0, -.4),
-        excludeFromSemantics: true,
-        filterQuality: FilterQuality.medium,
-        gaplessPlayback: true,
-        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded || frame != null) return child;
-          return _fallbackTile();
-        },
-        errorBuilder: (_, _, _) => _fallbackTile(),
-      );
-    }
-    return _fallbackTile();
+    return asset == null
+        ? _fallbackTile()
+        : ExercisePhoto(asset, alignment: const Alignment(0, -.4));
+  }
+}
+
+/// Both resolutions show the same movement, even on the first offline launch.
+/// Keep the preview out of the CDN cache so a failed request can be retried.
+class ExercisePhoto extends StatelessWidget {
+  const ExercisePhoto(
+    this.path, {
+    super.key,
+    this.alignment = Alignment.center,
+    this.semanticLabel,
+    this.cacheWidth,
+  });
+
+  final String path;
+  final Alignment alignment;
+  final String? semanticLabel;
+  final int? cacheWidth;
+
+  String get previewPath {
+    assert(path.startsWith('assets/exercise_covers/'));
+    return 'assets/cover_previews/${path.split('/').last}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = Image.asset(
+      previewPath,
+      fit: BoxFit.cover,
+      alignment: alignment,
+      excludeFromSemantics: true,
+      filterQuality: FilterQuality.medium,
+    );
+    return Image(
+      key: ValueKey(path),
+      image: exerciseImageProvider(path, cacheWidth: cacheWidth),
+      fit: BoxFit.cover,
+      alignment: alignment,
+      excludeFromSemantics: semanticLabel == null,
+      semanticLabel: semanticLabel,
+      filterQuality: FilterQuality.medium,
+      frameBuilder: (context, child, frame, loaded) =>
+          loaded || frame != null ? child : preview,
+      errorBuilder: (_, _, _) => semanticLabel == null
+          ? preview
+          : Semantics(image: true, label: semanticLabel, child: preview),
+    );
   }
 }

@@ -16,6 +16,7 @@ import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/adaptive_layout.dart';
 import '../../widgets/editorial_widgets.dart';
+import '../../widgets/exercise_cover.dart';
 import '../../widgets/instrument_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/muscle_body_map.dart';
@@ -1455,7 +1456,6 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                 semanticLabel: '$displayName动作演示',
                 cacheWidth: null,
                 fit: BoxFit.contain,
-                compact: false,
                 excludeFromSemantics: true,
               ),
             ),
@@ -1502,7 +1502,6 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
                 semanticLabel: '$displayName$_poseLabel',
                 cacheWidth: _cacheWidth,
                 fit: BoxFit.contain,
-                compact: false,
                 excludeFromSemantics: true,
               ),
             ),
@@ -1625,7 +1624,6 @@ class _ExerciseAssetImage extends StatelessWidget {
     required this.path,
     required this.semanticLabel,
     required this.fit,
-    required this.compact,
     this.cacheWidth,
     this.excludeFromSemantics = false,
   });
@@ -1633,7 +1631,6 @@ class _ExerciseAssetImage extends StatelessWidget {
   final String path;
   final String semanticLabel;
   final BoxFit fit;
-  final bool compact;
   final int? cacheWidth;
   final bool excludeFromSemantics;
 
@@ -1647,32 +1644,22 @@ class _ExerciseAssetImage extends StatelessWidget {
     semanticLabel: excludeFromSemantics ? null : semanticLabel,
     frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
       if (wasSynchronouslyLoaded) return child;
-      if (compact) {
-        return frame == null
-            ? _ExerciseImagePlaceholder(compact: compact)
-            : child;
-      }
       return AnimatedSwitcher(
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
             : const Duration(milliseconds: 180),
         switchInCurve: Curves.easeOutCubic,
         child: frame == null
-            ? _ExerciseImagePlaceholder(
-                key: const ValueKey('loading'),
-                compact: compact,
-              )
+            ? const _ExerciseImagePlaceholder(key: ValueKey('loading'))
             : KeyedSubtree(key: const ValueKey('loaded'), child: child),
       );
     },
-    errorBuilder: (_, _, _) => _ExerciseImageFallback(compact: compact),
+    errorBuilder: (_, _, _) => const _ExerciseImageFallback(),
   );
 }
 
 class _ExerciseImagePlaceholder extends StatelessWidget {
-  const _ExerciseImagePlaceholder({super.key, required this.compact});
-
-  final bool compact;
+  const _ExerciseImagePlaceholder({super.key});
 
   @override
   Widget build(BuildContext context) => ColoredBox(
@@ -1683,20 +1670,18 @@ class _ExerciseImagePlaceholder extends StatelessWidget {
         children: [
           Icon(
             Icons.photo_size_select_actual_outlined,
-            size: compact ? 22 : 34,
+            size: 34,
             color: context.colors.muted.withValues(alpha: 0.55),
           ),
-          if (!compact) ...[
-            const SizedBox(height: 8),
-            Text(
-              '正在准备示范',
-              style: TextStyle(
-                color: context.colors.muted,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
+          const SizedBox(height: 8),
+          Text(
+            '正在准备示范',
+            style: TextStyle(
+              color: context.colors.muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
             ),
-          ],
+          ),
         ],
       ),
     ),
@@ -1704,9 +1689,7 @@ class _ExerciseImagePlaceholder extends StatelessWidget {
 }
 
 class _ExerciseImageFallback extends StatelessWidget {
-  const _ExerciseImageFallback({required this.compact});
-
-  final bool compact;
+  const _ExerciseImageFallback();
 
   @override
   Widget build(BuildContext context) => ColoredBox(
@@ -1717,16 +1700,16 @@ class _ExerciseImageFallback extends StatelessWidget {
         children: [
           Icon(
             Icons.image_not_supported_rounded,
-            size: compact ? 23 : 38,
+            size: 38,
             color: context.colors.muted,
           ),
-          SizedBox(height: compact ? 3 : 8),
+          const SizedBox(height: 8),
           Text(
-            compact ? '暂无封面' : '示范图暂不可用',
+            '示范图暂不可用',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: context.colors.muted,
-              fontSize: compact ? 9 : 13,
+              fontSize: 13,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -1846,12 +1829,10 @@ class _ExerciseCard extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    _ExerciseAssetImage(
+                    ExercisePhoto(
+                      entry.coverAsset,
                       key: ValueKey(entry.sourceId),
-                      path: entry.coverAsset,
                       semanticLabel: '$displayName动作封面',
-                      fit: BoxFit.cover,
-                      compact: true,
                     ),
                     const DecoratedBox(
                       decoration: BoxDecoration(
@@ -1960,13 +1941,11 @@ class _ExerciseCard extends StatelessWidget {
               height: 66,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: _ExerciseAssetImage(
+                child: ExercisePhoto(
+                  entry.coverAsset,
                   key: ValueKey(entry.sourceId),
-                  path: entry.coverAsset,
                   semanticLabel: '$displayName动作封面',
                   cacheWidth: thumbnailCacheWidth,
-                  fit: BoxFit.cover,
-                  compact: true,
                 ),
               ),
             ),

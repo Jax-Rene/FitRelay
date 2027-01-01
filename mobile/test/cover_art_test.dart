@@ -7,12 +7,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/models/course_pack.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/api_client.dart';
+import 'package:suilian_ai/services/cdn_media.dart';
 import 'package:suilian_ai/widgets/course_pack_cover.dart';
+import 'package:suilian_ai/widgets/exercise_cover.dart';
 
 import '../tool/render_covers.dart' show readPhotos;
 
@@ -74,6 +77,83 @@ void main() {
       );
     }
   });
+
+  test('each offline cover uses the same stable ID as its CDN source', () {
+    final previews = <String>{};
+    final paths = <String>{};
+    expect(
+      File('pubspec.yaml').readAsStringSync(),
+      contains('assets/cover_previews/'),
+    );
+    for (final entry in exerciseCatalog) {
+      final path = ExercisePhoto(entry.coverAsset).previewPath;
+      expect(path, 'assets/cover_previews/${entry.sourceId}.webp');
+      expect(isCdnExerciseAsset(path), isFalse);
+      expect(paths.add(path), isTrue);
+      final bytes = File(path).readAsBytesSync();
+      final info = img.WebPDecoder(bytes).info;
+      expect((info?.width, info?.height), (112, 124), reason: path);
+      expect(
+        previews.add(sha256.convert(bytes).toString()),
+        isTrue,
+        reason: path,
+      );
+    }
+    final files = Directory(
+      'assets/cover_previews',
+    ).listSync().whereType<File>();
+    expect(
+      files.map((f) => f.path).where((p) => p.endsWith('.webp')).toSet(),
+      paths,
+    );
+  });
+
+  testWidgets(
+    'offline and pending requests keep the matching cover across changes',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('fitrelay_preview_test_');
+      final first = Completer<http.Response>();
+      final requests = <String>[];
+      CachedCdnImageProvider.debugCacheDirectoryOverride = dir;
+      CachedCdnImageProvider.debugHttpClientOverride = MockClient((
+        request,
+      ) async {
+        requests.add(request.url.path);
+        if (requests.length == 1) return first.future;
+        throw const SocketException('offline');
+      });
+      addTearDown(() {
+        CachedCdnImageProvider.debugHttpClientOverride = null;
+        CachedCdnImageProvider.debugCacheDirectoryOverride = null;
+        CachedCdnImageProvider.clearMemoryInflightForTest();
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      Widget tile(String path) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: ExercisePhoto(path, semanticLabel: '动作封面'),
+      );
+      Finder preview(String id) => find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image == AssetImage('assets/cover_previews/$id.webp'),
+      );
+      await tester.pumpWidget(tile('assets/exercise_covers/2330.webp'));
+      await tester.pump();
+      expect(preview('2330'), findsOneWidget);
+      await tester.pumpWidget(tile('assets/exercise_covers/1350.webp'));
+      await tester.pumpAndSettle();
+      expect(preview('1350'), findsOneWidget);
+      first.complete(http.Response('not available', 503));
+      await tester.pumpAndSettle();
+      expect(preview('1350'), findsOneWidget);
+      expect(preview('2330'), findsNothing);
+      expect(requests, [
+        '/fitrelay/assets/exercise_covers/2330.webp',
+        '/fitrelay/assets/exercise_covers/1350.webp',
+      ]);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test('every catalog entry has its own WebP, including curated movements', () {
     final photos = {for (final photo in readPhotos()) photo.id: photo};

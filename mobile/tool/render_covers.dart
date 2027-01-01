@@ -1,6 +1,6 @@
 // Import original AI photography, one 3 × 3 sheet at a time.
 // From mobile/: dart run tool/render_covers.dart /path/to/art sheet-001 ...
-// Only the reviewed, individually packaged WebPs ship in the application.
+// Originals stay on the CDN. Rebuild all offline previews with --previews.
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -52,10 +52,55 @@ List<CoverPhoto> readPhotos() {
   return photos;
 }
 
+void renderPreviews(Iterable<CoverPhoto> photos) {
+  final out = Directory('assets/cover_previews')..createSync(recursive: true);
+  final temp = out.createTempSync('.render-');
+  final pending = <File>[];
+  try {
+    for (final photo in photos) {
+      final source = File(photo.path);
+      if (sha256.convert(source.readAsBytesSync()).toString() != photo.digest) {
+        throw StateError('Unexpected source photo: ${photo.path}');
+      }
+      final file = File('${temp.path}/${photo.id}.webp');
+      final result = Process.runSync('cwebp', [
+        '-quiet',
+        '-resize',
+        '112',
+        '124',
+        '-q',
+        '32',
+        '-m',
+        '5',
+        source.path,
+        '-o',
+        file.path,
+      ]);
+      if (result.exitCode != 0) {
+        throw ProcessException('cwebp', [
+          source.path,
+        ], result.stderr.toString());
+      }
+      pending.add(file);
+    }
+    for (final file in pending) {
+      file.renameSync('${out.path}/${file.uri.pathSegments.last}');
+    }
+    stdout.writeln('Rendered ${pending.length} offline previews.');
+  } finally {
+    temp.deleteSync(recursive: true);
+  }
+}
+
 void main(List<String> args) {
+  if (args.length == 1 && args.single == '--previews') {
+    renderPreviews(readPhotos());
+    return;
+  }
   if (args.length < 2) {
     stderr.writeln(
-      'Usage: dart run tool/render_covers.dart <source-dir> sheet-001 [sheet-002 ...]',
+      'Usage: dart run tool/render_covers.dart --previews\n'
+      '   or: dart run tool/render_covers.dart <source-dir> sheet-001 [sheet-002 ...]',
     );
     exitCode = 64;
     return;
@@ -140,6 +185,7 @@ void main(List<String> args) {
     File(
       photoManifest,
     ).writeAsStringSync('$_header\n${photos.map((p) => p.row).join('\n')}\n');
+    renderPreviews(pending.keys);
     stdout.writeln('Imported ${pending.length} exercise photographs.');
   } finally {
     temp.deleteSync(recursive: true);

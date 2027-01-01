@@ -20,6 +20,7 @@ import 'package:suilian_ai/theme/app_theme.dart';
 import 'package:suilian_ai/widgets/adaptive_layout.dart';
 import 'package:suilian_ai/widgets/adjustment_physics.dart';
 import 'package:suilian_ai/widgets/editorial_widgets.dart';
+import 'package:suilian_ai/widgets/exercise_cover.dart';
 
 Finder _find(String value) => find.byKey(ValueKey(value));
 
@@ -246,19 +247,36 @@ void main() {
         } else if (page is ExerciseLibraryScreen) {
           check(find.byType(TextField).first, true);
           check(_find('library_view_mode'), false);
-          check(find.byType(Image).first, true);
-          check(find.byType(Image).at(2), false);
+          // Each movement can contain both the preview and its CDN image.
+          final covers = find.byType(ExercisePhoto);
+          check(covers.first, true);
+          check(covers.at(1), true);
+          check(covers.at(2), false);
+          check(covers.at(3), false);
           expect(find.byType(CustomScrollView), findsOneWidget);
-          for (final image in find.byType(Image).evaluate()) {
-            expect(
-              t.getRect(find.byWidget(image.widget)).overlaps(seam),
-              isFalse,
+          void checkImages() {
+            final images = find.descendant(
+              of: covers,
+              matching: find.byType(Image),
             );
+            expect(
+              images.evaluate().length,
+              greaterThanOrEqualTo(covers.evaluate().length),
+            );
+            for (final image in images.evaluate()) {
+              expect(
+                t.getRect(find.byWidget(image.widget)).overlaps(seam),
+                isFalse,
+              );
+            }
           }
+
+          checkImages();
           await t.tap(_find('library_view_mode'));
           await t.pumpAndSettle();
-          check(find.byType(Image).first, true);
-          check(find.byType(Image).at(1), false);
+          check(covers.first, true);
+          check(covers.at(1), false);
+          checkImages();
         } else if (page is PlanScreen) {
           check(_find('plan_slide_start_button'), false);
           check(find.text('腿举').first, true);

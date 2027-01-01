@@ -74,6 +74,7 @@ flutter:
     - assets/today/kimo.webp
     - assets/today/studio.webp
     - assets/today/courses.webp
+    - assets/cover_previews/
     - assets/exercises/
     - assets/muscles/
 
