@@ -767,7 +767,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const Key('api_key_input')), findsNothing);
-      expect(find.text('欢迎来到随练'), findsNothing);
+      expect(find.text('欢迎来到 Fitrelay'), findsNothing);
 
       // 2. User A logs out, then B logs in -> B lands on OnboardingScreen.
       final prefs = await SharedPreferences.getInstance();
@@ -796,7 +796,7 @@ void main() {
       await tester.tap(find.byKey(const Key('login_submit')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('欢迎来到随练'), findsOneWidget);
+      expect(find.text('欢迎来到 Fitrelay'), findsOneWidget);
 
       final store = FitRelayStore();
       expect(await store.loadRecords(), isEmpty);
@@ -826,7 +826,7 @@ void main() {
       await tester.tap(find.byKey(const Key('login_submit')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('欢迎来到随练'), findsNothing);
+      expect(find.text('欢迎来到 Fitrelay'), findsNothing);
       expect(find.byKey(const Key('api_key_input')), findsNothing);
       expect((await store.loadRecords()).single.id, 'app_rec_a');
       expect((await store.loadProfile()).spokenIntroduction, 'QAProfile26');

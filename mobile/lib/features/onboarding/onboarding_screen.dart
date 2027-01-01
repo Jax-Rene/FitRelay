@@ -134,7 +134,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       )
                     else
                       Text(
-                        '随练',
+                        'Fitrelay',
                         style: TextStyle(
                           color: context.colors.muted,
                           fontSize: 13,
@@ -356,7 +356,7 @@ class _WelcomePage extends StatelessWidget {
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
-                            '欢迎来到随练',
+                            '欢迎来到 Fitrelay',
                             style: TextStyle(
                               color: context.colors.accent,
                               fontSize: 13,

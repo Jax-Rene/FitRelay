@@ -545,7 +545,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.byKey(const Key('api_key_input')), findsNothing);
-      expect(find.text('欢迎来到随练'), findsNothing);
+      expect(find.text('欢迎来到 Fitrelay'), findsNothing);
       expect(await recoveredApi.authToken(), 'tok_protected_a');
       expect(
         (await FitRelayStore().loadProfile()).spokenIntroduction,

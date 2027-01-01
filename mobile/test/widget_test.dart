@@ -59,7 +59,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('访问密钥无效'), findsOneWidget);
     expect(find.textContaining('API Key'), findsNothing);
-    expect(find.text('欢迎来到随练'), findsNothing);
+    expect(find.text('欢迎来到 Fitrelay'), findsNothing);
 
     // Typing clears the inline error before resubmitting.
     await tester.enterText(
@@ -72,7 +72,7 @@ void main() {
     // Valid key proceeds to onboarding.
     await tester.tap(find.byKey(const Key('login_submit')));
     await tester.pumpAndSettle();
-    expect(find.text('欢迎来到随练'), findsOneWidget);
+    expect(find.text('欢迎来到 Fitrelay'), findsOneWidget);
     expect(find.text('不用坚持打卡，\n每次来都能练。'), findsOneWidget);
 
     await tester.tap(find.text('开始设置  →'));

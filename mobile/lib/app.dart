@@ -226,7 +226,7 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
       valueListenable: AppThemeController.mode,
       builder: (context, themeMode, _) => MaterialApp(
         navigatorKey: _navigatorKey,
-        title: '随练',
+        title: 'Fitrelay',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light,
         darkTheme: AppTheme.dark,
