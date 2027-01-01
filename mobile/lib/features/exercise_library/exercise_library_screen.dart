@@ -10,6 +10,7 @@ import '../../models/set_timer.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
 import '../../services/account_preferences.dart';
+import '../../services/cdn_media.dart';
 import '../../services/local_planner.dart' show isCardioCatalogEntry;
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
@@ -1276,7 +1277,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
     if (entry.hasLoopAnimation) {
       try {
         await precacheImage(
-          AssetImage(entry.thumbnailAsset),
+          exerciseImageProvider(entry.thumbnailAsset),
           context,
           onError: (_, _) {},
         );
@@ -1289,7 +1290,7 @@ class _AnimatedExercisePreviewState extends State<AnimatedExercisePreview> {
       entry.images.map((path) async {
         try {
           await precacheImage(
-            ResizeImage.resizeIfNeeded(cacheWidth, null, AssetImage(path)),
+            exerciseImageProvider(path, cacheWidth: cacheWidth),
             context,
             onError: (_, _) {},
           );
@@ -1637,11 +1638,10 @@ class _ExerciseAssetImage extends StatelessWidget {
   final bool excludeFromSemantics;
 
   @override
-  Widget build(BuildContext context) => Image.asset(
-    path,
+  Widget build(BuildContext context) => Image(
+    image: exerciseImageProvider(path, cacheWidth: cacheWidth),
     fit: fit,
     alignment: Alignment.center,
-    cacheWidth: cacheWidth,
     gaplessPlayback: true,
     excludeFromSemantics: excludeFromSemantics,
     semanticLabel: excludeFromSemantics ? null : semanticLabel,

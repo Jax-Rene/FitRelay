@@ -14,6 +14,7 @@ import '../../models/workout_record.dart';
 import '../../services/account_preferences.dart';
 import '../../services/active_workout_coordinator.dart';
 import '../../services/api_client.dart';
+import '../../services/cdn_media.dart';
 import '../../services/checkin_parser.dart';
 import '../../services/environment_service.dart';
 import '../../services/health_connect_service.dart';
@@ -1957,11 +1958,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Image.asset(
-                  asset ?? 'assets/today/panorama.webp',
+                Image(
+                  image: exerciseImageProvider(
+                    asset ?? 'assets/today/panorama.webp',
+                  ),
                   fit: BoxFit.cover,
                   alignment: const Alignment(.25, -.35),
                   excludeFromSemantics: true,
+                  gaplessPlayback: true,
+                  frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+                    if (wasSynchronouslyLoaded || frame != null) return child;
+                    return Image.asset(
+                      'assets/today/panorama.webp',
+                      fit: BoxFit.cover,
+                      alignment: const Alignment(.25, -.35),
+                      excludeFromSemantics: true,
+                    );
+                  },
+                  errorBuilder: (_, _, _) => Image.asset(
+                    'assets/today/panorama.webp',
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(.25, -.35),
+                    excludeFromSemantics: true,
+                  ),
                 ),
                 const DecoratedBox(
                   decoration: BoxDecoration(

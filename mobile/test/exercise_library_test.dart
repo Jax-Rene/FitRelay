@@ -1,11 +1,13 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/exercise_library/exercise_library_screen.dart';
 import 'package:suilian_ai/features/plan/plan_screen.dart';
 import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/models/exercise_preset.dart';
+import 'package:suilian_ai/services/cdn_media.dart';
 import 'package:suilian_ai/services/local_planner.dart';
 import 'package:suilian_ai/services/account_preferences.dart';
 import 'package:suilian_ai/services/api_client.dart';
@@ -92,18 +94,27 @@ void main() {
     );
 
     final failures = <String>[];
-    await tester.runAsync(() async {
-      for (final entry in exerciseCatalog) {
-        for (final image in entry.images) {
-          try {
-            final bytes = await rootBundle.load(image);
-            if (bytes.lengthInBytes < 512) failures.add('$image 内容为空');
-          } on Object catch (error) {
-            failures.add('$image: $error');
+    for (final entry in exerciseCatalog) {
+      for (final image in entry.images) {
+        try {
+          if (!isCdnExerciseAsset(image)) {
+            failures.add('$image 未走 CDN 路径规则');
+            continue;
           }
+          final url = resolveCdnAssetUrl(image);
+          if (!url.startsWith(
+            'https://cdn.jaxrene.dev/fitrelay/assets/exercise_library/',
+          )) {
+            failures.add('$image CDN URL 异常: $url');
+            continue;
+          }
+          final bytes = File(image).readAsBytesSync();
+          if (bytes.lengthInBytes < 512) failures.add('$image 内容为空');
+        } on Object catch (error) {
+          failures.add('$image: $error');
         }
       }
-    });
+    }
 
     expect(failures, isEmpty, reason: failures.take(10).join('\n'));
   });

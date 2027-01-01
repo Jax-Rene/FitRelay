@@ -74,9 +74,7 @@ flutter:
     - assets/today/kimo.webp
     - assets/today/studio.webp
     - assets/today/courses.webp
-    - assets/exercise_covers/
     - assets/exercises/
-    - assets/exercise_library/
     - assets/muscles/
 
   # To add assets to your application, add an assets section, like this:
