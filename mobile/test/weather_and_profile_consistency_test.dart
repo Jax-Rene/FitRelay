@@ -85,7 +85,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final date = find.textContaining('开启首次训练');
+      final date = find.textContaining('月 ${today.day} 日 · 周');
       final coach = find.byKey(const ValueKey('home_kimo_button'));
       expect(
         tester.getRect(coach).top,

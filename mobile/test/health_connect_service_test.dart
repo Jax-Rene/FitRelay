@@ -616,6 +616,7 @@ void main() {
           expectPhraseOnSingleLine(tester, hintFinder, line);
         }
 
+        await tester.ensureVisible(hintFinder);
         await tester.tap(hintFinder);
         await tester.pumpAndSettle();
         expect(healthService.requestCalls, 1);

@@ -440,12 +440,19 @@ const _canonicalDetailAliasSlugs = <String, String>{
   'elliptical': 'ex_walk_elliptical_cross_trainer',
 };
 
-ExerciseCatalogEntry? catalogEntryForSlug(String slug) {
-  for (final entry in exerciseCatalog) {
-    if (entry.slug == slug) return entry;
-  }
-  return null;
-}
+// Preserve the curated catalog's priority over generated rows. The ruler
+// and replacement previews can resolve many exercises within one frame.
+final _exercisesBySlug = {
+  for (final entry in exerciseCatalog.reversed) entry.slug: entry,
+};
+
+ExerciseCatalogEntry? catalogEntryForSlug(String slug) =>
+    _exercisesBySlug[slug];
+
+/// Stable identity shared by legacy plan slugs and their catalog aliases.
+String exerciseSourceId(String slug) =>
+    catalogEntryForSlug(_canonicalDetailAliasSlugs[slug] ?? slug)?.sourceId ??
+    slug;
 
 ExerciseCatalogEntry resolveExerciseDetailEntry(WorkoutExercise exercise) {
   final direct = catalogEntryForSlug(exercise.slug);
@@ -580,6 +587,16 @@ String? _localizedChineseName(String rawName) {
 // Curated exact-slug Chinese display names for common movements without
 // altering generated catalog data or home-bodyweight eligibility.
 const _curatedExerciseDisplayNames = <String, String>{
+  'ex_assisted_pull_up': '辅助引体向上',
+  'ex_cable_hammer_curl_with_rope': '绳索锤式弯举',
+  'ex_cable_straight_arm_pulldown': '直臂下压',
+  'ex_cable_pushdown_straight_arm_v_2': '绳索直臂下压',
+  'ex_dumbbell_bent_over_row': '俯身哑铃划船',
+  'ex_dumbbell_one_arm_bent_over_row': '单臂哑铃划船',
+  'ex_dumbbell_incline_row': '上斜哑铃划船',
+  'ex_lever_high_row': '器械高位划船',
+  'ex_dumbbell_incline_curl': '上斜哑铃弯举',
+  'ex_cable_low_seated_row': '低位绳索划船',
   'ex_run': '原地跑步',
   'ex_stationary_bike_walk': '固定单车慢骑',
   'ex_stationary_bike_run_v_3': '固定单车有氧',

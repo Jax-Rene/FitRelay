@@ -1,11 +1,12 @@
-import 'dart:math' as math;
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
+import 'atlas_tile.dart';
 
-/// Expressive moods for the minimalist hand-drawn coach companion.
+/// The coach’s mood determines the pace and gesture of each reaction.
 enum CoachMood {
   wave('wave'),
   night('night'),
@@ -60,7 +61,7 @@ enum WorkoutMoodSticker {
   }
 }
 
-/// Minimalist single-line hand-drawn fitness coach mascot with finite bounce animation.
+/// Kimo plays a short greeting on entry and after the user interacts.
 class CoachCompanionAvatar extends StatefulWidget {
   const CoachCompanionAvatar({
     super.key,
@@ -83,18 +84,36 @@ class CoachCompanionAvatar extends StatefulWidget {
 
 class _CoachCompanionAvatarState extends State<CoachCompanionAvatar>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
+  // Frames 0–36 are the original 24 fps nod and wave. The last three frames
+  // close and reopen the eyes independently of the greeting.
+  static const _wave = Duration(milliseconds: 1542);
+  static const _nodFrames = [0, 1, 2, 3, 4, 4, 3, 2, 1, 0];
+  static const _blinkFrames = [37, 38, 38, 39, 0];
+  bool get _quiet =>
+      widget.mood == CoachMood.rest || widget.mood == CoachMood.night;
+  static const _blink = Duration(milliseconds: 208);
+  late final AnimationController _motion = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 520),
-  );
-  bool _initialized = false;
+    duration: _wave,
+  )..addStatusListener(_scheduleBlink);
+  Timer? _idle;
+  bool _active = false;
+  bool _blinking = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_initialized) return;
-    _initialized = true;
-    _playOnce();
+    final active =
+        TickerMode.valuesOf(context).enabled &&
+        !MediaQuery.disableAnimationsOf(context);
+    if (active == _active) return;
+    _active = active;
+    if (active) {
+      _play();
+    } else {
+      _idle?.cancel();
+      _motion.stop();
+    }
   }
 
   @override
@@ -102,520 +121,83 @@ class _CoachCompanionAvatarState extends State<CoachCompanionAvatar>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.mood != widget.mood ||
         oldWidget.triggerKey != widget.triggerKey) {
-      _playOnce();
+      _play();
     }
   }
 
-  void _playOnce() {
-    if (!mounted) return;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _controller.value = 1.0;
-      return;
-    }
-    _controller.forward(from: 0);
+  void _scheduleBlink(AnimationStatus status) {
+    if (!_active || status != AnimationStatus.completed) return;
+    _idle?.cancel();
+    _idle = Timer(const Duration(milliseconds: 4250), () {
+      if (mounted && _active) _play(blink: true);
+    });
   }
 
-  void _handleTap() {
-    HapticFeedback.selectionClick();
-    _playOnce();
-    widget.onTap?.call();
+  void _play({bool blink = false}) {
+    if (!_active) return;
+    _idle?.cancel();
+    _blinking = blink;
+    _motion.duration = blink
+        ? _blink
+        : switch (widget.mood) {
+            CoachMood.night ||
+            CoachMood.rest => const Duration(milliseconds: 730),
+            CoachMood.ready ||
+            CoachMood.cheer => const Duration(milliseconds: 1120),
+            CoachMood.proud => const Duration(milliseconds: 1340),
+            CoachMood.wave => _wave,
+          };
+    _motion.forward(from: 0);
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _idle?.cancel();
+    _motion.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
-    final disableAnim = MediaQuery.disableAnimationsOf(context);
     final avatar = Semantics(
       label: widget.semanticLabel,
       button: widget.onTap != null,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          final t = disableAnim ? 1.0 : _controller.value;
-          final bounce = disableAnim ? 0.0 : math.sin(math.pi * t);
-          final wobble =
-              disableAnim ? 0.0 : math.sin(math.pi * 2 * t) * (1 - t) * 0.085;
-          final scale = 1.0 + bounce * 0.075;
-          final translateY = -bounce * 3.5;
-          return Transform.translate(
-            offset: Offset(0, translateY),
-            child: Transform.rotate(
-              angle: wobble,
-              child: Transform.scale(
-                scale: scale,
-                child: SizedBox(
-                  width: widget.size,
-                  height: widget.size,
-                  child: CustomPaint(
-                    painter: _CoachMascotPainter(
-                      mood: widget.mood,
-                      progress: t,
-                      inkColor: c.text,
-                      accentColor: c.accent,
-                      sageColor: c.sage,
-                      amberColor: c.amber,
-                      bodyColor: c.isDark
-                          ? const Color(0xFF2D2926)
-                          : const Color(0xFFFFFBF4),
-                      earInnerColor: c.accent.withValues(
-                        alpha: c.isDark ? 0.36 : 0.28,
-                      ),
-                      shadowColor: c.text.withValues(
-                        alpha: c.isDark ? 0.24 : 0.09,
-                      ),
-                      washColor: c.backgroundRaised,
-                      blushColor: const Color(0xFFF39C8B).withValues(
-                        alpha: c.isDark ? 0.42 : 0.48,
-                      ),
-                      tongueColor: const Color(0xFFE97E6B),
-                      isDark: c.isDark,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
+      child: RepaintBoundary(
+        child: SizedBox.square(
+          dimension: widget.size,
+          child: AnimatedBuilder(
+            animation: _motion,
+            builder: (context, _) {
+              final t = _active ? _motion.value : 0.0;
+              final frame = !_active || t == 1
+                  ? 0
+                  : _blinking
+                  ? _blinkFrames[(t * _blinkFrames.length).floor()]
+                  : _quiet
+                  ? _nodFrames[(t * _nodFrames.length).floor()]
+                  : (t * 37).floor();
+              return AtlasTile(
+                asset: 'assets/today/kimo.webp',
+                columns: 8,
+                rows: 5,
+                index: frame,
+              );
+            },
+          ),
+        ),
       ),
     );
-
     if (widget.onTap == null) return avatar;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: _handleTap,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _play();
+        widget.onTap!();
+      },
       child: avatar,
     );
   }
-}
-
-class _CoachMascotPainter extends CustomPainter {
-  const _CoachMascotPainter({
-    required this.mood,
-    required this.progress,
-    required this.inkColor,
-    required this.accentColor,
-    required this.sageColor,
-    required this.amberColor,
-    required this.bodyColor,
-    required this.earInnerColor,
-    required this.shadowColor,
-    required this.washColor,
-    required this.blushColor,
-    required this.tongueColor,
-    required this.isDark,
-  });
-
-  final CoachMood mood;
-  final double progress;
-  final Color inkColor;
-  final Color accentColor;
-  final Color sageColor;
-  final Color amberColor;
-  final Color bodyColor;
-  final Color earInnerColor;
-  final Color shadowColor;
-  final Color washColor;
-  final Color blushColor;
-  final Color tongueColor;
-  final bool isDark;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = size.width;
-    final cx = s * 0.49;
-    final cy = s * 0.56;
-    final rx = s * 0.35;
-    final ry = s * 0.31;
-    final outlineW = (s * 0.042).clamp(1.3, 2.6);
-    final bandColor = mood == CoachMood.rest ? sageColor : accentColor;
-
-    final inkStroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = outlineW
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..color = inkColor;
-
-    final inkFill = Paint()..color = inkColor;
-    final bodyFill = Paint()..color = bodyColor;
-
-    // Soft warm ground shadow under Kimo.
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(cx, s * 0.90),
-        width: s * 0.56,
-        height: s * 0.11,
-      ),
-      Paint()..color = shadowColor,
-    );
-
-    // Subtle soft aura halo behind head.
-    canvas.drawCircle(
-      Offset(cx, cy - s * 0.02),
-      s * 0.44,
-      Paint()..color = washColor.withValues(alpha: isDark ? 0.55 : 0.72),
-    );
-
-    // Cute rounded cartoon ears tucked behind top of head.
-    void drawEar(Offset center, double earR) {
-      canvas.drawCircle(center, earR, bodyFill);
-      canvas.drawCircle(center, earR * 0.54, Paint()..color = earInnerColor);
-      canvas.drawCircle(center, earR, inkStroke);
-    }
-
-    drawEar(Offset(cx - rx * 0.64, cy - ry * 0.80), s * 0.11);
-    drawEar(Offset(cx + rx * 0.64, cy - ry * 0.80), s * 0.11);
-
-    // Plump squishy chibi head silhouette (wider cheeks for extra cuteness).
-    final headRect = Rect.fromCenter(
-      center: Offset(cx, cy),
-      width: rx * 2.02,
-      height: ry * 1.94,
-    );
-    final headPath = Path()
-      ..addRRect(
-        RRect.fromRectAndCorners(
-          headRect,
-          topLeft: Radius.circular(rx * 0.94),
-          topRight: Radius.circular(rx * 0.94),
-          bottomLeft: Radius.circular(rx * 0.88),
-          bottomRight: Radius.circular(rx * 0.88),
-        ),
-      );
-    canvas.drawPath(headPath, bodyFill);
-
-    // Soft top cream highlight sheen.
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(cx - rx * 0.28, cy - ry * 0.56),
-        width: rx * 0.48,
-        height: ry * 0.24,
-      ),
-      Paint()
-        ..color = Colors.white.withValues(alpha: isDark ? 0.07 : 0.65),
-    );
-
-    canvas.drawPath(headPath, inkStroke);
-
-    // Bouncy little hair tuft sprouting above the headband.
-    final tuftSwing = math.sin(math.pi * progress) * s * 0.035;
-    final tuftPath = Path()
-      ..moveTo(cx - s * 0.02, cy - ry * 0.94)
-      ..quadraticBezierTo(
-        cx - s * 0.07 + tuftSwing,
-        cy - ry * 1.32,
-        cx + s * 0.06 + tuftSwing,
-        cy - ry * 1.24,
-      );
-    canvas.drawPath(
-      tuftPath,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = (outlineW * 1.1).clamp(1.6, 3.0)
-        ..strokeCap = StrokeCap.round
-        ..color = inkColor,
-    );
-
-    // Signature sporty sweatband with glossy stripe & fluttering ribbon tails.
-    final bandStrokeW = (s * 0.115).clamp(3.6, 8.2);
-    final bandPath = Path()
-      ..moveTo(cx - rx * 0.92, cy - ry * 0.30)
-      ..quadraticBezierTo(cx, cy - ry * 0.62, cx + rx * 0.93, cy - ry * 0.30);
-    canvas.drawPath(
-      bandPath,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = bandStrokeW
-        ..strokeCap = StrokeCap.round
-        ..color = bandColor,
-    );
-    // Subtle dark border along the headband edges for cartoon crispness.
-    final bandOutline = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = (outlineW * 0.68).clamp(0.9, 1.7)
-      ..strokeCap = StrokeCap.round
-      ..color = inkColor.withValues(alpha: 0.72);
-    canvas.drawPath(
-      Path()
-        ..moveTo(cx - rx * 0.92, cy - ry * 0.30 - bandStrokeW * 0.44)
-        ..quadraticBezierTo(
-          cx,
-          cy - ry * 0.62 - bandStrokeW * 0.44,
-          cx + rx * 0.93,
-          cy - ry * 0.30 - bandStrokeW * 0.44,
-        ),
-      bandOutline,
-    );
-    // Inner cream sport stripe highlight on sweatband.
-    canvas.drawPath(
-      Path()
-        ..moveTo(cx - rx * 0.34, cy - ry * 0.48)
-        ..quadraticBezierTo(cx, cy - ry * 0.56, cx + rx * 0.30, cy - ry * 0.49),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = (bandStrokeW * 0.22).clamp(1.0, 2.0)
-        ..strokeCap = StrokeCap.round
-        ..color = Colors.white.withValues(alpha: 0.62),
-    );
-
-    // Cute fluttering sweatband tails on the right.
-    final tailSwing = math.sin(math.pi * progress) * s * 0.045;
-    final tailPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = (s * 0.052).clamp(1.8, 3.6)
-      ..strokeCap = StrokeCap.round
-      ..color = bandColor;
-    canvas.drawLine(
-      Offset(cx + rx * 0.92, cy - ry * 0.31),
-      Offset(cx + rx * 1.24, cy - ry * 0.49 + tailSwing),
-      tailPaint,
-    );
-    canvas.drawLine(
-      Offset(cx + rx * 0.92, cy - ry * 0.24),
-      Offset(cx + rx * 1.26, cy - ry * 0.14 - tailSwing),
-      tailPaint,
-    );
-
-    // Soft rosy oval blush cheeks.
-    final cheekPaint = Paint()..color = blushColor;
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(cx - rx * 0.50, cy + ry * 0.27),
-        width: rx * 0.38,
-        height: ry * 0.22,
-      ),
-      cheekPaint,
-    );
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(cx + rx * 0.50, cy + ry * 0.27),
-        width: rx * 0.38,
-        height: ry * 0.22,
-      ),
-      cheekPaint,
-    );
-
-    // Glossy cartoon eyes helper with twin white catchlights.
-    void drawShinyEye(Offset center, double ew, double eh) {
-      canvas.drawOval(
-        Rect.fromCenter(center: center, width: ew, height: eh),
-        inkFill,
-      );
-      canvas.drawCircle(
-        Offset(center.dx - ew * 0.20, center.dy - eh * 0.22),
-        (ew * 0.26).clamp(0.8, 2.2),
-        Paint()..color = Colors.white,
-      );
-      canvas.drawCircle(
-        Offset(center.dx + ew * 0.18, center.dy + eh * 0.22),
-        (ew * 0.13).clamp(0.5, 1.1),
-        Paint()..color = Colors.white.withValues(alpha: 0.9),
-      );
-    }
-
-    // Little happy smile with optional tiny coral tongue.
-    void drawHappyGrin({bool withTongue = false, double depth = 0.58}) {
-      final mouth = Path()
-        ..moveTo(cx - rx * 0.23, cy + ry * 0.28)
-        ..quadraticBezierTo(cx, cy + ry * depth, cx + rx * 0.23, cy + ry * 0.28);
-      if (withTongue) {
-        final fillPath = Path.from(mouth)..close();
-        canvas.drawPath(fillPath, inkFill);
-        canvas.drawOval(
-          Rect.fromCenter(
-            center: Offset(cx, cy + ry * (depth - 0.14)),
-            width: rx * 0.24,
-            height: ry * 0.16,
-          ),
-          Paint()..color = tongueColor,
-        );
-      } else {
-        canvas.drawPath(mouth, inkStroke);
-      }
-    }
-
-    // Tiny cartoon paw helper.
-    void drawPaw(Offset center, double pr) {
-      canvas.drawCircle(center, pr, bodyFill);
-      canvas.drawCircle(center, pr, inkStroke);
-    }
-
-    // Cute mini dumbbell prop helper.
-    void drawMiniDumbbell(Offset center, double dw) {
-      final bar = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = (dw * 0.22).clamp(1.6, 3.0)
-        ..strokeCap = StrokeCap.round
-        ..color = inkColor;
-      canvas.drawLine(
-        Offset(center.dx - dw * 0.65, center.dy + dw * 0.18),
-        Offset(center.dx + dw * 0.65, center.dy - dw * 0.18),
-        bar,
-      );
-      final platePaint = Paint()..color = accentColor;
-      canvas.drawCircle(
-        Offset(center.dx - dw * 0.62, center.dy + dw * 0.17),
-        dw * 0.28,
-        platePaint,
-      );
-      canvas.drawCircle(
-        Offset(center.dx - dw * 0.62, center.dy + dw * 0.17),
-        dw * 0.28,
-        inkStroke..strokeWidth = (outlineW * 0.65).clamp(1.0, 1.7),
-      );
-      canvas.drawCircle(
-        Offset(center.dx + dw * 0.62, center.dy - dw * 0.17),
-        dw * 0.28,
-        platePaint,
-      );
-      canvas.drawCircle(
-        Offset(center.dx + dw * 0.62, center.dy - dw * 0.17),
-        dw * 0.28,
-        inkStroke,
-      );
-      inkStroke.strokeWidth = outlineW;
-    }
-
-    final eyeY = cy + ry * 0.06;
-    final eyeX = rx * 0.36;
-    final eyeW = s * 0.088;
-    final eyeH = s * 0.102;
-
-    switch (mood) {
-      case CoachMood.wave:
-        drawShinyEye(Offset(cx - eyeX, eyeY), eyeW, eyeH);
-        drawShinyEye(Offset(cx + eyeX, eyeY), eyeW, eyeH);
-        drawHappyGrin(depth: 0.56);
-        // Cute waving paw at bottom-left + tiny sparkle.
-        final waveBob = math.sin(math.pi * progress) * s * 0.04;
-        drawPaw(Offset(cx - rx * 0.94, cy + ry * 0.44 - waveBob), s * 0.075);
-        _drawMiniSpark(canvas, Offset(s * 0.14, s * 0.24), s * 0.055, amberColor);
-      case CoachMood.night:
-        // Cozy sleepy curved eyes.
-        final leftEye = Path()
-          ..moveTo(cx - eyeX - rx * 0.14, eyeY)
-          ..quadraticBezierTo(cx - eyeX, eyeY + ry * 0.13, cx - eyeX + rx * 0.14, eyeY);
-        final rightEye = Path()
-          ..moveTo(cx + eyeX - rx * 0.14, eyeY)
-          ..quadraticBezierTo(cx + eyeX, eyeY + ry * 0.13, cx + eyeX + rx * 0.14, eyeY);
-        canvas.drawPath(leftEye, inkStroke);
-        canvas.drawPath(rightEye, inkStroke);
-        final gentleMouth = Path()
-          ..moveTo(cx - rx * 0.14, cy + ry * 0.34)
-          ..quadraticBezierTo(cx, cy + ry * 0.44, cx + rx * 0.14, cy + ry * 0.34);
-        canvas.drawPath(gentleMouth, inkStroke);
-        _drawCrescent(canvas, Offset(s * 0.16, s * 0.20), s * 0.075, amberColor);
-        _drawMiniSpark(canvas, Offset(s * 0.86, s * 0.18), s * 0.042, amberColor);
-      case CoachMood.cheer:
-        // Joyful inverted arc ^ ^ eyes + big tongue smile + mini dumbbell!
-        final leftEye = Path()
-          ..moveTo(cx - eyeX - rx * 0.15, eyeY + ry * 0.08)
-          ..quadraticBezierTo(cx - eyeX, eyeY - ry * 0.14, cx - eyeX + rx * 0.15, eyeY + ry * 0.08);
-        final rightEye = Path()
-          ..moveTo(cx + eyeX - rx * 0.15, eyeY + ry * 0.08)
-          ..quadraticBezierTo(cx + eyeX, eyeY - ry * 0.14, cx + eyeX + rx * 0.15, eyeY + ry * 0.08);
-        canvas.drawPath(leftEye, inkStroke);
-        canvas.drawPath(rightEye, inkStroke);
-        drawHappyGrin(withTongue: true, depth: 0.62);
-        drawMiniDumbbell(Offset(s * 0.16, s * 0.72), s * 0.12);
-        _drawMiniSpark(canvas, Offset(s * 0.15, s * 0.22), s * 0.065, amberColor);
-      case CoachMood.rest:
-        // Calm relaxed horizontal eyes + gentle 'o' exhale mouth.
-        final restEyeL = Path()
-          ..moveTo(cx - eyeX - rx * 0.13, eyeY + ry * 0.04)
-          ..quadraticBezierTo(cx - eyeX, eyeY + ry * 0.09, cx - eyeX + rx * 0.13, eyeY + ry * 0.04);
-        final restEyeR = Path()
-          ..moveTo(cx + eyeX - rx * 0.13, eyeY + ry * 0.04)
-          ..quadraticBezierTo(cx + eyeX, eyeY + ry * 0.09, cx + eyeX + rx * 0.13, eyeY + ry * 0.04);
-        canvas.drawPath(restEyeL, inkStroke);
-        canvas.drawPath(restEyeR, inkStroke);
-        canvas.drawCircle(
-          Offset(cx, cy + ry * 0.36),
-          (rx * 0.11).clamp(1.6, 4.0),
-          inkStroke,
-        );
-        // Tiny calm exhale bubble.
-        canvas.drawCircle(
-          Offset(cx + rx * 0.28, cy + ry * 0.30),
-          (s * 0.025).clamp(1.0, 2.2),
-          Paint()..color = sageColor.withValues(alpha: 0.65),
-        );
-        _drawMiniSpark(canvas, Offset(s * 0.15, s * 0.22), s * 0.052, sageColor);
-      case CoachMood.ready:
-        drawShinyEye(Offset(cx - eyeX, eyeY + ry * 0.02), eyeW, eyeH * 0.96);
-        drawShinyEye(Offset(cx + eyeX, eyeY + ry * 0.02), eyeW, eyeH * 0.96);
-        // Cute determined little eyebrows.
-        canvas.drawLine(
-          Offset(cx - eyeX - rx * 0.14, eyeY - ry * 0.22),
-          Offset(cx - eyeX + rx * 0.12, eyeY - ry * 0.14),
-          inkStroke,
-        );
-        canvas.drawLine(
-          Offset(cx + eyeX + rx * 0.14, eyeY - ry * 0.22),
-          Offset(cx + eyeX - rx * 0.12, eyeY - ry * 0.14),
-          inkStroke,
-        );
-        final smirk = Path()
-          ..moveTo(cx - rx * 0.18, cy + ry * 0.34)
-          ..quadraticBezierTo(cx + rx * 0.05, cy + ry * 0.48, cx + rx * 0.22, cy + ry * 0.30);
-        canvas.drawPath(smirk, inkStroke);
-        drawPaw(Offset(cx + rx * 0.90, cy + ry * 0.56), s * 0.070);
-      case CoachMood.proud:
-        drawShinyEye(Offset(cx - eyeX, eyeY), eyeW * 1.04, eyeH * 1.04);
-        drawShinyEye(Offset(cx + eyeX, eyeY), eyeW * 1.04, eyeH * 1.04);
-        drawHappyGrin(withTongue: true, depth: 0.60);
-        _drawMiniSpark(canvas, Offset(s * 0.13, s * 0.21), s * 0.072, amberColor);
-        _drawMiniSpark(canvas, Offset(s * 0.87, s * 0.78), s * 0.054, sageColor);
-    }
-  }
-
-  void _drawMiniSpark(Canvas canvas, Offset center, double radius, Color color) {
-    final p = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = (radius * 0.34).clamp(1.2, 2.2)
-      ..strokeCap = StrokeCap.round
-      ..color = color;
-    canvas.drawLine(
-      Offset(center.dx, center.dy - radius),
-      Offset(center.dx, center.dy + radius),
-      p,
-    );
-    canvas.drawLine(
-      Offset(center.dx - radius, center.dy),
-      Offset(center.dx + radius, center.dy),
-      p,
-    );
-  }
-
-  void _drawCrescent(Canvas canvas, Offset center, double radius, Color color) {
-    final p = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = (radius * 0.32).clamp(1.2, 2.2)
-      ..strokeCap = StrokeCap.round
-      ..color = color;
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
-      math.pi * 0.25,
-      math.pi * 1.25,
-      false,
-      p,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _CoachMascotPainter oldDelegate) =>
-      oldDelegate.mood != mood ||
-      oldDelegate.progress != progress ||
-      oldDelegate.inkColor != inkColor ||
-      oldDelegate.accentColor != accentColor ||
-      oldDelegate.bodyColor != bodyColor ||
-      oldDelegate.isDark != isDark;
 }
 
 /// Warm paper speech card with a subtle hand-drawn sketchy border.
@@ -644,10 +226,7 @@ class HandDrawnSpeechCard extends StatelessWidget {
         fillColor: backgroundColor ?? c.panel,
         showTail: showTail,
       ),
-      child: Padding(
-        padding: padding,
-        child: child,
-      ),
+      child: Padding(padding: padding, child: child),
     );
   }
 }

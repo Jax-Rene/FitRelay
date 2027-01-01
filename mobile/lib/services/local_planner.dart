@@ -268,8 +268,23 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
   const LocalWorkoutPlanner();
 
   @override
-  Future<PlanGenerationResult> generate(WorkoutPlanningContext context) async {
-    final checkin = context.parsedCheckIn;
+  Future<PlanGenerationResult> generate(WorkoutPlanningContext context) async =>
+      _build(context, context.parsedCheckIn);
+
+  /// The time ruler can use an already loaded account snapshot synchronously.
+  /// No reads, writes or network requests during a gesture.
+  PlanGenerationResult preview(
+    WorkoutPlanningContext context,
+    ParsedCheckIn checkin, {
+    WorkoutPlan? saved,
+  }) => _build(context, checkin, interactive: true, saved: saved);
+
+  PlanGenerationResult _build(
+    WorkoutPlanningContext context,
+    ParsedCheckIn checkin, {
+    bool interactive = false,
+    WorkoutPlan? saved,
+  }) {
     if (checkin.isHighRisk) {
       return StopGuidanceResult(
         reasonCode: checkin.highRiskReason!,
@@ -285,7 +300,13 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
       context.profile,
       context.memories,
     );
-    final constraints = <String>{...profileConstraints, ...checkin.painAreas};
+    // Keep today's temporary limitations when a saved session has to be
+    // rebuilt (e.g. switching equipment or changing the energy setting).
+    final sessionAreas = {
+      ...checkin.painAreas,
+      ...?saved?.sessionBlockedRiskTags,
+    };
+    final constraints = <String>{...profileConstraints, ...sessionAreas};
     final blockedTags = normalizeAreaToRiskTags(constraints);
 
     final preferences = collectProfilePreferences(
@@ -295,7 +316,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final preferMachine = preferences.any(
       (p) => p.contains('器械') || p.contains('machine'),
     );
-    final sessionAvoidRunning = isAvoidRunningPreference(checkin.rawText);
+    final sessionAvoidRunning =
+        (saved?.sessionAvoidRunning ?? false) ||
+        isAvoidRunningPreference(checkin.rawText);
     final avoidRunning =
         hasAvoidRunningInPreferences(preferences) || sessionAvoidRunning;
     final sessionAvoidCardio =
@@ -315,14 +338,23 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         sessionAvoidCardio ||
         constraintAvoidsCardio ||
         (preferenceAvoidsCardio && !explicitCardio);
-    final wantsCardio = !avoidCardio && (explicitCardio || minutes >= 50);
+    final pullDay =
+        interactive &&
+        checkin.wantedFocus.contains('back') &&
+        checkin.wantedFocus.every(
+          const {'back', 'arms', 'biceps', 'cardio'}.contains,
+        ) &&
+        !checkin.avoidedFocus.contains('back') &&
+        !isHomeTrainingEnvironment(context.profile.defaultEnvironment);
+    final wantsCardio =
+        !avoidCardio && (explicitCardio || !pullDay && minutes >= 50);
 
     final sessionAvoidedFocus = normalizeSessionAvoidedFocus([
       ...checkin.avoidedFocus,
       if (sessionAvoidCardio) 'cardio',
     ]);
     final sessionBlockedRiskTags = normalizeSessionBlockedRiskTags(
-      checkin.painAreas,
+      sessionAreas,
     );
     final sessionMaxMinutes = normalizeSessionMaxMinutes(minutes);
 
@@ -384,7 +416,16 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     });
 
     // Consolidate onto fewer distinct stations/machines with 4 sets per strength exercise.
-    final strengthTargetCount = minutes <= 25
+    final strengthTargetCount = pullDay
+        ? (minutes <= 25
+                  ? 3
+                  : minutes < 50
+                  ? 4
+                  : minutes < 70
+                  ? 5
+                  : 6) -
+              (lowEnergy || detrained ? 1 : 0)
+        : minutes <= 25
         ? 2
         : minutes <= 45
         ? 3
@@ -396,7 +437,28 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     final chosen = <WorkoutExercise>[];
     final usedSlugs = <String>{...context.dislikedSlugs};
 
-    for (final muscle in candidateMuscles) {
+    final targets = pullDay
+        ? [
+            for (var i = 0; i < strengthTargetCount; i++)
+              if (i == strengthTargetCount - 1 &&
+                  !avoidedMuscles.contains('二头'))
+                '二头'
+              else
+                '背部',
+          ]
+        : candidateMuscles;
+    // Spread the budget across stations before trimming for actual rest
+    // times. Keep explicit presets and reduce volume for a gentle return.
+    final targetSets =
+        ((minutes * .305).round() +
+                (minutes > 30 ? 1 : 0) +
+                (lowEnergy || detrained
+                    ? -3
+                    : checkin.energyLevel >= 4
+                    ? 2
+                    : 0))
+            .clamp(strengthTargetCount, 4 * strengthTargetCount);
+    for (final muscle in targets) {
       if (chosen.length >= strengthTargetCount) break;
       final pick = _pickSafeExercise(
         muscle: muscle,
@@ -406,11 +468,30 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
         excludeSlugs: usedSlugs,
         frequentSlugs: context.frequentSlugs,
         homeOnly: homeOnly,
+        preferred: !pullDay
+            ? const []
+            : muscle == '二头'
+            ? const [
+                'ex_cable_hammer_curl_with_rope',
+                'ex_dumbbell_hammer_curl',
+              ]
+            : const [
+                'lat_pulldown',
+                'ex_lever_seated_row',
+                'ex_assisted_pull_up',
+                'ex_cable_straight_arm_pulldown',
+                'ex_cable_seated_row',
+              ],
       );
       if (pick == null) continue;
       usedSlugs.add(pick.slug);
       final preset = context.exercisePresets[pick.slug];
-      final baseSets = (preset?.sets ?? defaultStrengthSets).clamp(1, 8);
+      final distributed =
+          targetSets ~/ strengthTargetCount +
+          (chosen.length < targetSets % strengthTargetCount ? 1 : 0);
+      final baseSets =
+          (preset?.sets ?? (interactive ? distributed : defaultStrengthSets))
+              .clamp(1, 8);
       final cap = context.capabilities[pick.slug];
       final loadInfo = preset?.loadKg != null
           ? (
@@ -425,20 +506,32 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
           name: pick.name,
           blockType: 'strength',
           sets: baseSets,
-          repsMin: defaultStrengthReps,
-          repsMax: defaultStrengthReps,
+          repsMin: pullDay
+              ? switch (pick.slug) {
+                  'ex_assisted_pull_up' => 8,
+                  'ex_cable_hammer_curl_with_rope' => 12,
+                  _ => 10,
+                }
+              : defaultStrengthReps,
+          repsMax: pullDay
+              ? switch (pick.slug) {
+                  'ex_assisted_pull_up' => 10,
+                  'ex_cable_hammer_curl_with_rope' => 15,
+                  _ => 12,
+                }
+              : defaultStrengthReps,
           restSeconds:
               preset?.restSeconds?.clamp(0, 600) ??
               (minutes <= 30 ? 60 : pick.restSeconds),
           loadKg: loadInfo.$1,
           loadBasis: loadInfo.$2,
-          targetRir: detrained ? 3 : 2,
+          targetRir: detrained || interactive && lowEnergy ? 3 : 2,
           cue: pick.cue,
         ),
       );
     }
 
-    if (chosen.isEmpty) {
+    if (chosen.isEmpty && !pullDay) {
       for (final muscle in candidateMuscles) {
         final fallback = _pickSafeExercise(
           muscle: muscle,
@@ -642,7 +735,9 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
 
     final hasCardio = chosen.any((e) => e.isCardio);
     final hasStrength = chosen.any((e) => !e.isCardio);
-    final title = detrained
+    final title = pullDay
+        ? (chosen.any((e) => e.primaryMuscle == '二头') ? '背部与二头' : '背部专项')
+        : detrained
         ? '恢复型全身训练'
         : minutes <= 30
         ? '高效短时训练'
@@ -1424,6 +1519,7 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
 
   WorkoutExercise? _pickSafeExercise({
     bool homeOnly = false,
+    List<String> preferred = const [],
     required String muscle,
     required Set<String> blockedTags,
     required bool preferMachine,
@@ -1431,8 +1527,13 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     required Set<String> excludeSlugs,
     Set<String> frequentSlugs = const {},
   }) {
+    final excludedIds = preferred.isEmpty
+        ? const <String>{}
+        : excludeSlugs.map(exerciseSourceId).toSet();
     bool excluded(String slug) =>
         excludeSlugs.contains(slug) ||
+        (excludedIds.isNotEmpty &&
+            excludedIds.contains(exerciseSourceId(slug))) ||
         (homeOnly && !isHomeBodyweightExerciseSlug(slug));
     if (muscle == '有氧') {
       final cardioCandidates = exerciseCatalog
@@ -1505,14 +1606,17 @@ class LocalWorkoutPlanner implements WorkoutPlanner {
     }
 
     // 2) Prefer canonical exercises when matching muscle and safe.
-    final canonical = switch (muscle) {
-      '腿部' => ['leg_press', 'machine_leg_curl'],
-      '胸部' => ['machine_chest_press'],
-      '背部' => ['lat_pulldown'],
-      _ => const <String>[],
-    };
+    final canonical = preferred.isNotEmpty
+        ? preferred
+        : switch (muscle) {
+            '腿部' => ['leg_press', 'machine_leg_curl'],
+            '胸部' => ['machine_chest_press'],
+            '背部' => ['lat_pulldown'],
+            _ => const <String>[],
+          };
     for (final slug in canonical) {
       if (excluded(slug)) continue;
+      if (preferred.isNotEmpty && muscleForExercise(slug) != muscle) continue;
       if (blockedTags.intersection(riskTagsForSlug(slug)).isNotEmpty) continue;
       final entry = catalogEntryForSlug(slug);
       return WorkoutExercise(

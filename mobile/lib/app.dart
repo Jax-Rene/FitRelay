@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'features/auth/login_screen.dart';
@@ -231,6 +232,14 @@ class _SuilianAppState extends State<SuilianApp> with WidgetsBindingObserver {
         theme: AppTheme.light,
         darkTheme: AppTheme.dark,
         themeMode: themeMode,
+        builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value:
+              (Theme.of(context).brightness == Brightness.dark
+                      ? SystemUiOverlayStyle.light
+                      : SystemUiOverlayStyle.dark)
+                  .copyWith(statusBarColor: Colors.transparent),
+          child: child!,
+        ),
         home: !_ready
             ? const Scaffold(body: Center(child: CircularProgressIndicator()))
             : !_loggedIn

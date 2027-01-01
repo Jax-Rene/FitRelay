@@ -359,7 +359,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home_adjust')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('60'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('应用调整'));
+      await tester.tap(find.text('应用调整'));
       await tester.pumpAndSettle();
       final wide = find.byKey(const ValueKey('home_wide_layout'));
       expect(wide, findsNothing);

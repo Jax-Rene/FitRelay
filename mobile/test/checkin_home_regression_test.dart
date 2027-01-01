@@ -268,6 +268,7 @@ void main() {
       required FitRelayStore store,
       required ApiClient api,
       DateTime? date,
+      bool openAdjustment = true,
     }) async {
       await tester.binding.setSurfaceSize(const Size(430, 1100));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -284,6 +285,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      if (openAdjustment) {
+        await tester.tap(find.byKey(const ValueKey('home_adjust')));
+        await tester.pumpAndSettle();
+      }
     }
 
     Future<void> tapText(WidgetTester tester, String text) async {
@@ -299,7 +304,7 @@ void main() {
       final (store, api, sent) = await buildHarness();
       await pumpHome(tester, store: store, api: api);
 
-      expect(find.textContaining('直接开始 · 40 分钟'), findsOneWidget);
+      expect(find.textContaining('让 Kimo 重新规划 · 40 分钟'), findsOneWidget);
       await tapText(tester, '文字补充');
       await tester.enterText(
         find.byKey(const ValueKey('home_checkin_text_input')),
@@ -307,8 +312,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('直接开始 · 60 分钟'), findsOneWidget);
-      await tapText(tester, '直接开始');
+      expect(find.textContaining('让 Kimo 重新规划 · 60 分钟'), findsOneWidget);
+      await tapText(tester, '让 Kimo 重新规划');
 
       final checkin = sent.single['checkin'] as Map<String, dynamic>;
       expect(checkin['available_minutes'], 60);
@@ -332,16 +337,16 @@ void main() {
           originalText,
         );
         await tester.pumpAndSettle();
-        expect(find.textContaining('直接开始 · 25 分钟'), findsOneWidget);
+        expect(find.textContaining('让 Kimo 重新规划 · 25 分钟'), findsOneWidget);
 
         await tapText(tester, '60');
-        expect(find.textContaining('直接开始 · 60 分钟'), findsOneWidget);
+        expect(find.textContaining('让 Kimo 重新规划 · 60 分钟'), findsOneWidget);
         final field = tester.widget<TextField>(
           find.byKey(const ValueKey('home_checkin_text_input')),
         );
         expect(field.controller?.text, originalText);
 
-        await tapText(tester, '直接开始');
+        await tapText(tester, '让 Kimo 重新规划');
 
         final checkin = sent.single['checkin'] as Map<String, dynamic>;
         expect(checkin['available_minutes'], 60);
@@ -369,7 +374,7 @@ void main() {
           '今天半小时，不想做有氧',
         );
         await tester.pumpAndSettle();
-        expect(find.textContaining('直接开始 · 30 分钟'), findsOneWidget);
+        expect(find.textContaining('让 Kimo 重新规划 · 30 分钟'), findsOneWidget);
         expect(find.text('✓ 不做有氧'), findsOneWidget);
         expect(find.text('✓ 不练腿'), findsOneWidget);
 
@@ -380,11 +385,11 @@ void main() {
           '',
         );
         await tester.pumpAndSettle();
-        expect(find.textContaining('直接开始 · 40 分钟'), findsOneWidget);
+        expect(find.textContaining('让 Kimo 重新规划 · 40 分钟'), findsOneWidget);
         expect(find.text('✓ 不练腿'), findsOneWidget);
         expect(find.text('✓ 不做有氧'), findsNothing);
 
-        await tapText(tester, '直接开始');
+        await tapText(tester, '让 Kimo 重新规划');
         final checkin = sent.single['checkin'] as Map<String, dynamic>;
         expect(checkin['available_minutes'], 40);
         expect(checkin['energy_level'], 4);
@@ -443,7 +448,7 @@ void main() {
         await tester.enterText(inputFinder, '今天只有25分钟，不能练腿');
         await tester.pumpAndSettle();
         expect(find.text('✓ 不练腿'), findsOneWidget);
-        expect(find.textContaining('直接开始 · 25 分钟'), findsOneWidget);
+        expect(find.textContaining('让 Kimo 重新规划 · 25 分钟'), findsOneWidget);
 
         // Collapse text input, then tap the text-derived constraint pill.
         await tapText(tester, '收起输入');
@@ -546,7 +551,7 @@ void main() {
         await tester.enterText(inputFinder, '今天腿先别练，来套核心，25分钟');
         await tester.pumpAndSettle();
         expect(find.text('✓ 不练腿'), findsOneWidget);
-        expect(find.textContaining('直接开始 · 25 分钟'), findsOneWidget);
+        expect(find.textContaining('让 Kimo 重新规划 · 25 分钟'), findsOneWidget);
         expect(
           tester.widget<TextField>(inputFinder).focusNode?.hasFocus,
           isTrue,
@@ -636,13 +641,13 @@ void main() {
       for (final (text, title) in [
         ('我想练普拉提深层肌肉', '垫上普拉提 · 深层核心'),
         ('想练深层核心', '深层核心稳定训练'),
-        ('今天不练普拉提', '全身唤醒正合适。'),
+        ('今天不练普拉提', '今日全身训练'),
         ('普拉提', '垫上普拉提 · 深层核心'),
-        ('', '全身唤醒正合适。'),
+        ('', '今日全身训练'),
       ]) {
         await tester.enterText(field, text);
         await tester.pumpAndSettle();
-        expect(find.text('今天\n$title'), findsOneWidget, reason: text);
+        expect(find.text(title), findsOneWidget, reason: text);
       }
       expect(sent, isEmpty);
     });
@@ -653,7 +658,13 @@ void main() {
       ) async {
         final (store, api, sent) = await buildHarness();
         final today = DateTime.now();
-        await pumpHome(tester, store: store, api: api, date: today);
+        await pumpHome(
+          tester,
+          store: store,
+          api: api,
+          date: today,
+          openAdjustment: !voice,
+        );
         const raw = '我想练普拉提深层肌肉';
         final field = find.byKey(const ValueKey('home_checkin_text_input'));
         if (voice) {
@@ -666,9 +677,8 @@ void main() {
         }
         await tester.pumpAndSettle();
         expect(tester.widget<TextField>(field).controller?.text, raw);
-        expect(find.text('今天\n垫上普拉提 · 深层核心'), findsOneWidget);
-        // The time-dependent greeting can also contain “直接开始”.
-        final start = find.byKey(const ValueKey('home_direct_start'));
+        expect(find.text('垫上普拉提 · 深层核心'), findsOneWidget);
+        final start = find.byKey(const ValueKey('home_generate_plan'));
         await tester.ensureVisible(start);
         await tester.tap(start);
         await tester.pumpAndSettle();

@@ -69,6 +69,7 @@ flutter:
 
   assets:
     - assets/branding/
+    - assets/today/
     - assets/exercises/
     - assets/exercise_library/
     - assets/muscles/

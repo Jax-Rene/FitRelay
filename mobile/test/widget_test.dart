@@ -155,7 +155,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('练完了'), findsNothing);
-    expect(find.textContaining('正合适'), findsOneWidget);
+    expect(find.byKey(const ValueKey('home_direct_start')), findsOneWidget);
     expect(find.text('重新开练'), findsNothing);
   });
 

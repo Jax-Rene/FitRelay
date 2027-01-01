@@ -298,6 +298,7 @@ Future<void> showKimoChatSheet(
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
+    showDragHandle: false, // The sheet draws its own handle inside the surface.
     builder: (_) => _KimoChatSheet(
       store: store,
       apiClient: apiClient ?? ApiClient(store: store),
@@ -564,13 +565,15 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
               padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
               child: Row(
                 children: [
-                  CoachCompanionAvatar(
-                    mood: _currentMood,
-                    size: 42,
-                    triggerKey: _avatarTrigger,
-                    onTap: () => setState(() => _avatarTrigger++),
-                  ),
-                  const SizedBox(width: 10),
+                  if (_messages.isNotEmpty) ...[
+                    CoachCompanionAvatar(
+                      mood: _currentMood,
+                      size: 42,
+                      triggerKey: _avatarTrigger,
+                      onTap: () => setState(() => _avatarTrigger++),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -630,15 +633,16 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
                       ),
                     ),
                   ),
-                  IconButton(
-                    tooltip: '清空对话',
-                    onPressed: _messages.isEmpty ? null : _confirmClearChat,
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 20,
-                      color: _messages.isEmpty ? c.lineStrong : c.muted,
+                  if (_messages.isNotEmpty)
+                    IconButton(
+                      tooltip: '清空对话',
+                      onPressed: _confirmClearChat,
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 20,
+                        color: c.muted,
+                      ),
                     ),
-                  ),
                   IconButton(
                     tooltip: '关闭',
                     onPressed: () => Navigator.pop(context),
@@ -790,7 +794,12 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
       padding: const EdgeInsets.fromLTRB(22, 26, 22, 20),
       child: Column(
         children: [
-          const CoachCompanionAvatar(mood: CoachMood.wave, size: 78),
+          CoachCompanionAvatar(
+            size: 96,
+            semanticLabel: '和 Kimo 打招呼',
+            triggerKey: _avatarTrigger,
+            onTap: () => setState(() => _avatarTrigger++),
+          ),
           const SizedBox(height: 14),
           Text(
             '嗨，我是 Kimo！',

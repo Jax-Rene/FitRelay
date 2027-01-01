@@ -85,6 +85,8 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      await tester.tap(find.byKey(const ValueKey('home_adjust')));
+      await tester.pumpAndSettle();
       await tap('60');
       await tap('不练腿');
       await tap('文字补充');
@@ -93,8 +95,11 @@ void main() {
         '今天只有25分钟，没睡好，不做有氧',
       );
       await tester.pumpAndSettle();
-      final preview = find.textContaining('直接开始 · 25 分钟').evaluate().length;
-      await tap('直接开始');
+      final preview = find
+          .textContaining('让 Kimo 重新规划 · 25 分钟')
+          .evaluate()
+          .length;
+      await tap('让 Kimo 重新规划');
       final checkin = sent.single['checkin'] as Map<String, dynamic>;
       expect(checkin['available_minutes'], 25);
       expect(checkin['energy_level'], 2);
@@ -388,6 +393,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('cached_today_plan_banner')),
+      );
       await tester.tap(find.byKey(const ValueKey('cached_today_plan_banner')));
       await tester.pumpAndSettle();
       final planScreen = tester.widget<PlanScreen>(find.byType(PlanScreen));
@@ -706,6 +714,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.byTooltip('个人中心'));
       await tester.tap(find.byTooltip('个人中心'));
       await tester.pumpAndSettle();
       expect(
