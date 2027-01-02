@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +34,7 @@ type coachChatMessagePayload struct {
 type aiMemoryCandidate struct {
 	MemoryType string `json:"memory_type"`
 	Content    string `json:"content"`
+	ReplacesID string `json:"replaces_id,omitempty"`
 }
 
 type aiChatReply struct {
@@ -398,10 +398,11 @@ func (s *server) postCoachChat(w http.ResponseWriter, r *http.Request) {
 		if m.Status != "" && m.Status != "confirmed" {
 			continue
 		}
-		memoryInput = append(memoryInput, map[string]string{
-			"memory_type": m.MemoryType,
-			"content":     m.Content,
-		})
+		entry := map[string]string{"memory_type": m.MemoryType, "content": m.Content}
+		if canReviseChatMemory(m) {
+			entry["id"] = m.ID
+		}
+		memoryInput = append(memoryInput, entry)
 	}
 
 	var aiResp aiChatReply
@@ -440,35 +441,24 @@ func (s *server) postCoachChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UnixMilli()
-	// Deduplicate and persist extracted memories.
-	savedNewMemories := make([]coachMemoryPayload, 0, len(aiResp.NewMemories))
-	for _, cand := range aiResp.NewMemories {
-		if len(savedNewMemories) >= 3 {
-			break
+	savedNewMemories := s.applyChatMemories(r, ownerKey, message, existingMemories, aiResp.NewMemories, seenKeys, now)
+	if !usedAI && len(aiResp.NewMemories) > 0 {
+		// Describe only the entries actually saved, including partial updates.
+		var contents []string
+		updated := false
+		for _, m := range savedNewMemories {
+			contents = append(contents, m.Content)
+			updated = updated || m.UpdatedAtMs > m.CreatedAtMs
 		}
-		content, _ := clampRunes(strings.TrimSpace(cand.Content), 48)
-		if content == "" {
-			continue
+		summary := strings.Join(contents, "、")
+		switch {
+		case len(contents) == 0:
+			aiResp.Reply = "收到。已保存的记忆保持不变，你可以在「教练记忆」里查看或修改。"
+		case updated:
+			aiResp.Reply = fmt.Sprintf("好，以后按「%s」来。之前的记录已经更新了。", summary)
+		default:
+			aiResp.Reply = fmt.Sprintf("记下了，「%s」。安排训练时我会参考。", summary)
 		}
-		key := normalizeMemoryKey(content)
-		if key == "" || seenKeys[key] || isSubstringDuplicate(key, seenKeys) {
-			continue
-		}
-		saved, err := s.upsertOwnerMemory(r, ownerKey, coachMemoryPayload{
-			ID:          fmt.Sprintf("mem_kimo_%d_%s", now, randomToken(4)),
-			MemoryType:  normalizeMemoryType(cand.MemoryType),
-			Content:     content,
-			Source:      "chat",
-			Confidence:  0.9,
-			Status:      "confirmed",
-			CreatedAtMs: now,
-			UpdatedAtMs: now,
-		})
-		if err != nil {
-			continue
-		}
-		seenKeys[key] = true
-		savedNewMemories = append(savedNewMemories, saved)
 	}
 
 	userMsgID := strings.TrimSpace(req.ClientMessageID)
@@ -529,71 +519,18 @@ func isSubstringDuplicate(key string, seen map[string]bool) bool {
 	return false
 }
 
-var (
-	reConstraintBody = regexp.MustCompile(`(膝盖|腰|右肩|左肩|肩膀|肩|手腕|脚踝|脖子|颈|背|胳膊|肘)[^，。！？,!?;；]*`)
-	reDislikeClause  = regexp.MustCompile(`(不喜欢|讨厌|不想做|不想练|别排|跳过)[^，。！？,!?;；]*`)
-	reHabitClause    = regexp.MustCompile(`(每周|一周|平时|习惯|通常|一般)[^，。！？,!?;；]*(练|健身|去|点|次|天)[^，。！？,!?;；]*`)
-	reExplicitRemember = regexp.MustCompile(`(帮我记住|帮我记一下|帮我记|记住|记一下|记下来|别忘了)[：:,，\s]*([^。！？!?]+)`)
-	reSplitClauses   = regexp.MustCompile(`[，。！？；,!?;]+`)
-)
-
-func extractDeterministicMemories(message string) []aiMemoryCandidate {
-	out := make([]aiMemoryCandidate, 0, 3)
-	add := func(memType, raw string) {
-		if len(out) >= 3 {
-			return
-		}
-		cleaned := strings.TrimSpace(raw)
-		cleaned = strings.TrimLeft(cleaned, "：:,，、 ")
-		cleaned, _ = clampRunes(cleaned, 40)
-		if utf8.RuneCountInString(cleaned) < 3 {
-			return
-		}
-		k := normalizeMemoryKey(cleaned)
-		for _, prev := range out {
-			if normalizeMemoryKey(prev.Content) == k {
-				return
-			}
-		}
-		out = append(out, aiMemoryCandidate{MemoryType: memType, Content: cleaned})
-	}
-
-	clauses := reSplitClauses.Split(message, -1)
-	for _, clause := range clauses {
-		c := strings.TrimSpace(clause)
-		if c == "" {
-			continue
-		}
-		if m := reConstraintBody.FindString(c); m != "" {
-			if strings.ContainsAny(c, "疼紧痛酸伤适热护久") || strings.Contains(c, "注意") || strings.Contains(c, "热身") {
-				add("constraint", m)
-				continue
-			}
-		}
-		if m := reDislikeClause.FindString(c); m != "" {
-			add("preference", m)
-			continue
-		}
-		if m := reHabitClause.FindString(c); m != "" {
-			add("habit", m)
-			continue
-		}
-		if sub := reExplicitRemember.FindStringSubmatch(c); len(sub) >= 3 {
-			add("preference", sub[2])
-			continue
-		}
-	}
-	return out
-}
-
 func deterministicKimoChatReply(
 	message string,
 	knownMemories []coachMemoryPayload,
 	_ []coachChatMessagePayload,
-	_ map[string]any,
+	ctx map[string]any,
 ) aiChatReply {
 	lower := strings.TrimSpace(message)
-	if strings.Contains(lower, "记得") || strings.Contains(lower, "记忆") || strings.Contains(lower, "忘了") {
+	if recallRequest.MatchString(lower) && !strings.Contains(lower, "别忘了") {
+		insights := summarizedTraining(ctx)
+		if len(knownMemories) == 0 && insights != "" {
+			return aiChatReply{Reply: insights, Mood: "proud"}
+		}
 		if len(knownMemories) == 0 {
 			return aiChatReply{
 				Reply: "我目前还没有存下你的专属记忆呢～你可以直接告诉我喜欢的动作、不喜欢什么，或者哪儿需要多热身，Kimo 立刻帮你记好！",
@@ -608,30 +545,30 @@ func deterministicKimoChatReply(
 			items = append(items, m.Content)
 		}
 		return aiChatReply{
-			Reply: fmt.Sprintf("当然记得！Kimo 小本本上记着 %d 件事：%s。以后聊天和排课我都会放在心上。", len(knownMemories), strings.Join(items, "、")),
+			Reply: fmt.Sprintf("当然记得！你告诉过我，%s。%s", strings.Join(items, "、"), insights),
 			Mood:  "proud",
 		}
 	}
 
 	candidates := extractDeterministicMemories(message)
 	if len(candidates) > 0 {
-		names := make([]string, 0, len(candidates))
-		for _, c := range candidates {
-			names = append(names, c.Content)
-		}
 		mood := "cheer"
-		reply := fmt.Sprintf("好嘞，Kimo 已经拿小本本记下来啦：「%s」。下次安排动作或者开练前我都会提醒你的！", strings.Join(names, "、"))
-		if strings.Contains(lower, "疼") || strings.Contains(lower, "痛") || strings.Contains(lower, "不舒服") || strings.Contains(lower, "紧") {
+		if bodyConstraint.MatchString(lower) {
 			mood = "rest"
-			reply = fmt.Sprintf("收到，身体第一！Kimo 帮你记下「%s」。今天训练前多活动一下，要是明显发疼就果断换动作或先休息。", strings.Join(names, "、"))
 		}
 		return aiChatReply{
-			Reply:       reply,
+			Reply:       "收到。",
 			Mood:        mood,
 			NewMemories: candidates,
 		}
 	}
 
+	if duration := habitDuration.FindString(lower); duration != "" && oneOffDuration.MatchString(lower) && !memoryQuestion.MatchString(lower) {
+		return aiChatReply{
+			Reply: fmt.Sprintf("了解，这次时间只有 %s。我会保留你平时的训练习惯。", duration),
+			Mood:  "ready",
+		}
+	}
 	switch {
 	case strings.Contains(lower, "累") || strings.Contains(lower, "困") || strings.Contains(lower, "不想动"):
 		return aiChatReply{

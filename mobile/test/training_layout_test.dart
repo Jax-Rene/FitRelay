@@ -105,6 +105,17 @@ void main() {
           final cover = t.getRect(find.byType(TrainingCover));
           final moves = t.getRect(_find('home_exercise_grid'));
           expect(cover.width, greaterThan(size.width * .86));
+          expect(cover.left, closeTo(moves.left, .1));
+          expect(cover.right, closeTo(moves.right, .1));
+          expect(cover.height, lessThanOrEqualTo(240));
+          expect(
+            t.getRect(_find('home_distribution')).left,
+            closeTo(cover.left, .1),
+          );
+          expect(
+            t.getRect(_find('home_pack_list')).right,
+            closeTo(cover.right, .1),
+          );
           expect(moves.top, greaterThan(cover.bottom));
           expect(moves.width, greaterThan(size.width * .85));
           expect(
@@ -126,6 +137,68 @@ void main() {
         }
         expect(t.takeException(), isNull, reason: '$size');
       }
+    },
+  );
+
+  testWidgets(
+    'unfolded masthead and allocation share a grid as the plan changes',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      t.view.physicalSize = const Size(768, 828);
+      await t.pumpWidget(
+        _window(HomeScreen(store: store, autoCheckUpdate: false)),
+      );
+      await t.pumpAndSettle();
+      final banner = t.getRect(find.byType(TrainingCover));
+      expect(banner.height, lessThan(200));
+      expect(
+        t.getRect(find.text('训练分配')).center.dy,
+        closeTo(t.getRect(find.text('常用训练')).center.dy, 1),
+      );
+      await t.drag(_find('home_time_scale'), const Offset(-180, 0));
+      await t.pumpAndSettle();
+      final plan = t.widget<TrainingGallery>(find.byType(TrainingGallery)).plan;
+      final counts = <String, int>{};
+      for (final move in plan.exercises) {
+        counts.update(
+          move.primaryMuscle,
+          (n) => n + move.sets,
+          ifAbsent: () => move.sets,
+        );
+      }
+      expect(counts.length, greaterThan(3));
+      final total = counts.values.reduce((a, b) => a + b);
+      expect(find.text('共 $total 组'), findsOneWidget);
+      Rect? previous;
+      for (final entry in counts.entries) {
+        final item = _find('home_volume_${entry.key}');
+        final bar = find.descendant(
+          of: item,
+          matching: find.byType(LinearProgressIndicator),
+        );
+        final current = t.getRect(bar);
+        expect(
+          t.widget<LinearProgressIndicator>(bar).value,
+          closeTo(entry.value / total, .001),
+        );
+        if (previous != null) {
+          expect(
+            current.center.dy - previous.center.dy,
+            greaterThanOrEqualTo(32),
+          );
+          expect(current.left, previous.left);
+          expect(current.right, previous.right);
+        }
+        previous = current;
+      }
+      await t.tap(find.byTooltip('切换列表'));
+      await t.pumpAndSettle();
+      final rows = t.getRect(_find('home_exercise_list'));
+      expect(rows.left, banner.left);
+      expect(rows.right, banner.right);
+      expect(t.takeException(), isNull);
     },
   );
 

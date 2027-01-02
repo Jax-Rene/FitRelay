@@ -409,6 +409,7 @@ func geminiSchemaForOperation(operation string) map[string]any {
 						"properties": map[string]any{
 							"memory_type": map[string]any{"type": "string", "enum": []string{"preference", "constraint", "habit", "context", "communication"}},
 							"content":     map[string]any{"type": "string"},
+							"replaces_id": map[string]any{"type": "string"},
 						},
 						"required": []string{"memory_type", "content"},
 					},

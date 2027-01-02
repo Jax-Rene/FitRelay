@@ -103,6 +103,12 @@ class TrainingPanels {
   final bool hinged;
   double get width => left + gap + right;
 
+  /// Inset the outside edges of a centred spread without moving its hinge.
+  TrainingPanels inset(double horizontal) {
+    assert(horizontal >= 0 && horizontal < math.min(left, right));
+    return TrainingPanels._(left - horizontal, gap, right - horizontal, hinged);
+  }
+
   static TrainingPanels? resolve(BuildContext context, double viewportWidth) {
     final data = MediaQuery.of(context);
     final width = viewportWidth - data.padding.horizontal;

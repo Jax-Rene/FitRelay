@@ -16,6 +16,7 @@ import '../models/user_profile.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import 'account_preferences.dart';
+import 'coach_learning.dart';
 import 'training_remote_sync.dart';
 
 class FitRelayStore {
@@ -23,6 +24,7 @@ class FitRelayStore {
 
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
   static const _memoriesKey = 'coach_memories_v1';
+  static const _hiddenInsightsKey = 'hidden_coach_insights_v1';
   static const _lastIntentKey = 'last_training_intent_v1';
   static const _activeSessionKey = 'active_workout_session_v1';
   static const _capabilitiesKey = 'exercise_capabilities_v1';
@@ -235,10 +237,53 @@ class FitRelayStore {
     return all.where((item) => item.status == 'confirmed').toList();
   }
 
+  Future<CoachInsights> loadCoachInsights({DateTime? now}) async {
+    final prefs = await AccountPreferences.resolve();
+    if (!prefs.isStillActive()) return const CoachInsights();
+    final records = await _historyStore.load(accountPrefs: prefs);
+    if (!prefs.isStillActive()) return const CoachInsights();
+    final hidden = _readStringSet(prefs, _hiddenInsightsKey);
+    final observations = [
+      ...conversationInsights(
+        _loadChatMessagesFrom(prefs),
+        _loadMemoriesFrom(prefs),
+      ),
+      ...trainingInsights(records, now: now ?? DateTime.now()),
+    ];
+    return CoachInsights(
+      items: observations.where((item) => !hidden.contains(item.id)).toList(),
+      hasHidden: hidden.isNotEmpty,
+    );
+  }
+
+  /// Only identifiers are stored. Passing null restores previously hidden insights.
+  Future<void> hideCoachInsight(String? id) async {
+    final epoch = AccountPreferences.currentEpoch;
+    final prefs = await AccountPreferences.resolve();
+    if (epoch != AccountPreferences.currentEpoch ||
+        !prefs.canWrite ||
+        !prefs.isStillActive()) {
+      return;
+    }
+    final ids = _readStringSet(prefs, _hiddenInsightsKey);
+    if (id != null) {
+      ids.add(id);
+    } else {
+      ids.clear();
+    }
+    await _writeStringSet(prefs, _hiddenInsightsKey, ids);
+    if (prefs.isStillActive()) revision.value++;
+  }
+
   Future<void> saveMemory(CoachMemory memory) async {
+    final epoch = AccountPreferences.currentEpoch;
     final rawPrefs = await SharedPreferences.getInstance();
     final prefs = await AccountPreferences.resolve(rawPrefs);
-    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    if (epoch != AccountPreferences.currentEpoch ||
+        !prefs.canWrite ||
+        !prefs.isStillActive(rawPrefs)) {
+      return;
+    }
     final current = _loadMemoriesFrom(prefs);
     final nextMemories = [
       memory,
@@ -274,9 +319,7 @@ class FitRelayStore {
           if (!prefs.isStillActive(rawPrefs)) return;
           await coachRemote.upsertCoachMemory(memory);
           if (!prefs.isStillActive(rawPrefs)) return;
-          final nextDirty = _readStringSet(prefs, _dirtyMemoriesKey);
-          nextDirty.remove(memory.id);
-          await _writeStringSet(prefs, _dirtyMemoriesKey, nextDirty);
+          await _markMemoriesSynced(prefs, [memory]);
         } catch (_) {
           // Keep marked dirty for retry on next sync.
         }
@@ -284,10 +327,42 @@ class FitRelayStore {
     }
   }
 
+  // Only clear pending writes for the exact revisions acknowledged. An
+  // edit made while the request was in flight still needs to be sent.
+  Future<void> _markMemoriesSynced(
+    AccountPreferences prefs,
+    Iterable<CoachMemory> acknowledged,
+  ) async {
+    if (!prefs.canWrite || !prefs.isStillActive()) return;
+    final dirty = _readStringSet(prefs, _dirtyMemoriesKey);
+    if (dirty.isEmpty) return;
+    final saved = {for (final m in acknowledged) m.id: m};
+    final count = dirty.length;
+    for (final m in _loadMemoriesFrom(prefs)) {
+      final remote = saved[m.id];
+      if (remote != null &&
+          remote.updatedAtMs == m.updatedAtMs &&
+          remote.content == m.content &&
+          remote.type == m.type &&
+          remote.source == m.source &&
+          remote.status == m.status) {
+        dirty.remove(m.id);
+      }
+    }
+    if (dirty.length != count) {
+      await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
+    }
+  }
+
   Future<void> deleteMemory(String id) async {
+    final epoch = AccountPreferences.currentEpoch;
     final rawPrefs = await SharedPreferences.getInstance();
     final prefs = await AccountPreferences.resolve(rawPrefs);
-    if (!prefs.canWrite || !prefs.isStillActive(rawPrefs)) return;
+    if (epoch != AccountPreferences.currentEpoch ||
+        !prefs.canWrite ||
+        !prefs.isStillActive(rawPrefs)) {
+      return;
+    }
     final current = _loadMemoriesFrom(prefs);
     final remaining = current.where((item) => item.id != id).toList();
     final saved = await prefs.setStringList(
@@ -393,6 +468,70 @@ class FitRelayStore {
     await _appendChatMessagesTo(prefs, incoming);
   }
 
+  /// Keep the reply in the account that sent the message, even if the chat
+  /// sheet has since closed. A manual change during inference wins.
+  Future<void> acceptCoachTurn(
+    KimoChatTurnResult result, {
+    required int epoch,
+    required List<CoachMemory> atSend,
+  }) async {
+    final prefs = await AccountPreferences.resolve();
+    bool active() =>
+        epoch == AccountPreferences.currentEpoch &&
+        prefs.canWrite &&
+        prefs.isStillActive();
+    if (!active()) return;
+    final before = {for (final m in atSend) m.id: m};
+    final current = {for (final m in _loadMemoriesFrom(prefs)) m.id: m};
+    bool accept(CoachMemory item) {
+      final old = before[item.id];
+      final local = current[item.id];
+      if (old == null) return local == null || local.content == item.content;
+      return local != null &&
+          local.content == old.content &&
+          local.updatedAtMs == old.updatedAtMs &&
+          (local.source == 'chat' || local.content == item.content);
+    }
+
+    final updates = result.newMemories.where(accept).toList();
+    if (result.source == 'local_fallback') {
+      for (final item in updates) {
+        if (!active()) return;
+        await saveMemory(item);
+      }
+    } else {
+      // The server has already committed its extractions. Echoing them back
+      // via saveMemory could race a correction on another device.
+      final remote = <String, CoachMemory>{
+        for (final m in result.memories.where(accept)) m.id: m,
+        for (final m in updates) m.id: m,
+      };
+      if (remote.isNotEmpty) {
+        await _mergeMemoriesFromServerInto(
+          prefs,
+          remote.values.toList(),
+          // An offline memory can be bootstrapped and corrected in this
+          // very turn. Do not let the pending original undo the correction.
+          revised: {for (final m in updates) m.id},
+        );
+        if (active()) await _markMemoriesSynced(prefs, remote.values);
+      }
+    }
+    if (!active()) return;
+    final reply = result.assistantMessage;
+    await _appendChatMessagesTo(prefs, [
+      result.userMessage,
+      CoachChatMessage(
+        id: reply.id,
+        role: reply.role,
+        content: reply.content,
+        mood: reply.mood,
+        createdAtMs: reply.createdAtMs,
+        extractedMemories: updates,
+      ),
+    ]);
+  }
+
   Future<void> clearChatMessages({bool syncRemote = true}) async {
     final rawPrefs = await SharedPreferences.getInstance();
     final prefs = await AccountPreferences.resolve(rawPrefs);
@@ -414,8 +553,9 @@ class FitRelayStore {
 
   Future<void> _mergeMemoriesFromServerInto(
     AccountPreferences prefs,
-    List<CoachMemory> remoteMemories,
-  ) async {
+    List<CoachMemory> remoteMemories, {
+    Set<String> revised = const {},
+  }) async {
     if (!prefs.canWrite || !prefs.isStillActive()) return;
     final dirty = _readStringSet(prefs, _dirtyMemoriesKey);
     final deleted = _readStringSet(prefs, _deletedMemoriesKey);
@@ -433,10 +573,19 @@ class FitRelayStore {
     }
     for (final m in local) {
       if (deleted.contains(m.id)) continue;
-      if (!dirty.contains(m.id) && byId.containsKey(m.id)) continue;
+      final incoming = byId[m.id];
+      final pending = dirty.contains(m.id) && !revised.contains(m.id);
+      if (!pending && incoming != null) {
+        if (m.source == 'chat' &&
+            incoming.source == 'chat' &&
+            m.updatedAtMs > incoming.updatedAtMs &&
+            !revised.contains(m.id)) {
+          byId[m.id] = m;
+        }
+        continue;
+      }
       final key = _normMemContent(m.content);
-      if (dirty.contains(m.id) ||
-          (key.isNotEmpty && !seenContents.contains(key))) {
+      if (pending || (key.isNotEmpty && !seenContents.contains(key))) {
         byId[m.id] = m;
         if (key.isNotEmpty) seenContents.add(key);
       }
@@ -488,21 +637,19 @@ class FitRelayStore {
       await _writeStringSet(prefs, _deletedMemoriesKey, deleted);
 
       final localById = {for (final m in localMemories) m.id: m};
-      for (final id in dirty.toList()) {
+      final acknowledged = <CoachMemory>[];
+      for (final id in dirty) {
         if (!prefs.isStillActive(rawPrefs)) return false;
         final mem = localById[id];
-        if (mem == null) {
-          dirty.remove(id);
-          continue;
-        }
+        if (mem == null) continue;
         try {
           await coachRemote.upsertCoachMemory(mem);
           if (!prefs.isStillActive(rawPrefs)) return false;
-          dirty.remove(id);
+          acknowledged.add(mem);
         } catch (_) {}
       }
       if (!prefs.isStillActive(rawPrefs)) return false;
-      await _writeStringSet(prefs, _dirtyMemoriesKey, dirty);
+      await _markMemoriesSynced(prefs, acknowledged);
 
       if (!prefs.isStillActive(rawPrefs)) return false;
       final remoteData = await coachRemote.fetchCoachChat(limit: 60);
@@ -1898,6 +2045,7 @@ class FitRelayStore {
     }
     if (!prefs.isStillActive(rawPrefs)) return;
     await prefs.remove(_memoriesKey);
+    await prefs.remove(_hiddenInsightsKey);
     await prefs.remove(_chatMessagesKey);
     await prefs.remove(_dirtyMemoriesKey);
     await prefs.remove(_deletedMemoriesKey);

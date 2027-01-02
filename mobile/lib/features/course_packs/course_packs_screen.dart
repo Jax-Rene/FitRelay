@@ -1354,6 +1354,62 @@ class _CoursePacksScreenState extends State<CoursePacksScreen> {
   }
 }
 
+class CourseStartButton extends StatelessWidget {
+  const CourseStartButton({
+    super.key,
+    required this.pack,
+    required this.onStart,
+  });
+
+  final WorkoutCoursePack pack;
+  final VoidCallback? onStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    // Keep the full tap target even though the visible pill is slimmer.
+    // Only saved packs use the solid brand colour in a list of templates.
+    final template = pack.isBuiltIn;
+    return TactilePress(
+      enabled: onStart != null,
+      haptic: true,
+      pressedScale: .94,
+      child: FilledButton(
+        onPressed: onStart,
+        style: FilledButton.styleFrom(
+          backgroundColor: template ? c.panelSoft : c.accent,
+          foregroundColor: template ? c.text : c.onAccent,
+          shape: const StadiumBorder(),
+          side: template ? BorderSide(color: c.lineStrong, width: .8) : null,
+          minimumSize: const Size(68, 34),
+          padding: const EdgeInsets.fromLTRB(9, 5, 13, 5),
+          visualDensity: VisualDensity.standard,
+          tapTargetSize: MaterialTapTargetSize.padded,
+          textStyle: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w800,
+            height: 1.15,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.play_arrow_rounded,
+              size: MediaQuery.textScalerOf(
+                context,
+              ).scale(19).clamp(19.0, 28.0),
+              color: template && onStart != null ? c.accent : null,
+            ),
+            const SizedBox(width: 2),
+            Text('开练', semanticsLabel: '开练 ${pack.name}'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _CoursePackRow extends StatelessWidget {
   const _CoursePackRow({
     super.key,
@@ -1427,46 +1483,7 @@ class _CoursePackRow extends StatelessWidget {
       ],
     );
 
-    // Keep the full tap target even though the visible pill is slimmer.
-    // Only saved packs use the solid brand colour in a list of templates.
-    final template = pack.isBuiltIn;
-    final startButton = TactilePress(
-      enabled: onStart != null,
-      haptic: true,
-      pressedScale: .94,
-      child: FilledButton(
-        onPressed: onStart,
-        style: FilledButton.styleFrom(
-          backgroundColor: template ? c.panelSoft : c.accent,
-          foregroundColor: template ? c.text : c.onAccent,
-          shape: const StadiumBorder(),
-          side: template ? BorderSide(color: c.lineStrong, width: .8) : null,
-          minimumSize: const Size(68, 34),
-          padding: const EdgeInsets.fromLTRB(9, 5, 13, 5),
-          visualDensity: VisualDensity.standard,
-          tapTargetSize: MaterialTapTargetSize.padded,
-          textStyle: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w800,
-            height: 1.15,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.play_arrow_rounded,
-              size: MediaQuery.textScalerOf(
-                context,
-              ).scale(19).clamp(19.0, 28.0),
-              color: template && onStart != null ? c.accent : null,
-            ),
-            const SizedBox(width: 2),
-            Text('开练', semanticsLabel: '开练 ${pack.name}'),
-          ],
-        ),
-      ),
-    );
+    final startButton = CourseStartButton(pack: pack, onStart: onStart);
 
     final moreButton = IconButton(
       tooltip: '更多操作 ${pack.name}',

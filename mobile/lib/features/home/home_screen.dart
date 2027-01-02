@@ -1439,8 +1439,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             usingCustomPacks ? '我的课程包' : '常用训练',
             style: TextStyle(
               color: c.text,
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
+              fontSize: split && ready ? 16 : 15,
+              fontWeight: split && ready ? FontWeight.w800 : FontWeight.w700,
             ),
           ),
           const Spacer(),
@@ -1594,16 +1594,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (context, constraints) {
         final maxWidth = constraints.maxWidth;
         final topMetaStyle = TextStyle(
-          color: c.muted,
-          fontSize: 12.5,
-          height: 1.35,
+          color: split && ready ? c.text : c.muted,
+          fontSize: split && ready ? 14 : 12.5,
+          height: split && ready ? 1.5 : 1.35,
           fontWeight: FontWeight.w600,
           fontFeatures: AppTextStyles.tabular,
         );
         final metaSubStyle = TextStyle(
           color: c.muted,
-          fontSize: 11.5,
-          height: 1.35,
+          fontSize: split && ready ? 13 : 11.5,
+          height: split && ready ? 1.5 : 1.35,
           fontFeatures: AppTextStyles.tabular,
         );
         final healthActionStyle = TextStyle(
@@ -1758,7 +1758,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               overflowSpacing: 8,
               children: [heading, actions],
             ),
-            for (final line in secondary) ...[const SizedBox(height: 2), line],
+            for (final line in secondary) ...[
+              SizedBox(height: split && ready ? 6 : 2),
+              line,
+            ],
           ],
         );
       },
@@ -1793,7 +1796,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         store: _store,
         voice: _voiceInputService,
         date: today,
-        panels: panels,
+        // A single margin for the banner, posters and both lower columns.
+        panels: panels?.inset(width < 640 ? 10 : 16),
         busy: _loading,
         onStart: _startPreview,
         onGenerate: _generate,
@@ -1821,25 +1825,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         information: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (_todayCachedPlan case final saved?) _savedPlanBanner(c, saved),
+            if (_todayCachedPlan case final saved?) ...[
+              _savedPlanBanner(c, saved, split),
+              if (split) const SizedBox(height: 16),
+            ],
             status,
             if (limitation.isNotEmpty && limitation != '暂无')
               Text(
                 '需留意的部位：$limitation。',
                 style: TextStyle(color: c.textSecondary),
               ),
-            if (split) ...libraryEntry,
             if (companion.greeting.isNotEmpty) ...[
               const SizedBox(height: 12),
-              if (companion.tag.isNotEmpty)
+              if (companion.tag.isNotEmpty) ...[
                 Text(
                   companion.tag,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: split ? 13 : 12,
                     fontWeight: FontWeight.w700,
                     color: c.text,
                   ),
                 ),
+                if (split) const SizedBox(height: 4),
+              ],
               Text(
                 companion.greeting,
                 style: TextStyle(
@@ -1849,6 +1857,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
             ],
+            if (split) ...libraryEntry,
           ],
         ),
       );
@@ -2386,8 +2395,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _savedPlanBanner(AppPalette c, WorkoutPlan cachedPlan) => Padding(
-    padding: const EdgeInsets.only(top: 14),
+  Widget _savedPlanBanner(
+    AppPalette c,
+    WorkoutPlan cachedPlan,
+    bool split,
+  ) => Padding(
+    padding: EdgeInsets.only(top: split ? 0 : 14),
     child: _CancelSwipe(
       key: ValueKey('cancel_plan_${cachedPlan.id}'),
       label: '取消今日计划',
@@ -2669,17 +2682,10 @@ class _WidePackTile extends StatelessWidget {
               ),
             ),
           ),
-          Semantics(
-            label: pack.name,
-            child: TextButton(
-              key: ValueKey('home_pack_start_$index'),
-              onPressed: onStart,
-              style: TextButton.styleFrom(
-                foregroundColor: c.accent,
-                minimumSize: const Size(64, 48),
-              ),
-              child: const Text('开练 ›'),
-            ),
+          CourseStartButton(
+            key: ValueKey('home_pack_start_$index'),
+            pack: pack,
+            onStart: onStart,
           ),
           const SizedBox(width: 6),
         ],

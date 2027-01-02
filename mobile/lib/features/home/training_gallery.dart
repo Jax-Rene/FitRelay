@@ -102,7 +102,11 @@ class _TrainingGalleryState extends State<TrainingGallery> {
               key: ValueKey(item.slug),
               child: widget.list
                   ? _ExerciseRow(item: item)
-                  : _ExercisePoster(item: item, index: index),
+                  : _ExercisePoster(
+                      item: item,
+                      index: index,
+                      wide: widget.panels != null,
+                    ),
             ),
           ),
         ),
@@ -117,8 +121,8 @@ class _TrainingGalleryState extends State<TrainingGallery> {
     final reduced = MediaQuery.disableAnimationsOf(context);
     if (widget.panels case final panels?) {
       const gap = 12.0;
-      final left = panels.left - 15;
-      final right = panels.right - 15;
+      final left = panels.left;
+      final right = panels.right;
       final list = widget.list;
       int capacity(double width) =>
           list ? 1 : ((width + gap) / 130).floor().clamp(1, 6);
@@ -126,7 +130,7 @@ class _TrainingGalleryState extends State<TrainingGallery> {
           ? 2
           : panels.hinged
           ? capacity(left) + capacity(right)
-          : capacity(panels.width - 30);
+          : capacity(panels.width);
       final rows = <Widget>[];
       // Balance short final rows and keep a physical hinge in a gutter.
       for (int start = 0; start < count;) {
@@ -155,7 +159,7 @@ class _TrainingGalleryState extends State<TrainingGallery> {
             ],
           ],
         );
-        final w = (panels.width - 30 - (n - 1) * gap) / n;
+        final w = (panels.width - (n - 1) * gap) / n;
         if (start > 0) {
           rows.add(
             list
@@ -273,16 +277,21 @@ class _TrainingGalleryState extends State<TrainingGallery> {
 }
 
 class _ExercisePoster extends StatelessWidget {
-  const _ExercisePoster({required this.item, required this.index});
+  const _ExercisePoster({
+    required this.item,
+    required this.index,
+    required this.wide,
+  });
   final WorkoutExercise item;
   final int index;
+  final bool wide;
   @override
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(18),
     child: Stack(
       fit: StackFit.expand,
       children: [
-        ExerciseCover(item),
+        ExerciseCover(item, alignment: Alignment(0, wide ? -.88 : -.4)),
         const DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(

@@ -18,6 +18,7 @@ import '../models/workout_record.dart';
 import '../widgets/coach_companion.dart';
 import 'account_preferences.dart';
 import 'checkin_parser.dart';
+import 'coach_learning.dart';
 import 'credential_store.dart';
 import 'deep_core.dart';
 import 'health_connect_service.dart';
@@ -1692,6 +1693,11 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       message: message,
       clientMessageId: clientMessageId,
       existingMemories: clientMemories,
+      insights:
+          (context?['training_insights'] as List?)
+              ?.whereType<String>()
+              .toList() ??
+          const [],
     );
   }
 
@@ -2151,13 +2157,11 @@ String buildLocalCoachComment({
   return base;
 }
 
-String _normalizeMemoryKey(String value) =>
-    value.toLowerCase().replaceAll(RegExp(r'[\s，。！？、；：,.!?;:]+'), '').trim();
-
 KimoChatTurnResult buildLocalKimoChatReply({
   required String message,
   required String clientMessageId,
   List<CoachMemory> existingMemories = const [],
+  List<String> insights = const [],
 }) {
   final now = DateTime.now().millisecondsSinceEpoch;
   final trimmed = message.trim();
@@ -2171,10 +2175,19 @@ KimoChatTurnResult buildLocalKimoChatReply({
   // Recall branch
   if (trimmed.contains('记得') ||
       trimmed.contains('记忆') ||
-      trimmed.contains('忘了')) {
-    final reply = existingMemories.isEmpty
+      trimmed.contains('忘了') && !trimmed.contains('别忘了') ||
+      insights.isNotEmpty &&
+          RegExp('规律|训练习惯|训练洞察|最近.*练得|训练情况').hasMatch(trimmed) &&
+          RegExp('[?？]|吗|如何|怎么样|哪些').hasMatch(trimmed)) {
+    final recall = existingMemories.isEmpty
         ? '我目前还没有存下你的专属记忆呢～你可以直接告诉我喜欢的动作、不喜欢什么，或者哪儿需要多热身，Kimo 立刻帮你记好！'
-        : '当然记得！Kimo 小本本上记着 ${existingMemories.length} 件事：${existingMemories.take(5).map((m) => m.content).join('、')}。以后聊天和排课我都会放在心上。';
+        : '当然记得！你告诉过我，${existingMemories.take(5).map((m) => m.content).join('、')}。';
+    final reply = insights.isEmpty
+        ? recall
+        : [
+            if (existingMemories.isNotEmpty) recall,
+            '从训练记录看，${insights.join()}',
+          ].join('\n');
     final assistantMsg = CoachChatMessage(
       id: 'msg_a_${now + 1}',
       role: 'assistant',
@@ -2191,79 +2204,10 @@ KimoChatTurnResult buildLocalKimoChatReply({
     );
   }
 
-  // Deterministic memory extraction from Chinese clauses
-  final seenKeys = existingMemories
-      .map((m) => _normalizeMemoryKey(m.content))
-      .where((k) => k.isNotEmpty)
-      .toSet();
-  final extracted = <CoachMemory>[];
-  void addMemory(MemoryType type, String raw) {
-    if (extracted.length >= 3) return;
-    var cleaned = raw.trim().replaceFirst(RegExp(r'^[：:,，、\s]+'), '');
-    if (cleaned.length > 40) cleaned = cleaned.substring(0, 40).trim();
-    if (cleaned.length < 3) return;
-    final key = _normalizeMemoryKey(cleaned);
-    if (key.isEmpty || seenKeys.contains(key)) return;
-    if (key.length >= 4 &&
-        seenKeys.any(
-          (k) => k.length >= 4 && (k.contains(key) || key.contains(k)),
-        )) {
-      return;
-    }
-    seenKeys.add(key);
-    final idx = extracted.length;
-    extracted.add(
-      CoachMemory(
-        id: 'mem_kimo_${now}_$idx',
-        type: type,
-        content: cleaned,
-        source: 'chat',
-        confidence: 0.9,
-        status: 'confirmed',
-        createdAtMs: now,
-        updatedAtMs: now,
-      ),
-    );
-  }
-
-  final constraintRe = RegExp(
-    r'(膝盖|腰|右肩|左肩|肩膀|肩|手腕|脚踝|脖子|颈|背|胳膊|肘)[^，。！？,!?;；]*',
-  );
-  final dislikeRe = RegExp(r'(不喜欢|讨厌|不想做|不想练|别排|跳过)[^，。！？,!?;；]*');
-  final habitRe = RegExp(
-    r'(每周|一周|平时|习惯|通常|一般)[^，。！？,!?;；]*(练|健身|去|点|次|天)[^，。！？,!?;；]*',
-  );
-  final rememberRe = RegExp(
-    r'(帮我记住|帮我记一下|帮我记|记住|记一下|记下来|别忘了)[：:,，\s]*([^。！？!?]+)',
-  );
-
-  for (final rawClause in trimmed.split(RegExp(r'[，。！？；,!?;]+'))) {
-    final c = rawClause.trim();
-    if (c.isEmpty) continue;
-    final cm = constraintRe.firstMatch(c);
-    if (cm != null &&
-        (RegExp(r'[疼紧痛酸伤适热护久]').hasMatch(c) ||
-            c.contains('注意') ||
-            c.contains('热身'))) {
-      addMemory(MemoryType.constraint, cm.group(0)!);
-      continue;
-    }
-    final dm = dislikeRe.firstMatch(c);
-    if (dm != null) {
-      addMemory(MemoryType.preference, dm.group(0)!);
-      continue;
-    }
-    final hm = habitRe.firstMatch(c);
-    if (hm != null) {
-      addMemory(MemoryType.habit, hm.group(0)!);
-      continue;
-    }
-    final rm = rememberRe.firstMatch(c);
-    if (rm != null && rm.group(2) != null) {
-      addMemory(MemoryType.preference, rm.group(2)!);
-      continue;
-    }
-  }
+  final extracted = learnFromChat(trimmed, existingMemories, now);
+  final oneOff = RegExp(
+    r'(?:今天|这次|今晚).*?(?:只剩|只有|只能练|就剩|只够).*?([0-9一二三四五六七八九十半两]+\s*(?:分钟|小时))',
+  ).firstMatch(trimmed)?.group(1);
 
   String reply;
   CoachMood mood;
@@ -2274,11 +2218,17 @@ KimoChatTurnResult buildLocalKimoChatReply({
         trimmed.contains('不舒服') ||
         trimmed.contains('紧')) {
       mood = CoachMood.rest;
-      reply = '收到，身体第一！Kimo 帮你记下「$summary」。今天训练前多活动一下，要是明显发疼就果断换动作或先休息。';
+      reply = '记下了，「$summary」。安排训练时我会参考。';
     } else {
       mood = CoachMood.cheer;
-      reply = '好嘞，Kimo 已经拿小本本记下来啦：「$summary」。下次安排动作或者开练前我都会提醒你的！';
+      reply = extracted.any((m) => m.updatedAtMs > m.createdAtMs)
+          ? '好，以后按「$summary」来。之前的记录已经更新了。'
+          : '记下了，「$summary」。安排训练时我会参考。';
     }
+  } else if (oneOff != null &&
+      !RegExp(r'[？?]|吗\s*$|怎么办|是不是|能不能|要不要|建议我').hasMatch(trimmed)) {
+    mood = CoachMood.ready;
+    reply = '了解，这次时间只有 $oneOff。我会保留你平时的训练习惯。';
   } else if (trimmed.contains('累') ||
       trimmed.contains('困') ||
       trimmed.contains('不想动')) {
@@ -2311,7 +2261,12 @@ KimoChatTurnResult buildLocalKimoChatReply({
     userMessage: userMsg,
     assistantMessage: assistantMsg,
     newMemories: extracted,
-    memories: [...extracted, ...existingMemories],
+    memories: [
+      ...extracted,
+      ...existingMemories.where(
+        (m) => !extracted.any((change) => change.id == m.id),
+      ),
+    ],
     source: 'local_fallback',
   );
 }

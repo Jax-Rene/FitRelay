@@ -120,6 +120,7 @@ class AccountPreferences {
     'coach_greeting_cache_v1',
     // Coach memories, chat & dirty flags
     'coach_memories_v1',
+    'hidden_coach_insights_v1',
     'kimo_chat_messages_v1',
     'dirty_coach_memories_v1',
     'deleted_coach_memories_v1',

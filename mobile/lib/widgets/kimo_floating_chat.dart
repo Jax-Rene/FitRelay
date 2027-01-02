@@ -6,11 +6,14 @@ import 'package:flutter/services.dart';
 
 import '../models/coach_chat.dart';
 import '../models/coach_memory.dart';
+import '../services/account_preferences.dart';
 import '../services/api_client.dart';
+import '../services/coach_learning.dart';
 import '../services/local_store.dart';
 import '../services/voice_input_service.dart';
 import '../theme/app_theme.dart';
 import 'coach_companion.dart';
+import 'coach_notebook.dart';
 import 'voice_hold_button.dart';
 
 /// Draggable floating Kimo bubble overlay mounted above authenticated routes.
@@ -103,7 +106,10 @@ class _KimoFloatingOverlayState extends State<KimoFloatingOverlay> {
         final h = constraints.maxHeight;
         final safePad = MediaQuery.paddingOf(context);
         final minY = safePad.top + _topMargin;
-        final maxY = math.max(minY + 1, h - safePad.bottom - _bottomMargin - _bubbleSize);
+        final maxY = math.max(
+          minY + 1,
+          h - safePad.bottom - _bottomMargin - _bubbleSize,
+        );
         final dockedX = _dockedRight
             ? math.max(_edgePadding, w - _bubbleSize - _edgePadding)
             : _edgePadding;
@@ -149,7 +155,10 @@ class _KimoFloatingOverlayState extends State<KimoFloatingOverlay> {
                     final centerX = pos.dx + _bubbleSize / 2;
                     setState(() {
                       _dockedRight = centerX >= w / 2;
-                      _yFraction = ((pos.dy - minY) / (maxY - minY)).clamp(0.0, 1.0);
+                      _yFraction = ((pos.dy - minY) / (maxY - minY)).clamp(
+                        0.0,
+                        1.0,
+                      );
                       _dragPosition = null;
                       _triggerKey++;
                     });
@@ -187,7 +196,9 @@ class _KimoBubbleWidget extends StatelessWidget {
       container: true,
       explicitChildNodes: false,
       excludeSemantics: true,
-      label: memoryCount > 0 ? '打开 Kimo 教练对话，已记住 $memoryCount 条偏好' : '打开 Kimo 教练对话',
+      label: memoryCount > 0
+          ? '打开 Kimo 教练对话，已记住 $memoryCount 条偏好'
+          : '打开 Kimo 教练对话',
       button: true,
       child: Material(
         color: Colors.transparent,
@@ -226,7 +237,10 @@ class _KimoBubbleWidget extends StatelessWidget {
               Positioned(
                 bottom: 0,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1,
+                  ),
                   decoration: BoxDecoration(
                     color: c.accent,
                     borderRadius: BorderRadius.circular(999),
@@ -255,15 +269,19 @@ class _KimoBubbleWidget extends StatelessWidget {
                   top: -2,
                   right: 0,
                   child: Container(
-                    constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                    constraints: const BoxConstraints(
+                      minWidth: 16,
+                      minHeight: 16,
+                    ),
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     decoration: BoxDecoration(
                       color: c.sage,
                       shape: memoryCount < 10
                           ? BoxShape.circle
                           : BoxShape.rectangle,
-                      borderRadius:
-                          memoryCount < 10 ? null : BorderRadius.circular(999),
+                      borderRadius: memoryCount < 10
+                          ? null
+                          : BorderRadius.circular(999),
                       border: Border.all(color: c.panel, width: 1.5),
                     ),
                     alignment: Alignment.center,
@@ -328,6 +346,11 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
 
   List<CoachChatMessage> _messages = const [];
   List<CoachMemory> _memories = const [];
+  CoachInsights _insights = const CoachInsights();
+  final _epoch = AccountPreferences.currentEpoch;
+  bool get _sameAccount =>
+      _epoch == AccountPreferences.currentEpoch &&
+      !AccountPreferences.isTransitioning;
   CoachMood _currentMood = CoachMood.wave;
   int _avatarTrigger = 0;
   bool _sending = false;
@@ -350,13 +373,15 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
     final results = await Future.wait([
       widget.store.loadChatMessages(),
       widget.store.loadMemories(),
+      widget.store.loadCoachInsights(),
     ]);
-    if (!mounted) return;
+    if (!mounted || !_sameAccount) return;
     final msgs = results[0] as List<CoachChatMessage>;
     final mems = results[1] as List<CoachMemory>;
     setState(() {
       _messages = msgs;
       _memories = mems;
+      _insights = results[2] as CoachInsights;
       if (msgs.isNotEmpty) {
         final lastAssistant = msgs.lastWhere(
           (m) => !m.isUser,
@@ -376,11 +401,13 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
 
   Future<void> _syncRemoteQuietly() async {
     final ok = await widget.store.syncCoachDataWithRemote();
-    if (!ok || !mounted) return;
+    if (!ok || !mounted || !_sameAccount || _sending) return;
     final msgs = await widget.store.loadChatMessages();
     final mems = await widget.store.loadMemories();
-    if (!mounted) return;
+    final insights = await widget.store.loadCoachInsights();
+    if (!mounted || !_sameAccount || _sending) return;
     setState(() {
+      _insights = insights;
       _messages = msgs;
       _memories = mems;
     });
@@ -406,6 +433,7 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
   Future<Map<String, dynamic>> _buildContext() async {
     final profile = await widget.store.loadProfile();
     final records = await widget.store.loadRecords();
+    final insights = await widget.store.loadCoachInsights();
     final recent = records.take(3).map((r) {
       return {
         'title': r.planTitle ?? '训练',
@@ -421,12 +449,13 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
       'limitation': profile.limitation,
       'environment': profile.defaultEnvironment,
       if (recent.isNotEmpty) 'recent_workouts': recent,
+      if (insights.training.isNotEmpty) 'training_insights': insights.training,
     };
   }
 
   Future<void> _send([String? presetText]) async {
     final text = (presetText ?? _inputController.text).trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty || _sending || !_sameAccount) return;
     if (presetText == null) {
       _inputController.clear();
     }
@@ -448,27 +477,24 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
 
     try {
       final ctx = await _buildContext();
+      final atSend = await widget.store.confirmedMemories();
+      if (!_sameAccount) return;
       final result = await widget.apiClient.sendCoachChat(
         message: text,
         clientMessageId: userMsgId,
         context: ctx,
-        clientMemories: _memories,
+        clientMemories: atSend,
       );
 
-      await widget.store.appendChatMessages([
-        result.userMessage,
-        result.assistantMessage,
-      ]);
-      for (final mem in result.newMemories) {
-        await widget.store.saveMemory(mem);
-      }
-      if (result.source == 'ai' || result.source == 'deterministic_fallback') {
-        await widget.store.mergeMemoriesFromServer(result.memories);
-      }
+      if (!_sameAccount) return;
+      await widget.store.acceptCoachTurn(result, epoch: _epoch, atSend: atSend);
+      if (!mounted || !_sameAccount) return;
+      final insights = await widget.store.loadCoachInsights();
       final latestMemories = await widget.store.loadMemories();
       final latestMessages = await widget.store.loadChatMessages();
-      if (!mounted) return;
+      if (!mounted || !_sameAccount) return;
       setState(() {
+        _insights = insights;
         _messages = latestMessages;
         _memories = latestMemories;
         _currentMood = result.assistantMessage.mood;
@@ -500,10 +526,12 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || !_sameAccount) return;
     await widget.store.clearChatMessages();
-    if (!mounted) return;
+    final insights = await widget.store.loadCoachInsights();
+    if (!mounted || !_sameAccount) return;
     setState(() {
+      _insights = insights;
       _messages = const [];
       _currentMood = CoachMood.wave;
       _avatarTrigger++;
@@ -521,7 +549,12 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
     if (!mounted) return;
     final mems = await widget.store.loadMemories();
     if (!mounted) return;
-    setState(() => _memories = mems);
+    final insights = await widget.store.loadCoachInsights();
+    if (!mounted || !_sameAccount) return;
+    setState(() {
+      _memories = mems;
+      _insights = insights;
+    });
   }
 
   @override
@@ -610,7 +643,7 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            '记忆 ${_memories.length}',
+                            '记忆 ${_memories.length + _insights.items.length}',
                             style: TextStyle(
                               color: c.sage,
                               fontSize: 11.5,
@@ -625,7 +658,7 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
                   if (_messages.isNotEmpty)
                     IconButton(
                       tooltip: '清空对话',
-                      onPressed: _confirmClearChat,
+                      onPressed: _sending ? null : _confirmClearChat,
                       icon: Icon(
                         Icons.delete_outline_rounded,
                         size: 20,
@@ -851,9 +884,7 @@ class _ChatMessageRow extends StatelessWidget {
                 bottomLeft: Radius.circular(16),
                 bottomRight: Radius.circular(16),
               ),
-              border: Border.all(
-                color: c.accent.withValues(alpha: 0.25),
-              ),
+              border: Border.all(color: c.accent.withValues(alpha: 0.25)),
             ),
             child: Text(
               message.content,
@@ -917,7 +948,9 @@ class _ChatMessageRow extends StatelessWidget {
                             ),
                           ),
                           child: Text(
-                            '✦ Kimo 记住了：${mem.content}',
+                            mem.updatedAtMs > mem.createdAtMs
+                                ? 'Kimo 已更新 · ${mem.content}'
+                                : '✦ Kimo 记住了：${mem.content}',
                             style: TextStyle(
                               color: c.sage,
                               fontSize: 11,
@@ -951,6 +984,11 @@ class _KimoMemorySheetState extends State<_KimoMemorySheet> {
   final TextEditingController _controller = TextEditingController();
   MemoryType _selectedType = MemoryType.preference;
   List<CoachMemory> _memories = const [];
+  CoachInsights _insights = const CoachInsights();
+  final _epoch = AccountPreferences.currentEpoch;
+  bool get _sameAccount =>
+      _epoch == AccountPreferences.currentEpoch &&
+      !AccountPreferences.isTransitioning;
   bool _loading = true;
 
   @override
@@ -967,8 +1005,10 @@ class _KimoMemorySheetState extends State<_KimoMemorySheet> {
 
   Future<void> _load() async {
     final items = await widget.store.loadMemories();
-    if (!mounted) return;
+    final insights = await widget.store.loadCoachInsights();
+    if (!mounted || !_sameAccount) return;
     setState(() {
+      _insights = insights;
       _memories = items;
       _loading = false;
     });
@@ -976,7 +1016,7 @@ class _KimoMemorySheetState extends State<_KimoMemorySheet> {
 
   Future<void> _addMemory() async {
     final text = _controller.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || !_sameAccount) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final memory = CoachMemory(
       id: 'mem_user_$now',
@@ -994,231 +1034,154 @@ class _KimoMemorySheetState extends State<_KimoMemorySheet> {
   }
 
   Future<void> _deleteMemory(String id) async {
+    if (!_sameAccount) return;
     await widget.store.deleteMemory(id);
     await _load();
   }
-
-  String _sourceLabel(String source) => switch (source) {
-    'chat' => '对话记住',
-    'onboarding' => '初始设置',
-    _ => '手动添加',
-  };
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final media = MediaQuery.of(context);
-    final height = math.min(media.size.height * 0.72, 560.0);
-
     return Padding(
       padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
-      child: Container(
-        height: height,
-        decoration: BoxDecoration(
-          color: c.background,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border(top: BorderSide(color: c.lineStrong)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 8),
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: c.lineStrong,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 10, 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
+      child: Material(
+        color: c.background,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: math.min(media.size.height * .82, 700),
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 10, 2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
                           'Kimo 的记忆',
                           style: TextStyle(
                             color: c.text,
-                            fontSize: 17,
+                            fontSize: 18,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Kimo 会在对话和排课时自动参考这些信息',
-                          style: TextStyle(color: c.muted, fontSize: 12),
+                      ),
+                      IconButton(
+                        tooltip: '关闭记忆',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: c.line),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!_loading)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: CoachNotebook(
+                              memories: _memories,
+                              insights: _insights,
+                              onDelete: (m) => _deleteMemory(m.id),
+                              onHide: (id) async {
+                                if (!_sameAccount) return;
+                                await widget.store.hideCoachInsight(id);
+                                await _load();
+                              },
+                            ),
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 18, 20, 2),
+                          child: Text(
+                            '手动补充',
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 6, 20, 8),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children:
+                                [
+                                  MemoryType.preference,
+                                  MemoryType.constraint,
+                                  MemoryType.habit,
+                                ].map((type) {
+                                  final selected = _selectedType == type;
+                                  return ChoiceChip(
+                                    label: Text(
+                                      type.label,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: selected ? c.onAccent : c.text,
+                                      ),
+                                    ),
+                                    selected: selected,
+                                    selectedColor: c.accent,
+                                    backgroundColor: c.panel,
+                                    onSelected: (_) =>
+                                        setState(() => _selectedType = type),
+                                  );
+                                }).toList(),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  key: const ValueKey('kimo_memory_input'),
+                                  controller: _controller,
+                                  textInputAction: TextInputAction.done,
+                                  onSubmitted: (_) => _addMemory(),
+                                  decoration: InputDecoration(
+                                    hintText: '例如，周末更喜欢户外运动',
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: c.panel,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton(
+                                key: const ValueKey('kimo_memory_add'),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(0, 42),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                ),
+                                onPressed: _addMemory,
+                                child: const Text('记住'),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: '关闭记忆',
-                    onPressed: () => Navigator.pop(context),
-                    icon: Icon(Icons.close_rounded, color: c.muted),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 6, 20, 8),
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  MemoryType.preference,
-                  MemoryType.constraint,
-                  MemoryType.habit,
-                ].map((type) {
-                  final selected = _selectedType == type;
-                  return ChoiceChip(
-                    label: Text(
-                      type.label,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: selected ? Colors.white : c.text,
-                      ),
-                    ),
-                    selected: selected,
-                    selectedColor: c.accent,
-                    backgroundColor: c.panel,
-                    onSelected: (_) => setState(() => _selectedType = type),
-                  );
-                }).toList(),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey('kimo_memory_input'),
-                      controller: _controller,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => _addMemory(),
-                      decoration: InputDecoration(
-                        hintText: '例如：我不喜欢波比跳 / 左膝蹲深要小心',
-                        isDense: true,
-                        filled: true,
-                        fillColor: c.panel,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey('kimo_memory_add'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 42),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                    ),
-                    onPressed: _addMemory,
-                    child: const Text('记住'),
-                  ),
-                ],
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
-              child: HandDrawnDivider(height: 6),
-            ),
-            Expanded(
-              child: _loading
-                  ? const SizedBox.shrink()
-                  : _memories.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          '还没有记住任何事。\n在聊天里告诉 Kimo，或在上方直接添加吧。',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: c.muted, fontSize: 13),
-                        ),
-                      ),
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(20, 10, 12, 20),
-                      itemCount: _memories.length,
-                      separatorBuilder: (_, _) =>
-                          Divider(height: 1, color: c.line),
-                      itemBuilder: (context, index) {
-                        final mem = _memories[index];
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: mem.type == MemoryType.constraint
-                                      ? c.accentSoft
-                                      : c.sageSoft,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  mem.type.label,
-                                  style: TextStyle(
-                                    color: mem.type == MemoryType.constraint
-                                        ? c.accent
-                                        : c.sage,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      mem.content,
-                                      style: TextStyle(
-                                        color: c.text,
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      _sourceLabel(mem.source),
-                                      style: TextStyle(
-                                        color: c.muted,
-                                        fontSize: 11,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              IconButton(
-                                tooltip: '忘记这条',
-                                onPressed: () => _deleteMemory(mem.id),
-                                icon: Icon(
-                                  Icons.close_rounded,
-                                  size: 18,
-                                  color: c.muted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
+          ),
         ),
       ),
     );

@@ -75,7 +75,8 @@ class TrainingCover extends StatelessWidget {
     final top = MediaQuery.paddingOf(context).top;
     final compact = height - top < 288;
     final wide = panels != null;
-    final inset = wide && height >= 288 ? 31.0 : 21.0;
+    final inset = wide ? (height >= 214 ? 24.0 : 18.0) : 21.0;
+    final bottomInset = wide ? (height * .042).roundToDouble() : 0.0;
     final left = panels?.left;
     final right = panels?.right;
     final gap = panels?.gap ?? 0;
@@ -102,13 +103,17 @@ class TrainingCover extends StatelessWidget {
               curve: Curves.easeOutQuart,
               builder: (_, scale, child) => Transform.scale(
                 scale: scale,
-                alignment: const Alignment(.23, -.3),
+                alignment: wide
+                    ? const Alignment(.23, -1)
+                    : const Alignment(.23, -.3),
                 child: child,
               ),
               child: Image.asset(
                 wide ? 'assets/today/panorama.webp' : 'assets/today/cover.webp',
                 fit: BoxFit.cover,
-                alignment: const Alignment(0, -.32),
+                alignment: wide
+                    ? Alignment.topCenter
+                    : const Alignment(0, -.32),
                 excludeFromSemantics: true,
               ),
             ),
@@ -163,7 +168,7 @@ class TrainingCover extends StatelessWidget {
             Padding(
               padding: EdgeInsets.fromLTRB(
                 inset,
-                top + (wide ? 8 : 3),
+                top + (wide ? 4 : 3),
                 wide ? inset : 18,
                 0,
               ),
@@ -191,7 +196,7 @@ class TrainingCover extends StatelessWidget {
                                   Text(
                                     'FitRelay',
                                     style: white.copyWith(
-                                      fontSize: 23,
+                                      fontSize: wide ? 21 : 23,
                                       height: 1.15,
                                       fontWeight: FontWeight.w900,
                                       fontStyle: FontStyle.italic,
@@ -267,7 +272,11 @@ class TrainingCover extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           SizedBox(
-                            height: compact ? 22 : 26,
+                            height: wide
+                                ? 20
+                                : compact
+                                ? 22
+                                : 26,
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Row(
@@ -294,7 +303,11 @@ class TrainingCover extends StatelessWidget {
                                   Text(
                                     heading.title,
                                     style: white.copyWith(
-                                      fontSize: compact ? 16 : 18,
+                                      fontSize: wide
+                                          ? 15
+                                          : compact
+                                          ? 16
+                                          : 18,
                                       letterSpacing: 1,
                                     ),
                                   ),
@@ -302,12 +315,18 @@ class TrainingCover extends StatelessWidget {
                               ),
                             ),
                           ),
-                          SizedBox(height: compact ? 5 : 9),
+                          SizedBox(
+                            height: wide
+                                ? 3
+                                : compact
+                                ? 5
+                                : 9,
+                          ),
                           _Nameplate(
                             key: ValueKey(heading.headline),
                             title: heading.headline,
                             maxHeight: wide
-                                ? height * .227
+                                ? height * .20
                                 : height - top < 235
                                 ? 39
                                 : compact
@@ -320,7 +339,7 @@ class TrainingCover extends StatelessWidget {
                   ),
                   SizedBox(
                     height: wide
-                        ? height * .055
+                        ? height * .025
                         : compact
                         ? 5
                         : 11,
@@ -344,7 +363,7 @@ class TrainingCover extends StatelessWidget {
                                     TextSpan(
                                       text: '$minutes',
                                       style: white.copyWith(
-                                        fontSize: 35,
+                                        fontSize: wide ? 30 : 35,
                                         height: 1.05,
                                         color: scrubbing
                                             ? trainingOrange
@@ -405,7 +424,7 @@ class TrainingCover extends StatelessWidget {
                   ),
                   SizedBox(
                     height: wide
-                        ? height * .057
+                        ? bottomInset
                         : compact
                         ? 31
                         : 36,
@@ -417,7 +436,7 @@ class TrainingCover extends StatelessWidget {
               Positioned(
                 left: left + gap + inset,
                 right: inset,
-                bottom: height * .057,
+                bottom: bottomInset,
                 child: IgnorePointer(
                   ignoring: scrubbing,
                   child: AnimatedOpacity(
@@ -498,7 +517,7 @@ class TrainingCover extends StatelessWidget {
                         : compact
                         ? 2
                         : 36),
-                bottom: wide ? 20 : 90,
+                bottom: wide ? bottomInset : 90,
                 child: IgnorePointer(
                   child: AnimatedSlide(
                     offset: Offset(0, scrubbing ? 0 : .07),

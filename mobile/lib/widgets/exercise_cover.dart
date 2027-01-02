@@ -8,8 +8,13 @@ import 'atlas_tile.dart';
 /// Catalog and legacy names share the same photograph. An unrecognized custom
 /// movement must not inherit a leg press (or any other exercise's pose).
 class ExerciseCover extends StatelessWidget {
-  const ExerciseCover(this.exercise, {super.key});
+  const ExerciseCover(
+    this.exercise, {
+    super.key,
+    this.alignment = const Alignment(0, -.4),
+  });
   final WorkoutExercise exercise;
+  final Alignment alignment;
 
   Widget _fallbackTile() {
     final code = exercise.slug.codeUnits.fold<int>(
@@ -48,7 +53,7 @@ class ExerciseCover extends StatelessWidget {
     final asset = exerciseCoverAsset(exercise.slug);
     return asset == null
         ? _fallbackTile()
-        : ExercisePhoto(asset, alignment: const Alignment(0, -.4));
+        : ExercisePhoto(asset, alignment: alignment);
   }
 }
 

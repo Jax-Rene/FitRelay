@@ -372,7 +372,9 @@ class _TodayBoardState extends State<TodayBoard> {
     final c = context.colors;
     final muted = c.textSecondary;
     return Padding(
-      padding: compact
+      padding: widget.panels != null
+          ? const EdgeInsets.fromLTRB(0, 4, 8, 5)
+          : compact
           ? const EdgeInsets.fromLTRB(12, 2, 14, 3)
           : const EdgeInsets.fromLTRB(13, 5, 15, 6),
       child: Row(
@@ -497,7 +499,9 @@ class _TodayBoardState extends State<TodayBoard> {
     final count = plan?.exercises.length ?? 0;
     final panels = widget.panels;
     return Padding(
-      padding: compact
+      padding: panels != null
+          ? const EdgeInsets.symmetric(vertical: 4)
+          : compact
           ? const EdgeInsets.symmetric(horizontal: 17)
           : const EdgeInsets.fromLTRB(21, 3, 17, 4),
       child: Row(
@@ -599,7 +603,7 @@ class _TodayBoardState extends State<TodayBoard> {
         if (plan != null)
           Padding(
             padding: EdgeInsets.symmetric(
-              horizontal: list && widget.panels == null ? 20 : 15,
+              horizontal: widget.panels != null ? 0 : (list ? 20 : 15),
             ),
             child: TrainingGallery(
               plan: plan,
@@ -812,20 +816,22 @@ class _TodayBoardState extends State<TodayBoard> {
     final c = context.colors;
     final plan = _preview.plan;
     final compact = box.maxHeight < 660;
+    // The banner is the masthead of one page. Leave room for the first
+    // distribution rows above the pinned coach and start action.
     final height = math
-        .min(panels.width * .345, box.maxHeight * .38)
-        .clamp(220.0, 390.0);
+        .min(panels.width * .265, box.maxHeight * .29)
+        .clamp(176.0, 240.0);
     final cardHeight = math
-        .min(panels.width * .28, box.maxHeight - height - 144)
-        .clamp(152.0, 282.0);
+        .min(panels.width * .24, box.maxHeight - height - 170)
+        .clamp(150.0, 240.0);
     final info = Padding(
-      padding: const EdgeInsets.fromLTRB(18, 15, 10, 0),
+      padding: const EdgeInsets.only(right: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (plan != null) ...[
             _MuscleVolume(plan),
-            const SizedBox(height: 20),
+            Divider(height: 33, color: c.line),
           ],
           widget.information,
         ],
@@ -849,15 +855,15 @@ class _TodayBoardState extends State<TodayBoard> {
                 Padding(
                   padding: EdgeInsets.only(
                     top: compact ? 6 : 12,
-                    bottom: compact ? 0 : 6,
+                    bottom: compact ? 0 : 4,
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(24),
+                    borderRadius: BorderRadius.circular(18),
                     child: _cover(height),
                   ),
                 ),
                 _exercises(compact: compact, cardHeight: cardHeight),
-                Divider(indent: 16, endIndent: 16, color: c.line, height: 31),
+                Divider(color: c.line, height: 25),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 24),
                   child: panels.layout(
@@ -865,7 +871,7 @@ class _TodayBoardState extends State<TodayBoard> {
                     alignment: CrossAxisAlignment.start,
                     first: info,
                     second: Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 4, 16, 0),
+                      padding: const EdgeInsets.only(left: 8),
                       child: widget.utilities,
                     ),
                   ),
@@ -874,13 +880,13 @@ class _TodayBoardState extends State<TodayBoard> {
             ),
           ),
         ),
-        Divider(indent: 14, endIndent: 14, color: c.line, height: 1),
+        Divider(color: c.line, height: 1),
         panels.layout(
           context,
           alignment: CrossAxisAlignment.center,
           first: _coach(compact: compact || panels.left < 365),
           second: Padding(
-            padding: const EdgeInsets.fromLTRB(6, 7, 14, 9),
+            padding: const EdgeInsets.fromLTRB(8, 7, 0, 9),
             child: _start(),
           ),
         ),
@@ -933,68 +939,94 @@ class _MuscleVolume extends StatelessWidget {
       groups[target] = (groups[target] ?? 0) + item.sets;
     }
     if (groups.isEmpty) return const SizedBox.shrink();
-    final tones = [
-      trainingOrange,
-      const Color(0xFFEB9257),
-      c.text,
-      c.textSecondary,
-      c.sage,
-      c.muted,
-    ];
-    final entries = groups.entries.toList();
-    Color tone(int i) => tones[i % tones.length];
+    final total = plan.totalSets;
+    final scale = MediaQuery.textScalerOf(context);
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : AppMotion.short;
+    final numberStyle = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w700,
+      height: 1.45,
+      color: c.text,
+      fontFeatures: AppTextStyles.tabular,
+    );
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      key: const ValueKey('home_distribution'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          '训练分配',
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w800,
-            color: c.text,
-          ),
-        ),
-        const SizedBox(height: 12),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
           child: Row(
             children: [
-              for (final (i, item) in entries.indexed) ...[
-                if (i > 0) const SizedBox(width: 3),
-                Expanded(
-                  flex: math.max(1, item.value),
-                  child: ColoredBox(
-                    color: tone(i),
-                    child: const SizedBox(height: 8),
+              Expanded(
+                child: Text(
+                  '训练分配',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: c.text,
                   ),
                 ),
-              ],
+              ),
+              Text(
+                '共 $total 组',
+                style: numberStyle.copyWith(
+                  fontSize: 13,
+                  color: c.textSecondary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ],
           ),
         ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 16,
-          runSpacing: 8,
-          children: [
-            for (final (i, item) in entries.indexed)
-              Row(
-                mainAxisSize: MainAxisSize.min,
+        // Each muscle has one baseline, even when the last item is cardio.
+        // Keep the same order as the workout, including when the dial moves.
+        for (final entry in groups.entries)
+          Semantics(
+            key: ValueKey('home_volume_${entry.key}'),
+            label: '${entry.key}，${entry.value} 组',
+            excludeSemantics: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
+              child: Row(
                 children: [
-                  Icon(Icons.circle, color: tone(i), size: 7),
-                  const SizedBox(width: 6),
-                  Text(
-                    '${item.key} ${item.value} 组',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: c.textSecondary,
-                      fontFeatures: AppTextStyles.tabular,
+                  SizedBox(
+                    width: scale.scale(14) * 2.4,
+                    child: Text(
+                      entry.key,
+                      style: numberStyle.copyWith(fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TweenAnimationBuilder<double>(
+                      duration: duration,
+                      tween: Tween(end: total > 0 ? entry.value / total : 0.0),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, share, _) => LinearProgressIndicator(
+                        value: share,
+                        minHeight: 5,
+                        stopIndicatorRadius: 0,
+                        borderRadius: BorderRadius.circular(3),
+                        backgroundColor: c.lineStrong,
+                        color: trainingOrange,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: scale.scale(14) * 3.3,
+                    child: Text(
+                      '${entry.value} 组',
+                      textAlign: TextAlign.right,
+                      style: numberStyle,
                     ),
                   ),
                 ],
               ),
-          ],
-        ),
+            ),
+          ),
       ],
     );
   }

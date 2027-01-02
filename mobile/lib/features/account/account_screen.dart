@@ -11,12 +11,14 @@ import '../../models/user_profile.dart';
 import '../../services/account_preferences.dart';
 import '../../services/api_client.dart';
 import '../../services/environment_service.dart';
+import '../../services/coach_learning.dart';
 import '../../services/health_connect_service.dart';
 import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/adaptive_layout.dart';
 import '../../widgets/brand_mark.dart';
+import '../../widgets/coach_notebook.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/update_dialog.dart';
 import '../course_packs/course_packs_screen.dart';
@@ -54,6 +56,7 @@ class _AccountScreenState extends State<AccountScreen>
 
   UserProfile? _profile;
   List<CoachMemory> _memories = const [];
+  CoachInsights _insights = const CoachInsights();
   ExercisePreferences _exercisePrefs = const ExercisePreferences();
   int _coursePackCount = 0;
   String _maskedApiKey = '未设置';
@@ -253,6 +256,7 @@ class _AccountScreenState extends State<AccountScreen>
       _store.loadCoursePacks(),
       _store.loadWeatherSyncEnabled(),
       _store.loadHealthCloudSharingEnabled(),
+      _store.loadCoachInsights(),
     ]);
     if (!mounted ||
         _loggingOut ||
@@ -267,6 +271,7 @@ class _AccountScreenState extends State<AccountScreen>
       _loadedAccountEpoch = epoch;
       _profile = results[0] as UserProfile;
       _memories = results[1] as List<CoachMemory>;
+      _insights = results[7] as CoachInsights;
       _maskedApiKey = masked;
       _exercisePrefs = results[3] as ExercisePreferences;
       _coursePackCount = (results[4] as List).length;
@@ -472,8 +477,13 @@ class _AccountScreenState extends State<AccountScreen>
   }
 
   Future<void> _addOrEditMemory([CoachMemory? existing]) async {
+    final epoch = _loadedAccountEpoch;
     final result = await showCoachMemoryDialog(context, existing: existing);
-    if (result == null) return;
+    if (result == null ||
+        !mounted ||
+        epoch != AccountPreferences.currentEpoch) {
+      return;
+    }
     await _store.saveMemory(result);
     if (!mounted) return;
     await _load();
@@ -779,7 +789,7 @@ class _AccountScreenState extends State<AccountScreen>
                   children: [
                     group(
                       _AccountGroup.memory,
-                      '${_memories.length} 条',
+                      '${_memories.length + _insights.items.length} 条',
                       _memoryDetails,
                     ),
                     divider,
@@ -978,71 +988,21 @@ class _AccountScreenState extends State<AccountScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _memories.isEmpty
-            ? Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Text(
-                  '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
-                  style: TextStyle(
-                    color: context.colors.muted,
-                    fontSize: 13,
-                    height: 1.5,
-                  ),
-                ),
-              )
-            : Column(
-                children: [
-                  for (var i = 0; i < _memories.length; i++) ...[
-                    if (i > 0) Divider(height: 1, color: context.colors.line),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      child: Row(
-                        children: [
-                          Text(
-                            _memories[i].type.label,
-                            style: TextStyle(
-                              color: context.colors.accent,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              _memories[i].content,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: context.colors.text,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '编辑记忆',
-                            icon: Icon(
-                              Icons.edit_outlined,
-                              size: 17,
-                              color: context.colors.muted,
-                            ),
-                            onPressed: () => _addOrEditMemory(_memories[i]),
-                          ),
-                          IconButton(
-                            tooltip: '删除记忆',
-                            icon: Icon(
-                              Icons.delete_outline_rounded,
-                              size: 17,
-                              color: context.colors.danger,
-                            ),
-                            onPressed: () async {
-                              await _store.deleteMemory(_memories[i].id);
-                              await _load();
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+        CoachNotebook(
+          memories: _memories,
+          insights: _insights,
+          onEdit: _addOrEditMemory,
+          onDelete: (memory) async {
+            if (_loadedAccountEpoch != AccountPreferences.currentEpoch) return;
+            await _store.deleteMemory(memory.id);
+            if (mounted) await _load();
+          },
+          onHide: (id) async {
+            if (_loadedAccountEpoch != AccountPreferences.currentEpoch) return;
+            await _store.hideCoachInsight(id);
+            if (mounted) await _load();
+          },
+        ),
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
@@ -2003,7 +1963,14 @@ class _CoachMemoryDialogState extends State<_CoachMemoryDialog> {
     final existing = widget.existing;
     Navigator.pop(
       context,
-      existing?.copyWith(type: _type, content: text, updatedAtMs: now) ??
+      existing?.copyWith(
+            type: _type,
+            content: text,
+            source: 'user',
+            confidence: 1,
+            status: 'confirmed',
+            updatedAtMs: now,
+          ) ??
           CoachMemory(
             id: 'mem_$now',
             type: _type,
