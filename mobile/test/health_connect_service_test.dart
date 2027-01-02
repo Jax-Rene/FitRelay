@@ -13,6 +13,7 @@ import 'package:suilian_ai/services/environment_service.dart';
 import 'package:suilian_ai/services/health_connect_service.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
+import 'helpers/account_navigation.dart';
 import 'helpers/text_layout.dart';
 
 class _FakeEnvironmentService implements EnvironmentService {
@@ -385,6 +386,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
 
       // Revoked / ungranted: never displays cached metrics.
       expect(healthService.cachedSummaryCalls, 0);
@@ -457,6 +459,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
+      await openHealthAndWeather(tester);
 
       healthService.granted = false;
       healthService.grantedAll = false;
@@ -515,6 +518,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await openHealthAndWeather(tester);
         expect(tester.takeException(), isNull);
 
         final titleFinder = find.text('Android Health Connect');

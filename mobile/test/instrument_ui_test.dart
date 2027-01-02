@@ -54,9 +54,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.dark,
-        home: const Scaffold(
-          body: Center(child: DotMatrixText('40:15')),
-        ),
+        home: const Scaffold(body: Center(child: DotMatrixText('40:15'))),
       ),
     );
     expect(find.byType(DotMatrixText), findsOneWidget);
@@ -207,35 +205,38 @@ void main() {
     },
   );
 
-  testWidgets('HistoryScreen renders Instrument telemetry dashboard', (
-    tester,
-  ) async {
-    final now = DateTime.now();
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark,
-        home: HistoryScreen(
-          store: FitRelayStore(),
-          records: [
-            WorkoutRecord(
-              id: 'rec_1',
-              completedAt: now.subtract(const Duration(days: 1)),
-              durationSeconds: 2400,
-              completedSets: 12,
-              completedSetsByExercise: const {'machine_chest_press': 4},
-              planTitle: '上肢推力',
-            ),
-          ],
+  testWidgets(
+    'HistoryScreen replaces instruments with photo and recovery overview',
+    (tester) async {
+      final now = DateTime.now();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: HistoryScreen(
+            store: FitRelayStore(),
+            records: [
+              WorkoutRecord(
+                id: 'rec_1',
+                completedAt: now.subtract(const Duration(days: 1)),
+                durationSeconds: 2400,
+                completedSets: 12,
+                completedSetsByExercise: const {'machine_chest_press': 4},
+                planTitle: '上肢推力',
+              ),
+            ],
+          ),
         ),
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pumpAndSettle();
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
 
-    expect(
-      find.byKey(const ValueKey('history_telemetry_dashboard')),
-      findsOneWidget,
-    );
-    expect(find.textContaining('RECOVERY MIXER'), findsOneWidget);
-  });
+      expect(find.text('连续训练'), findsOneWidget);
+      expect(find.text('近 12 周'), findsOneWidget);
+      expect(find.text('肌群恢复'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNWidgets(6));
+      expect(find.byType(DotMatrixText), findsNothing);
+      expect(find.byType(InstrumentModule), findsNothing);
+      expect(find.byType(InstrumentLedBar), findsNothing);
+    },
+  );
 }

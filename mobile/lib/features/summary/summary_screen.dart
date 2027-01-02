@@ -260,7 +260,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
     final muscleSets = _muscleSets(widget.completedSetsByExercise);
     final coverage = muscleSets.map(
-      (muscle, sets) => MapEntry(muscle, (sets * 28).clamp(1, 100).toDouble()),
+      (muscle, sets) => MapEntry(muscle, _coveragePercent(sets).toDouble()),
     );
     Map<String, dynamic> data;
     try {
@@ -392,8 +392,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
     try {
       final muscleSets = _muscleSets(widget.completedSetsByExercise);
       final coverage = muscleSets.map(
-        (muscle, sets) =>
-            MapEntry(muscle, (sets * 28).clamp(1, 100).toDouble()),
+        (muscle, sets) => MapEntry(muscle, _coveragePercent(sets).toDouble()),
       );
       final data = await _apiClient.createSummary(
         seconds: widget.durationSeconds,
@@ -545,6 +544,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final date = widget.completedAt?.toLocal();
     final hasCompletedWork = widget.completedSets > 0;
     final muscleSets = _muscleSets(widget.completedSetsByExercise);
     final performedSlugs = _performedExerciseSlugs(
@@ -608,37 +608,66 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            CompletionSparkBurst(
-                              playOnMount:
-                                  !widget.reviewOnly && hasCompletedWork,
-                              size: 42,
-                              color: context.colors.sage,
-                              secondaryColor: context.colors.accent,
-                              child: Icon(
-                                hasCompletedWork
-                                    ? Icons.check_circle_rounded
-                                    : Icons.pause_circle_outline_rounded,
-                                color: hasCompletedWork
-                                    ? context.colors.sage
-                                    : context.colors.muted,
-                                size: 20,
+                        if (widget.reviewOnly && date != null)
+                          Row(
+                            children: [
+                              Container(
+                                width: 4,
+                                height: 15,
+                                color: context.colors.accent,
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              widget.endedEarly ? '已为你保存' : '今天完成了',
-                              style: TextStyle(
-                                color: hasCompletedWork
-                                    ? context.colors.sage
-                                    : context.colors.muted,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Text(
+                                  [
+                                    '${date.year} 年 ${date.month} 月 ${date.day} 日',
+                                    if (widget.planTitle?.trim().isNotEmpty ==
+                                        true)
+                                      widget.planTitle!.trim(),
+                                    if (widget.endedEarly) '提前结束',
+                                  ].join('  /  '),
+                                  style: TextStyle(
+                                    color: context.colors.textSecondary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    fontFeatures: AppTextStyles.tabular,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
+                            ],
+                          )
+                        else
+                          Row(
+                            children: [
+                              CompletionSparkBurst(
+                                playOnMount:
+                                    !widget.reviewOnly && hasCompletedWork,
+                                size: 42,
+                                color: context.colors.sage,
+                                secondaryColor: context.colors.accent,
+                                child: Icon(
+                                  hasCompletedWork
+                                      ? Icons.check_circle_rounded
+                                      : Icons.pause_circle_outline_rounded,
+                                  color: hasCompletedWork
+                                      ? context.colors.sage
+                                      : context.colors.muted,
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                widget.endedEarly ? '已为你保存' : '今天完成了',
+                                style: TextStyle(
+                                  color: hasCompletedWork
+                                      ? context.colors.sage
+                                      : context.colors.muted,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
                         const SizedBox(height: 8),
                         SmoothReveal(
                           child: Text(
@@ -893,7 +922,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      '今日状态贴纸',
+                      widget.reviewOnly ? '本次状态贴纸' : '今日状态贴纸',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -974,7 +1003,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       index: 2,
                       child: _SummaryMuscleChamber(
                         muscleSets: muscleSets,
-                        playScanBeam: !widget.reviewOnly,
+                        reviewOnly: widget.reviewOnly,
                       ),
                     ),
                   ],
@@ -1071,13 +1100,15 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 22),
-                  if (muscleSets.isNotEmpty)
+                  if (muscleSets.isNotEmpty &&
+                      (!widget.reviewOnly || !hasCompletedWork)) ...[
+                    const SizedBox(height: 22),
                     StaggeredEntrance(
                       index: 3,
                       child: _BodyCoverage(muscleSets: muscleSets),
-                    )
-                  else if (hasCompletedWork)
+                    ),
+                  ] else if (muscleSets.isEmpty && hasCompletedWork) ...[
+                    const SizedBox(height: 22),
                     StaggeredEntrance(
                       index: 3,
                       child: Text(
@@ -1088,6 +1119,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                         style: TextStyle(color: context.colors.muted),
                       ),
                     ),
+                  ],
                   if (widget.setLogs.isNotEmpty) ...[
                     const SizedBox(height: 22),
                     StaggeredEntrance(
@@ -1519,6 +1551,102 @@ class _SelfNoteSheetState extends State<_SelfNoteSheet> {
   );
 }
 
+int _coveragePercent(int sets) => (sets * 28).clamp(1, 100);
+
+/// The saved record combines the set counts, coverage and interactive muscle
+/// map. Only the separate, just-completed workout screen plays the scan.
+class _ReviewCoverage extends StatelessWidget {
+  const _ReviewCoverage({
+    required this.entries,
+    required this.selected,
+    required this.detail,
+    required this.onSelect,
+  });
+
+  final List<MapEntry<String, int>> entries;
+  final String selected;
+  final String detail;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final activeRegions = MuscleRegions.regionsForSummaryMuscle(selected);
+    final otherRegions = {
+      for (final entry in entries)
+        if (entry.key != selected)
+          ...MuscleRegions.regionsForSummaryMuscle(entry.key),
+    };
+    final figures = Row(
+      children: [
+        for (final front in [true, false])
+          Expanded(
+            child: MuscleBodyFigure(
+              front: front,
+              primaryRegions: activeRegions,
+              secondaryRegions: otherRegions,
+              height: 168,
+            ),
+          ),
+      ],
+    );
+    final muscles = Column(
+      children: [
+        for (final entry in entries)
+          Semantics(
+            selected: entry.key == selected,
+            button: true,
+            child: InkWell(
+              onTap: () => onSelect(entry.key),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: _CoverageRow(
+                  '${entry.key}  ${entry.value} 组',
+                  '${_coveragePercent(entry.value)}%',
+                  _coveragePercent(entry.value) / 100,
+                  selected: entry.key == selected,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const EditorialSectionHeader(title: '肌群覆盖', meta: '点选部位查看'),
+        const SizedBox(height: 14),
+        LayoutBuilder(
+          builder: (context, box) {
+            if (box.maxWidth < 440 ||
+                MediaQuery.textScalerOf(context).scale(14) > 19) {
+              return Column(
+                children: [figures, const SizedBox(height: 6), muscles],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: figures),
+                const SizedBox(width: 24),
+                Expanded(child: muscles),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 6),
+        Text(
+          detail,
+          style: TextStyle(
+            color: c.textSecondary,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _BodyCoverage extends StatelessWidget {
   const _BodyCoverage({required this.muscleSets});
 
@@ -1554,7 +1682,7 @@ class _BodyCoverage extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: muscleSets.entries.map((entry) {
-                  final percentage = (entry.value * 28).clamp(1, 100);
+                  final percentage = _coveragePercent(entry.value);
                   return _CoverageRow(
                     entry.key,
                     '$percentage%',
@@ -1586,19 +1714,20 @@ class _BodyFigure extends StatelessWidget {
 }
 
 class _CoverageRow extends StatelessWidget {
-  const _CoverageRow(this.label, this.value, this.ratio);
+  const _CoverageRow(this.label, this.value, this.ratio, {this.selected});
+  final bool? selected;
   final String label;
   final String value;
   final double ratio;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
+    padding: EdgeInsets.only(bottom: selected == null ? 12 : 0),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
           children: [
             Text(
               label,
@@ -1622,9 +1751,11 @@ class _CoverageRow extends StatelessWidget {
         const SizedBox(height: 5),
         CadenceProgressBar(
           value: ratio,
-          activeColor: context.colors.accent.withValues(
-            alpha: (0.45 + ratio * 0.55).clamp(0.45, 1.0),
-          ),
+          activeColor: selected == false
+              ? context.colors.textSecondary
+              : context.colors.accent.withValues(
+                  alpha: (0.45 + ratio * 0.55).clamp(0.45, 1.0),
+                ),
           trackColor: context.colors.backgroundRaised,
           height: 6,
         ),
@@ -1636,11 +1767,11 @@ class _CoverageRow extends StatelessWidget {
 class _SummaryMuscleChamber extends StatefulWidget {
   const _SummaryMuscleChamber({
     required this.muscleSets,
-    this.playScanBeam = true,
+    required this.reviewOnly,
   });
 
   final Map<String, int> muscleSets;
-  final bool playScanBeam;
+  final bool reviewOnly;
 
   @override
   State<_SummaryMuscleChamber> createState() => _SummaryMuscleChamberState();
@@ -1684,6 +1815,19 @@ class _SummaryMuscleChamberState extends State<_SummaryMuscleChamber> {
         : entries.first.key;
     final activeSets = widget.muscleSets[activeMuscle] ?? 0;
     final activeIsPrimary = activeSets >= (maxSets * 0.55).ceil();
+
+    if (widget.reviewOnly) {
+      return _ReviewCoverage(
+        entries: entries,
+        selected: activeMuscle,
+        detail:
+            '$activeMuscle · ${activeIsPrimary ? '主刺激' : '协同刺激'}   /   预计 ${_recoveryEtaFor(activeMuscle)} 恢复',
+        onSelect: (muscle) {
+          AppHaptics.selection();
+          setState(() => _selectedMuscle = muscle);
+        },
+      );
+    }
 
     return InstrumentModule(
       key: const ValueKey('summary_muscle_chamber'),
@@ -1799,11 +1943,7 @@ class _SummaryMuscleChamberState extends State<_SummaryMuscleChamber> {
                           ),
                         ),
                       ),
-                      Container(
-                        width: 1,
-                        height: 150,
-                        color: c.line,
-                      ),
+                      Container(width: 1, height: 150, color: c.line),
                       Expanded(
                         child: Center(
                           child: MuscleBodyFigure(
@@ -1818,8 +1958,7 @@ class _SummaryMuscleChamberState extends State<_SummaryMuscleChamber> {
                     ],
                   ),
                 ),
-                if (widget.playScanBeam)
-                  const Positioned.fill(child: InstrumentScanBeam()),
+                const Positioned.fill(child: InstrumentScanBeam()),
               ],
             ),
           ),

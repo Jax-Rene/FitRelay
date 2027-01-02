@@ -23,6 +23,8 @@ import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 import 'package:suilian_ai/widgets/interaction_widgets.dart';
 
+import 'helpers/account_navigation.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const origin = 'https://api.test';
@@ -104,6 +106,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
       final authorize = find.text('允许当前账号读取');
       final settings = find.text('健康管理设置');
       expect(
@@ -222,6 +225,7 @@ void main() {
 
       tabs.switchTo(1);
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
       final sw = find.byKey(const ValueKey('weather_sync_switch'));
       await tester.scrollUntilVisible(
         sw,
@@ -546,6 +550,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
 
       final sw = find.byKey(const ValueKey('weather_sync_switch'));
       await tester.scrollUntilVisible(
@@ -929,6 +934,7 @@ void main() {
       // AccountScreen reflects disabled state and never auto-prompts.
       tabs.switchTo(1);
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
       final sw = find.byKey(const ValueKey('weather_sync_switch'));
       await tester.scrollUntilVisible(
         sw,
@@ -1247,6 +1253,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
 
       final sw = find.byKey(const ValueKey('weather_sync_switch'));
       await tester.scrollUntilVisible(

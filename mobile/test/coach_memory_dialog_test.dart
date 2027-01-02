@@ -318,7 +318,10 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 1));
 
-      final brandRect = tester.getRect(find.byType(BrandMark));
+      expect(find.byType(BrandMark), findsNothing);
+      final brandRect = tester.getRect(
+        find.byKey(const ValueKey('account_app_icon')),
+      );
       final titleRect = tester.getRect(find.text('我的训练档案'));
       final editFinder = find.widgetWithText(TextButton, '编辑');
       final editRect = tester.getRect(editFinder);
@@ -360,7 +363,10 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 1));
 
-    final brandRect = tester.getRect(find.byType(BrandMark));
+    expect(find.byType(BrandMark), findsNothing);
+    final brandRect = tester.getRect(
+      find.byKey(const ValueKey('account_app_icon')),
+    );
     final titleRect = tester.getRect(find.text('我的训练档案'));
     final subtitleRect = tester.getRect(find.text(subtitle));
 

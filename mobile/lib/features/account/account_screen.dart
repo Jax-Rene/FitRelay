@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,8 +16,6 @@ import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/adaptive_layout.dart';
-import '../../widgets/brand_mark.dart';
-import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/update_dialog.dart';
 import '../course_packs/course_packs_screen.dart';
@@ -394,17 +393,6 @@ class _AccountScreenState extends State<AccountScreen>
     }
   }
 
-  void _openAdvancedConnectionPage() {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => _AdvancedConnectionScreen(
-          maskedApiKey: _maskedApiKey,
-          baseUrl: widget.apiClient?.baseUrl ?? _updateService.baseUrl,
-        ),
-      ),
-    );
-  }
-
   Future<void> _authorizeHealth() async {
     if (_authorizingHealth || _loggingOut) return;
     _authorizingHealth = true;
@@ -722,554 +710,822 @@ class _AccountScreenState extends State<AccountScreen>
     ),
   );
 
+  _AccountGroup? _expanded;
+
   Widget _page(BuildContext context, double inset) {
-    final profile = _profile;
     final c = context.colors;
+    final profile = _profile;
+    final divider = Divider(height: 1, color: c.line, indent: 34);
+    Widget group(_AccountGroup section, String value, WidgetBuilder details) {
+      final open = _expanded == section;
+      return _SettingsDisclosure(
+        section: section,
+        value: value,
+        expanded: open,
+        details: details,
+        onTap: () => setState(() => _expanded = open ? null : section),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(title: const Text('个人中心')),
       body: SafeArea(
         top: false,
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(inset + 20, 10, inset + 20, 32),
-          children: [
-            // Flat Profile Header
-            StaggeredEntrance(
-              index: 0,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: AccountProfileHeader(
-                  subtitle: profile == null
-                      ? '完善身高体重与训练偏好，推荐更贴合你'
-                      : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
-                  onEdit: _editProfile,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(inset + 20, 10, inset + 20, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              StaggeredEntrance(
+                index: 0,
+                child: _ProfilePoster(
+                  header: AccountProfileHeader(
+                    subtitle: profile == null
+                        ? '完善身高体重与训练偏好，推荐更贴合你'
+                        : '${profile.sex} · ${profile.heightCm} cm · ${profile.weightKg} kg · ${profile.experience}',
+                    onEdit: _editProfile,
+                  ),
+                  shortcuts: [
+                    (
+                      title: '我的课程包',
+                      count: _coursePackCount,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => CoursePacksScreen(
+                            store: _store,
+                            apiClient: widget.apiClient,
+                          ),
+                        ),
+                      ),
+                    ),
+                    (
+                      title: '常做动作',
+                      count: _exercisePrefs.frequentCount,
+                      onTap: () => _openExercises('frequent'),
+                    ),
+                    (
+                      title: '不喜欢的动作',
+                      count: _exercisePrefs.dislikedCount,
+                      onTap: () => _openExercises('disliked'),
+                    ),
+                  ],
                 ),
               ),
-            ),
-            Divider(height: 1, color: context.colors.line),
-            const SizedBox(height: 22),
-            // Android Health Connect Section
-            StaggeredEntrance(
-              index: 1,
+              const SizedBox(height: 18),
+              StaggeredEntrance(
+                index: 1,
+                child: Column(
+                  children: [
+                    group(
+                      _AccountGroup.memory,
+                      '${_memories.length} 条',
+                      _memoryDetails,
+                    ),
+                    divider,
+                    group(
+                      _AccountGroup.health,
+                      '${_healthBadge(context).label}  ·  天气${_weatherSyncEnabled ? '已开启' : '已关闭'}',
+                      _healthDetails,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              StaggeredEntrance(
+                index: 2,
+                child: Column(
+                  children: [
+                    const _AppearancePicker(),
+                    divider,
+                    _SettingsRow(
+                      icon: Icons.system_update_alt_rounded,
+                      title: '检查更新',
+                      value: _versionLabel,
+                      trailing: _checkingUpdate
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              Icons.chevron_right_rounded,
+                              color: c.muted,
+                              size: 20,
+                            ),
+                      onTap: _checkingUpdate ? null : _checkForUpdate,
+                    ),
+                    divider,
+                    group(_AccountGroup.privacy, '导出与清空', _privacyDetails),
+                    divider,
+                    group(_AccountGroup.connection, '访问密钥', _connectionDetails),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openExercises(String filter) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ExerciseLibraryScreen(
+          initialPreferenceFilter: filter,
+          store: _store,
+        ),
+      ),
+    );
+  }
+
+  Widget _healthDetails(BuildContext context) {
+    final c = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.favorite_outline_rounded, size: 20, color: c.accent),
+            const SizedBox(width: 12),
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const EditorialSectionHeader(title: '健康数据同步'),
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    decoration: BoxDecoration(
-                      border: Border.symmetric(
-                        horizontal: BorderSide(color: context.colors.line),
+                  // Wrap the status badge below the full title
+                  // on narrow/large-text screens instead of
+                  // truncating the product name.
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        'Android Health Connect',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: context.colors.text,
+                        ),
                       ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.favorite_outline_rounded,
-                              size: 20,
-                              color: context.colors.indigo,
+                      Builder(
+                        builder: (context) {
+                          final badge = _healthBadge(context);
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  // Wrap the status badge below the full title
-                                  // on narrow/large-text screens instead of
-                                  // truncating the product name.
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 4,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      Text(
-                                        'Android Health Connect',
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w800,
-                                          color: context.colors.text,
-                                        ),
-                                      ),
-                                      Builder(
-                                        builder: (context) {
-                                          final badge = _healthBadge(context);
-                                          return Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 7,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: badge.bg,
-                                              borderRadius:
-                                                  BorderRadius.circular(999),
-                                            ),
-                                            child: Text(
-                                              badge.label,
-                                              style: TextStyle(
-                                                color: badge.fg,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    _healthSubtitle(),
-                                    style: TextStyle(
-                                      color: context.colors.muted,
-                                      fontSize: 12,
-                                      height: 1.4,
-                                    ),
-                                  ),
-                                ],
+                            decoration: BoxDecoration(
+                              color: badge.bg,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              badge.label,
+                              style: TextStyle(
+                                color: badge.fg,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        _healthActions(),
-                        const SizedBox(height: 12),
-                        Divider(height: 1, color: context.colors.line),
-                        SwitchListTile(
-                          key: const ValueKey('health_cloud_sharing_switch'),
-                          contentPadding: EdgeInsets.zero,
-                          thumbColor: WidgetStateProperty.resolveWith((s) {
-                            final base = s.contains(WidgetState.selected)
-                                ? c.onAccent
-                                : c.textSecondary;
-                            return s.contains(WidgetState.disabled)
-                                ? base.withValues(alpha: 0.5)
-                                : base;
-                          }),
-                          trackColor: WidgetStateProperty.resolveWith(
-                            (s) => s.contains(WidgetState.selected)
-                                ? (s.contains(WidgetState.disabled)
-                                      ? c.accent.withValues(alpha: 0.45)
-                                      : c.accent)
-                                : c.panelSoft,
-                          ),
-                          trackOutlineColor: WidgetStateProperty.resolveWith(
-                            (s) => s.contains(WidgetState.selected)
-                                ? Colors.transparent
-                                : (s.contains(WidgetState.disabled)
-                                      ? c.muted.withValues(alpha: 0.5)
-                                      : c.muted),
-                          ),
-                          title: Text(
-                            '让在线教练参考健康摘要',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: c.text,
-                            ),
-                          ),
-                          subtitle: Text(
-                            _healthCloudSharingSubtitle(),
-                            style: TextStyle(
-                              color: c.muted,
-                              fontSize: 12,
-                              height: 1.4,
-                            ),
-                          ),
-                          value: _healthCloudSharingEnabled,
-                          onChanged: _loggingOut
-                              ? null
-                              : _toggleHealthCloudSharing,
-                        ),
-                      ],
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _healthSubtitle(),
+                    style: TextStyle(
+                      color: context.colors.muted,
+                      fontSize: 12,
+                      height: 1.4,
                     ),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: 22),
-            StaggeredEntrance(
-              index: 2,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  EditorialSectionHeader(
-                    title: '教练记忆',
-                    trailing: TextButton(
-                      onPressed: () => _addOrEditMemory(),
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        minimumSize: const Size(0, 34),
-                      ),
-                      child: const Text('添加 +', style: TextStyle(fontSize: 13)),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Divider(height: 1, color: context.colors.line),
-                  _memories.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          child: Text(
-                            '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
-                            style: TextStyle(
-                              color: context.colors.muted,
-                              fontSize: 13,
-                              height: 1.5,
-                            ),
-                          ),
-                        )
-                      : Column(
-                          children: [
-                            for (var i = 0; i < _memories.length; i++) ...[
-                              if (i > 0)
-                                Divider(height: 1, color: context.colors.line),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Text(
-                                      _memories[i].type.label,
-                                      style: TextStyle(
-                                        color: context.colors.accent,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        _memories[i].content,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          color: context.colors.text,
-                                        ),
-                                      ),
-                                    ),
-                                    IconButton(
-                                      tooltip: '编辑记忆',
-                                      icon: Icon(
-                                        Icons.edit_outlined,
-                                        size: 17,
-                                        color: context.colors.muted,
-                                      ),
-                                      onPressed: () =>
-                                          _addOrEditMemory(_memories[i]),
-                                    ),
-                                    IconButton(
-                                      tooltip: '删除记忆',
-                                      icon: Icon(
-                                        Icons.delete_outline_rounded,
-                                        size: 17,
-                                        color: context.colors.danger,
-                                      ),
-                                      onPressed: () async {
-                                        await _store.deleteMemory(
-                                          _memories[i].id,
-                                        );
-                                        await _load();
-                                      },
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                  Divider(height: 1, color: context.colors.line),
-                ],
-              ),
-            ),
-            const SizedBox(height: 22),
-            StaggeredEntrance(
-              index: 3,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const EditorialSectionHeader(title: '动作偏好'),
-                  const SizedBox(height: 8),
-                  Divider(height: 1, color: context.colors.line),
-                  _SettingsRow(
-                    title: '我的课程包',
-                    subtitle: '保存常用训练组合，下次一键开练',
-                    value: '$_coursePackCount 个',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: context.colors.muted,
-                    ),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => CoursePacksScreen(
-                          store: _store,
-                          apiClient: widget.apiClient,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                  _SettingsRow(
-                    title: '常做动作',
-                    subtitle: '基于你的真实训练和手动选择自动更新',
-                    value: '${_exercisePrefs.frequentCount} 个',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: context.colors.muted,
-                    ),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ExerciseLibraryScreen(
-                          initialPreferenceFilter: 'frequent',
-                          store: _store,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                  _SettingsRow(
-                    title: '不喜欢的动作',
-                    subtitle: '已屏蔽的动作不会再被安排进计划',
-                    value: '${_exercisePrefs.dislikedCount} 个',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: context.colors.muted,
-                    ),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ExerciseLibraryScreen(
-                          initialPreferenceFilter: 'disliked',
-                          store: _store,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                ],
-              ),
-            ),
-            const SizedBox(height: 22),
-            StaggeredEntrance(
-              index: 4,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const EditorialSectionHeader(title: '外观与连接'),
-                  const SizedBox(height: 8),
-                  Divider(height: 1, color: context.colors.line),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12, bottom: 10),
-                    child: Text(
-                      '外观模式',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: context.colors.text,
-                      ),
-                    ),
-                  ),
-                  ValueListenableBuilder<ThemeMode>(
-                    valueListenable: AppThemeController.mode,
-                    builder: (context, currentMode, _) => Padding(
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: context.colors.line),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: IntrinsicHeight(
-                          child: Row(
-                            children: [
-                              for (var i = 0; i < 3; i++) ...[
-                                if (i > 0)
-                                  Container(
-                                    width: 1,
-                                    color: context.colors.line,
-                                  ),
-                                Expanded(
-                                  child: Builder(
-                                    builder: (context) {
-                                      final option = const [
-                                        (mode: ThemeMode.dark, label: '深色'),
-                                        (mode: ThemeMode.light, label: '浅色'),
-                                        (mode: ThemeMode.system, label: '跟随系统'),
-                                      ][i];
-                                      final active = currentMode == option.mode;
-                                      return TactilePress(
-                                        haptic: true,
-                                        pressedScale: 0.97,
-                                        child: AnimatedContainer(
-                                          duration: const Duration(
-                                            milliseconds: 180,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: active
-                                                ? context.colors.panelSoft
-                                                : Colors.transparent,
-                                            border: Border(
-                                              bottom: BorderSide(
-                                                color: active
-                                                    ? context.colors.accent
-                                                    : Colors.transparent,
-                                                width: 2,
-                                              ),
-                                            ),
-                                          ),
-                                          child: Material(
-                                            color: Colors.transparent,
-                                            child: InkWell(
-                                              onTap: () =>
-                                                  AppThemeController.setMode(
-                                                    option.mode,
-                                                  ),
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      vertical: 10,
-                                                    ),
-                                                child: Text(
-                                                  option.label,
-                                                  textAlign: TextAlign.center,
-                                                  style: TextStyle(
-                                                    fontSize: 13,
-                                                    fontWeight: active
-                                                        ? FontWeight.w700
-                                                        : FontWeight.w500,
-                                                    color: active
-                                                        ? context.colors.text
-                                                        : context.colors.muted,
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                  SwitchListTile(
-                    key: const ValueKey('weather_sync_switch'),
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      '本地天气参考',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: context.colors.text,
-                      ),
-                    ),
-                    subtitle: Text(
-                      '用大致位置查询天气。在线教练只会收到天气，不含坐标。关闭后清除缓存。',
-                      style: TextStyle(
-                        color: context.colors.muted,
-                        fontSize: 12,
-                      ),
-                    ),
-                    value: _weatherSyncEnabled,
-                    onChanged: _loggingOut ? null : _toggleWeatherSync,
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                  _SettingsRow(
-                    title: '检查更新',
-                    subtitle: _versionLabel,
-                    trailing: _checkingUpdate
-                        ? const SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            Icons.chevron_right_rounded,
-                            color: context.colors.muted,
-                          ),
-                    onTap: _checkingUpdate ? null : _checkForUpdate,
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                  _SettingsRow(
-                    title: '高级与连接',
-                    subtitle: '访问密钥与服务连接信息',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: context.colors.muted,
-                    ),
-                    onTap: _openAdvancedConnectionPage,
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                ],
-              ),
-            ),
-            const SizedBox(height: 22),
-            StaggeredEntrance(
-              index: 4,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const EditorialSectionHeader(title: '数据与隐私'),
-                  const SizedBox(height: 8),
-                  Divider(height: 1, color: context.colors.line),
-                  _SettingsRow(
-                    title: '导出训练数据',
-                    subtitle: '包含资料、记忆、训练记录和动作能力',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: context.colors.muted,
-                    ),
-                    onTap: _exportJson,
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                  _SettingsRow(
-                    title: '清空全部训练数据',
-                    titleColor: context.colors.danger,
-                    subtitle: '重置历史、记忆与恢复进度',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: context.colors.danger,
-                    ),
-                    onTap: _clearData,
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                  const _SettingsRow(
-                    title: '隐私说明',
-                    subtitle:
-                        '开启天气后，天气服务会收到大致位置。在线教练只会收到天气，不含坐标。健康数据默认仅在本机使用。开启在线健康摘要后，随练服务器及 AI 服务会收到不含运动名称的摘要。语音仅用于即时转写，不保存录音。',
-                  ),
-                  Divider(height: 1, color: context.colors.line),
-                ],
-              ),
-            ),
-            const SizedBox(height: 24),
-            OutlinedButton(
-              onPressed: _loggingOut
-                  ? null
-                  : () async {
-                      setState(() => _loggingOut = true);
-                      try {
-                        await widget.onLogout();
-                        if (context.mounted) {
-                          Navigator.of(
-                            context,
-                          ).popUntil((route) => route.isFirst);
-                        }
-                      } finally {
-                        if (mounted) {
-                          setState(() => _loggingOut = false);
-                        }
-                      }
-                    },
-              child: const Text('退出并更换访问密钥'),
             ),
           ],
+        ),
+        const SizedBox(height: 12),
+        _healthActions(),
+        const SizedBox(height: 12),
+        Divider(height: 1, color: context.colors.line),
+        SwitchListTile(
+          key: const ValueKey('health_cloud_sharing_switch'),
+          contentPadding: EdgeInsets.zero,
+          thumbColor: WidgetStateProperty.resolveWith((s) {
+            final base = s.contains(WidgetState.selected)
+                ? c.onAccent
+                : c.textSecondary;
+            return s.contains(WidgetState.disabled)
+                ? base.withValues(alpha: 0.5)
+                : base;
+          }),
+          trackColor: WidgetStateProperty.resolveWith(
+            (s) => s.contains(WidgetState.selected)
+                ? (s.contains(WidgetState.disabled)
+                      ? c.accent.withValues(alpha: 0.45)
+                      : c.accent)
+                : c.panelSoft,
+          ),
+          trackOutlineColor: WidgetStateProperty.resolveWith(
+            (s) => s.contains(WidgetState.selected)
+                ? Colors.transparent
+                : (s.contains(WidgetState.disabled)
+                      ? c.muted.withValues(alpha: 0.5)
+                      : c.muted),
+          ),
+          title: Text(
+            '让在线教练参考健康摘要',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: c.text,
+            ),
+          ),
+          subtitle: Text(
+            _healthCloudSharingSubtitle(),
+            style: TextStyle(color: c.muted, fontSize: 12, height: 1.4),
+          ),
+          value: _healthCloudSharingEnabled,
+          onChanged: _loggingOut ? null : _toggleHealthCloudSharing,
+        ),
+        Divider(height: 1, color: c.line),
+        SwitchListTile(
+          key: const ValueKey('weather_sync_switch'),
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            '本地天气参考',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: context.colors.text,
+            ),
+          ),
+          subtitle: Text(
+            '用大致位置查询天气。在线教练只会收到天气，不含坐标。关闭后清除缓存。',
+            style: TextStyle(color: context.colors.muted, fontSize: 12),
+          ),
+          value: _weatherSyncEnabled,
+          onChanged: _loggingOut ? null : _toggleWeatherSync,
+        ),
+      ],
+    );
+  }
+
+  Widget _memoryDetails(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _memories.isEmpty
+            ? Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Text(
+                  '暂无长期记忆。偏好、身体限制或训练习惯都可以添加，删除后立即不参与后续计划。',
+                  style: TextStyle(
+                    color: context.colors.muted,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                ),
+              )
+            : Column(
+                children: [
+                  for (var i = 0; i < _memories.length; i++) ...[
+                    if (i > 0) Divider(height: 1, color: context.colors.line),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Row(
+                        children: [
+                          Text(
+                            _memories[i].type.label,
+                            style: TextStyle(
+                              color: context.colors.accent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              _memories[i].content,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: context.colors.text,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '编辑记忆',
+                            icon: Icon(
+                              Icons.edit_outlined,
+                              size: 17,
+                              color: context.colors.muted,
+                            ),
+                            onPressed: () => _addOrEditMemory(_memories[i]),
+                          ),
+                          IconButton(
+                            tooltip: '删除记忆',
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 17,
+                              color: context.colors.danger,
+                            ),
+                            onPressed: () async {
+                              await _store.deleteMemory(_memories[i].id);
+                              await _load();
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => _addOrEditMemory(),
+            icon: const Icon(Icons.add_rounded, size: 19),
+            label: const Text('添加记忆'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _privacyDetails(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SettingsRow(
+          title: '导出训练数据',
+          subtitle: '包含资料、记忆、训练记录和动作能力',
+          trailing: Icon(
+            Icons.chevron_right_rounded,
+            color: context.colors.muted,
+          ),
+          onTap: _exportJson,
+        ),
+        Divider(height: 1, color: context.colors.line),
+        _SettingsRow(
+          title: '清空全部训练数据',
+          titleColor: context.colors.danger,
+          subtitle: '重置历史、记忆与恢复进度',
+          trailing: Icon(
+            Icons.chevron_right_rounded,
+            color: context.colors.danger,
+          ),
+          onTap: _clearData,
+        ),
+        Divider(height: 1, color: context.colors.line),
+        const _SettingsRow(
+          title: '隐私说明',
+          subtitle:
+              '开启天气后，天气服务会收到大致位置。在线教练只会收到天气，不含坐标。健康数据默认仅在本机使用。开启在线健康摘要后，随练服务器及 AI 服务会收到不含运动名称的摘要。语音仅用于即时转写，不保存录音。',
+        ),
+      ],
+    );
+  }
+
+  Widget _connectionDetails(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SettingsRow(title: '当前访问密钥', subtitle: _maskedApiKey),
+        Divider(height: 1, color: context.colors.line),
+        _SettingsRow(
+          title: '服务端地址',
+          subtitle: widget.apiClient?.baseUrl ?? _updateService.baseUrl,
+        ),
+        const SizedBox(height: 6),
+        OutlinedButton(
+          onPressed: _loggingOut
+              ? null
+              : () async {
+                  setState(() => _loggingOut = true);
+                  try {
+                    await widget.onLogout();
+                    if (context.mounted) {
+                      Navigator.of(context).popUntil((route) => route.isFirst);
+                    }
+                  } finally {
+                    if (mounted) {
+                      setState(() => _loggingOut = false);
+                    }
+                  }
+                },
+          child: const Text('退出并更换访问密钥'),
+        ),
+      ],
+    );
+  }
+}
+
+enum _AccountGroup {
+  memory('教练记忆', Icons.auto_awesome_outlined),
+  health('健康与天气', Icons.monitor_heart_outlined),
+  privacy('数据与隐私', Icons.shield_outlined),
+  connection('账号与连接', Icons.key_outlined);
+
+  const _AccountGroup(this.title, this.icon);
+  final String title;
+  final IconData icon;
+}
+
+class _SettingsDisclosure extends StatefulWidget {
+  const _SettingsDisclosure({
+    required this.section,
+    required this.value,
+    required this.expanded,
+    required this.details,
+    required this.onTap,
+  });
+  final _AccountGroup section;
+  final String value;
+  final bool expanded;
+  final WidgetBuilder details;
+  final VoidCallback onTap;
+
+  @override
+  State<_SettingsDisclosure> createState() => _SettingsDisclosureState();
+}
+
+class _SettingsDisclosureState extends State<_SettingsDisclosure> {
+  bool _revealOnOpen = false;
+
+  // Only scroll on an explicit open. Health updates or adding a memory must
+  // not pull an already open group away from the user's reading position.
+  void _reveal() {
+    if (!mounted || !widget.expanded || !_revealOnOpen) return;
+    _revealOnOpen = false;
+    final box = context.findRenderObject() as RenderBox;
+    final viewport = RenderAbstractViewport.of(box);
+    final top = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+    if (top >= 0 && top + box.size.height <= viewport.paintBounds.height) {
+      return;
+    }
+    Scrollable.ensureVisible(
+      context,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : AppMotion.short,
+      curve: AppMotion.standard,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : AppMotion.short;
+    final expanded = widget.expanded;
+    final body = expanded
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: widget.details(context),
+          )
+        : const SizedBox(width: double.infinity);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          button: true,
+          expanded: expanded,
+          child: _SettingsRow(
+            title: widget.section.title,
+            icon: widget.section.icon,
+            value: expanded ? null : widget.value,
+            trailing: AnimatedRotation(
+              duration: duration,
+              turns: expanded ? .5 : 0,
+              child: Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 20,
+                color: expanded ? c.accent : c.muted,
+              ),
+            ),
+            onTap: () {
+              _revealOnOpen = !expanded;
+              widget.onTap();
+              if (_revealOnOpen && duration == Duration.zero) {
+                WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+              }
+            },
+          ),
+        ),
+        if (duration == Duration.zero)
+          body
+        else
+          AnimatedSize(
+            duration: duration,
+            alignment: Alignment.topCenter,
+            curve: AppMotion.standard,
+            onEnd: _reveal,
+            child: body,
+          ),
+      ],
+    );
+  }
+}
+
+class _AppearancePicker extends StatelessWidget {
+  const _AppearancePicker();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final label = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.contrast_rounded, size: 21, color: c.text),
+        const SizedBox(width: 13),
+        Text(
+          '外观模式',
+          style: TextStyle(
+            color: c.text,
+            fontWeight: FontWeight.w700,
+            fontSize: 15,
+          ),
+        ),
+      ],
+    );
+    final picker = ValueListenableBuilder<ThemeMode>(
+      valueListenable: AppThemeController.mode,
+      builder: (context, mode, _) => Container(
+        decoration: BoxDecoration(
+          color: c.panelSoft,
+          borderRadius: BorderRadius.circular(24),
+        ),
+        padding: const EdgeInsets.all(3),
+        child: Wrap(
+          children: [
+            for (final option in const [
+              (mode: ThemeMode.dark, label: '深色'),
+              (mode: ThemeMode.light, label: '浅色'),
+              (mode: ThemeMode.system, label: '跟随系统'),
+            ])
+              Semantics(
+                selected: mode == option.mode,
+                button: true,
+                child: TactilePress(
+                  haptic: true,
+                  child: AnimatedContainer(
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : AppMotion.short,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(22),
+                      color: mode == option.mode ? c.text : Colors.transparent,
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(22),
+                        onTap: () => AppThemeController.setMode(option.mode),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          child: Text(
+                            option.label,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: mode == option.mode
+                                  ? c.background
+                                  : c.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [label, picker],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+typedef _ProfileShortcut = ({String title, int count, VoidCallback onTap});
+
+class _ProfilePoster extends StatelessWidget {
+  const _ProfilePoster({required this.header, required this.shortcuts});
+  final Widget header;
+  final List<_ProfileShortcut> shortcuts;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(16),
+    child: Stack(
+      children: [
+        Positioned.fill(
+          child: ColoredBox(
+            color: const Color(0xFF101010),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: FractionallySizedBox(
+                widthFactor: .78,
+                heightFactor: 1,
+                child: Image.asset(
+                  'assets/today/cover.webp',
+                  fit: BoxFit.cover,
+                  alignment: const Alignment(.1, -.6),
+                  excludeFromSemantics: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  Color(0xFF101010),
+                  Color(0xFA101010),
+                  Color(0x40101010),
+                  Color(0x20101010),
+                ],
+                stops: [0, .22, .69, 1],
+              ),
+            ),
+          ),
+        ),
+        const Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0x22000000),
+                  Color(0x40101010),
+                  Color(0xED101010),
+                  Color(0xFF101010),
+                ],
+                stops: [0, .36, .82, 1],
+              ),
+            ),
+          ),
+        ),
+        Material(
+          color: Colors.transparent,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final tall =
+                  box.maxWidth >= 640 &&
+                  MediaQuery.sizeOf(context).height >= 930;
+              return Column(
+                children: [
+                  Padding(
+                    padding: tall
+                        ? const EdgeInsets.fromLTRB(28, 28, 28, 0)
+                        : const EdgeInsets.fromLTRB(16, 18, 12, 0),
+                    child: header,
+                  ),
+                  SizedBox(height: tall ? 106 : 34),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(8, 0, 8, tall ? 18 : 10),
+                    child: _ProfileLinks(shortcuts: shortcuts),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _ProfileLinks extends StatelessWidget {
+  const _ProfileLinks({required this.shortcuts});
+  final List<_ProfileShortcut> shortcuts;
+  static const _labelStyle = TextStyle(
+    color: Colors.white,
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+  );
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final space = (box.maxWidth - shortcuts.length + 1) / shortcuts.length;
+      final stacked = shortcuts.any(
+        (item) =>
+            AppTextStyles.singleLineWidth(context, item.title, _labelStyle) +
+                8 >
+            space,
+      );
+      if (stacked) {
+        return Column(
+          children: [for (final item in shortcuts) _link(item, stacked: true)],
+        );
+      }
+      return Row(
+        children: [
+          for (int i = 0; i < shortcuts.length; i++) ...[
+            if (i > 0)
+              const SizedBox(
+                height: 34,
+                child: VerticalDivider(color: Colors.white24, width: 1),
+              ),
+            Expanded(child: _link(shortcuts[i], stacked: false)),
+          ],
+        ],
+      );
+    },
+  );
+
+  Widget _link(_ProfileShortcut item, {required bool stacked}) {
+    final label = Text(item.title, style: _labelStyle);
+    final number = Text(
+      '${item.count}',
+      style: TextStyle(
+        fontSize: stacked ? 17 : 28,
+        height: 1.12,
+        fontWeight: FontWeight.w900,
+        fontStyle: FontStyle.italic,
+        color: Colors.white,
+        fontFeatures: AppTextStyles.tabular,
+      ),
+    );
+    final content = stacked
+        ? Row(
+            children: [
+              Expanded(child: label),
+              number,
+              const SizedBox(width: 6),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: Colors.white70,
+              ),
+            ],
+          )
+        : Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(width: 14),
+                  Flexible(
+                    child: FittedBox(fit: BoxFit.scaleDown, child: number),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 3, left: 2),
+                    child: Icon(
+                      Icons.arrow_outward_rounded,
+                      size: 12,
+                      color: Colors.white70,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              label,
+            ],
+          );
+    return Semantics(
+      button: true,
+      label: '${item.title}，${item.count} 个',
+      child: TactilePress(
+        haptic: true,
+        child: InkWell(
+          onTap: item.onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: ExcludeSemantics(
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: stacked ? 10 : 3,
+                vertical: 8,
+              ),
+              child: content,
+            ),
+          ),
         ),
       ),
     );
@@ -1288,14 +1544,15 @@ class AccountProfileHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
-    final regularTitleStyle = TextStyle(
+    const regularTitleStyle = TextStyle(
       fontSize: 17,
       fontWeight: FontWeight.w800,
-      color: c.text,
+      color: Colors.white,
+      shadows: [Shadow(blurRadius: 8, color: Colors.black)],
     );
-    final subtitleStyle = TextStyle(
-      color: c.muted,
+    const subtitleStyle = TextStyle(
+      color: Colors.white,
+      shadows: [Shadow(blurRadius: 8, color: Colors.black)],
       fontSize: 12,
       fontFeatures: AppTextStyles.tabular,
     );
@@ -1335,28 +1592,46 @@ class AccountProfileHeader extends StatelessWidget {
         );
         final row = Row(
           children: [
-            BrandMark(
-              size: compact ? 32 : 42,
-              showTile: true,
-              animateEntrance: true,
+            ClipRRect(
+              borderRadius: BorderRadius.circular(compact ? 9 : 12),
+              child: Image.asset(
+                'assets/branding/fitrelay.png',
+                key: const ValueKey('account_app_icon'),
+                width: compact ? 32 : 42,
+                height: compact ? 32 : 42,
+                excludeFromSemantics: true,
+              ),
             ),
             SizedBox(width: compact ? 8 : 14),
             Expanded(
               child: compact
-                  ? heading
+                  ? FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: heading,
+                    )
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [heading, const SizedBox(height: 3), details],
                     ),
             ),
+            const SizedBox(width: 8),
             TextButton(
               onPressed: onEdit,
-              style: compact
-                  ? TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      minimumSize: const Size(48, 48),
-                    )
-                  : null,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                backgroundColor: Colors.black54,
+                shape: const StadiumBorder(
+                  side: BorderSide(color: Colors.white30),
+                ),
+                padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 6 : 12,
+                  vertical: 4,
+                ),
+                visualDensity: VisualDensity.standard,
+                tapTargetSize: MaterialTapTargetSize.padded,
+                minimumSize: const Size(48, 32),
+              ),
               child: const Text('编辑'),
             ),
           ],
@@ -1589,39 +1864,10 @@ class _ProfileEditorSheetState extends State<_ProfileEditorSheet> {
   }
 }
 
-class _AdvancedConnectionScreen extends StatelessWidget {
-  const _AdvancedConnectionScreen({
-    required this.maskedApiKey,
-    required this.baseUrl,
-  });
-
-  final String maskedApiKey;
-  final String baseUrl;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Scaffold(
-      appBar: AppBar(title: const Text('高级与连接')),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-          children: [
-            _SettingsRow(title: '当前访问密钥', value: maskedApiKey),
-            Divider(height: 1, color: c.line),
-            _SettingsRow(title: '服务端地址', subtitle: baseUrl),
-            Divider(height: 1, color: c.line),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _SettingsRow extends StatelessWidget {
   const _SettingsRow({
     required this.title,
+    this.icon,
     this.subtitle,
     this.value,
     this.titleColor,
@@ -1630,6 +1876,7 @@ class _SettingsRow extends StatelessWidget {
   });
 
   final String title;
+  final IconData? icon;
   final String? subtitle;
   final String? value;
   final Color? titleColor;
@@ -1638,49 +1885,66 @@ class _SettingsRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(vertical: 14),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: titleColor ?? context.colors.text,
+    final c = context.colors;
+    final content = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 60),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Row(
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 21, color: c.text),
+              const SizedBox(width: 13),
+            ],
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 10,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: titleColor ?? c.text,
+                        ),
+                      ),
+                      if (value != null)
+                        Text(
+                          value!,
+                          style: TextStyle(
+                            color: c.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            fontFeatures: AppTextStyles.tabular,
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    subtitle!,
-                    style: TextStyle(
-                      color: context.colors.muted,
-                      fontSize: 12,
-                      height: 1.4,
-                      fontFeatures: AppTextStyles.tabular,
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle!,
+                      style: TextStyle(
+                        color: c.textSecondary,
+                        fontSize: 13,
+                        height: 1.55,
+                        fontFeatures: AppTextStyles.tabular,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
-            ),
-          ),
-          if (value != null)
-            Text(
-              value!,
-              style: TextStyle(
-                color: context.colors.muted,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                fontFeatures: AppTextStyles.tabular,
               ),
             ),
-          if (trailing != null) ...[const SizedBox(width: 8), trailing!],
-        ],
+            if (trailing != null) ...[const SizedBox(width: 8), trailing!],
+          ],
+        ),
       ),
     );
     if (onTap == null) return content;

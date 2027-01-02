@@ -6,11 +6,12 @@ import '../../services/api_client.dart';
 import '../../services/local_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/adaptive_layout.dart';
-import '../../widgets/instrument_widgets.dart';
+import '../../widgets/exercise_cover.dart';
 import '../../widgets/interaction_widgets.dart';
 import '../../widgets/motion_widgets.dart';
 import '../exercise_library/exercise_library_screen.dart';
 import '../summary/summary_screen.dart';
+import 'history_overview.dart';
 
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({
@@ -65,6 +66,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     if (!mounted) return;
     setState(() {
       _records = results[0] as List<WorkoutRecord>;
+      if (_focusedIndex >= _records.length) {
+        _focusedIndex = _records.isEmpty ? 0 : _records.length - 1;
+      }
       _capabilities = results[1] as Map<String, ExerciseCapability>;
     });
   }
@@ -118,6 +122,71 @@ class _HistoryScreenState extends State<HistoryScreen> {
     await _performDelete(record);
   }
 
+  void _openRecord(WorkoutRecord record) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => SummaryScreen.fromRecord(
+          record,
+          store: _store,
+          apiClient: widget.apiClient,
+        ),
+      ),
+    );
+  }
+
+  Widget _timeline(BuildContext context, double inset) {
+    final c = context.colors;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(inset + 12, 8, inset + 20, 8),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const SizedBox(width: 8),
+              RollingDigitText(
+                '${_focusedIndex + 1}',
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w900,
+                  fontFeatures: AppTextStyles.tabular,
+                ),
+              ),
+              Text(
+                ' / ${_records.length} 次',
+                style: TextStyle(color: c.textSecondary, fontSize: 13),
+              ),
+              const Spacer(),
+              Text(
+                '上下滑动',
+                style: TextStyle(color: c.textSecondary, fontSize: 12),
+              ),
+            ],
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, box) => SnapTimelineCards(
+                itemCount: _records.length,
+                initialIndex: _focusedIndex,
+                cardHeight: (box.maxHeight * .54).clamp(190.0, 360.0),
+                onSettledIndexChanged: (index) =>
+                    setState(() => _focusedIndex = index),
+                nodePrimaryLabel: (i) =>
+                    _records[i].completedAt.day.toString().padLeft(2, '0'),
+                nodeSecondaryLabel: (i) => '${_records[i].completedAt.month}月',
+                cardBuilder: (context, i, centered) => _buildTimelineRecordCard(
+                  context,
+                  _records[i],
+                  isCentered: centered,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => TrainingViewport(
     singlePane: true,
@@ -139,6 +208,30 @@ class _HistoryScreenState extends State<HistoryScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('训练历史'),
+          actions: [
+            if (_records.isNotEmpty)
+              Builder(
+                builder: (context) {
+                  final tabs = DefaultTabController.of(context);
+                  return ListenableBuilder(
+                    listenable: tabs,
+                    builder: (context, _) => tabs.index == 0
+                        ? TextButton.icon(
+                            onPressed: () =>
+                                setState(() => _timelineView = !_timelineView),
+                            icon: Icon(
+                              _timelineView
+                                  ? Icons.view_list_outlined
+                                  : Icons.view_agenda_outlined,
+                              size: 18,
+                            ),
+                            label: Text(_timelineView ? '列表' : '时间线'),
+                          )
+                        : const SizedBox.shrink(),
+                  );
+                },
+              ),
+          ],
           bottom: TabBar(
             indicatorColor: context.colors.accent,
             indicatorWeight: 2.5,
@@ -155,132 +248,40 @@ class _HistoryScreenState extends State<HistoryScreen> {
         body: TabBarView(
           children: [
             _records.isEmpty
-                ? Center(
-                    child: Text(
-                      '完成第一次训练后，记录会出现在这里。',
-                      style: TextStyle(color: context.colors.muted),
+                ? const _HistoryEmpty('完成第一次训练后，记录会出现在这里。')
+                : _timelineView
+                ? _timeline(context, inset)
+                : ListView.separated(
+                    key: const PageStorageKey('history_records'),
+                    padding: EdgeInsets.fromLTRB(
+                      inset + 20,
+                      16,
+                      inset + 20,
+                      28,
                     ),
-                  )
-                : Column(
-                    children: [
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          inset + 20,
-                          10,
-                          inset + 16,
-                          4,
+                    itemCount: _records.length + 1,
+                    separatorBuilder: (_, _) => const SizedBox(height: 2),
+                    itemBuilder: (context, index) {
+                      if (index == 0) {
+                        return HistoryOverview(
+                          records: _records,
+                          onOpen: _openRecord,
+                        );
+                      }
+                      return LayoutBuilder(
+                        builder: (context, box) => _buildListRecordRow(
+                          context,
+                          _records[index - 1],
+                          index - 1,
+                          wide: historyUsesColumns(context, box.maxWidth),
                         ),
-                        child: Row(
-                          children: [
-                            RollingDigitText(
-                              '${_focusedIndex + 1}',
-                              style: TextStyle(
-                                color: context.colors.accent,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                                fontFeatures: AppTextStyles.tabular,
-                              ),
-                            ),
-                            Text(
-                              ' / ${_records.length} 次 · ${_timelineView ? '上下滑动吸附' : '列表视图'}',
-                              style: TextStyle(
-                                color: context.colors.muted,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                fontFeatures: AppTextStyles.tabular,
-                              ),
-                            ),
-                            const Spacer(),
-                            TextButton.icon(
-                              onPressed: () => setState(
-                                () => _timelineView = !_timelineView,
-                              ),
-                              style: TextButton.styleFrom(
-                                foregroundColor: context.colors.text,
-                                minimumSize: const Size(0, 34),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              icon: Icon(
-                                _timelineView
-                                    ? Icons.view_list_rounded
-                                    : Icons.timeline_rounded,
-                                size: 17,
-                              ),
-                              label: Text(
-                                _timelineView ? '列表' : '时间线',
-                                style: const TextStyle(fontSize: 12.5),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: _timelineView
-                            ? Padding(
-                                padding: EdgeInsets.fromLTRB(
-                                  inset + 10,
-                                  4,
-                                  inset + 20,
-                                  12,
-                                ),
-                                child: SnapTimelineCards(
-                                  itemCount: _records.length,
-                                  cardHeight: 154,
-                                  onSettledIndexChanged: (index) =>
-                                      setState(() => _focusedIndex = index),
-                                  nodePrimaryLabel: (index) =>
-                                      '${_records[index].completedAt.day}',
-                                  nodeSecondaryLabel: (index) =>
-                                      '${_records[index].completedAt.month}月',
-                                  cardBuilder: (context, index, isCentered) {
-                                    final record = _records[index];
-                                    return _buildTimelineRecordCard(
-                                      context,
-                                      record,
-                                      isCentered: isCentered,
-                                    );
-                                  },
-                                ),
-                              )
-                            : ListView.separated(
-                                padding: EdgeInsets.fromLTRB(
-                                  inset + 20,
-                                  10,
-                                  inset + 20,
-                                  28,
-                                ),
-                                itemCount: _records.length + 1,
-                                separatorBuilder: (_, index) => SizedBox(
-                                  height: index == 0 ? 14 : 10,
-                                ),
-                                itemBuilder: (context, index) {
-                                  if (index == 0) {
-                                    return _HistoryTelemetryDashboard(
-                                      records: _records,
-                                    );
-                                  }
-                                  final record = _records[index - 1];
-                                  return _buildListRecordRow(
-                                    context,
-                                    record,
-                                    index - 1,
-                                  );
-                                },
-                              ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
             sortedCaps.isEmpty
-                ? Center(
-                    child: Text(
-                      '记录带重量的有效组后，动作能力会自动更新。',
-                      style: TextStyle(color: context.colors.muted),
-                    ),
-                  )
+                ? const _HistoryEmpty('记录带重量的有效组后，动作能力会自动更新。')
                 : ListView.separated(
+                    key: const PageStorageKey('history_capabilities'),
                     padding: EdgeInsets.fromLTRB(
                       inset + 20,
                       14,
@@ -288,9 +289,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       28,
                     ),
                     itemCount: sortedCaps.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    separatorBuilder: (_, _) => const SizedBox(height: 1),
                     itemBuilder: (context, index) {
                       final cap = sortedCaps[index];
+                      final cover = exerciseCoverAsset(cap.exerciseSlug);
                       final date = DateTime.fromMillisecondsSinceEpoch(
                         cap.lastPerformedAtMs,
                       );
@@ -324,6 +326,19 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           ),
                           child: Row(
                             children: [
+                              if (cover != null) ...[
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: SizedBox.square(
+                                    dimension: 56,
+                                    child: ExercisePhoto(
+                                      cover,
+                                      cacheWidth: 200,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                              ],
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -340,7 +355,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                     Text(
                                       '$loadLabel kg × ${cap.lastReps} 次$effortLabel · ${date.month}/${date.day}',
                                       style: TextStyle(
-                                        color: context.colors.muted,
+                                        color: context.colors.textSecondary,
                                         fontSize: 12,
                                         fontFeatures: AppTextStyles.tabular,
                                       ),
@@ -389,113 +404,154 @@ extension _HistoryScreenCards on _HistoryScreenState {
     WorkoutRecord record, {
     required bool isCentered,
   }) {
-    final c = context.colors;
-    final muscles = record.completedSetsByExercise.keys
+    final slugs = record.completedSetsByExercise.keys;
+    final cover = slugs.map(exerciseCoverAsset).whereType<String>().firstOrNull;
+    final muscles = slugs
         .map(muscleForExercise)
         .where((m) => m != '有氧' && m != '全身')
         .toSet();
-    final noteSnippet = record.selfNote?.trim().isNotEmpty == true
-        ? record.selfNote!.trim()
-        : record.headline?.trim().isNotEmpty == true
-        ? record.headline!.trim()
-        : muscles.isNotEmpty
-        ? '覆盖：${muscles.take(4).join(' · ')}'
-        : '点击查看本次训练复盘';
-
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: c.panel,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isCentered ? c.accent.withValues(alpha: 0.6) : c.line,
-          width: isCentered ? 1.3 : 0.9,
-        ),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(
-              builder: (_) => SummaryScreen.fromRecord(
-                record,
-                store: _store,
-                apiClient: widget.apiClient,
+    final note = [
+      record.selfNote?.trim(),
+      record.headline?.trim(),
+      if (muscles.isNotEmpty) muscles.take(4).join(' · '),
+    ].whereType<String>().where((text) => text.isNotEmpty).firstOrNull;
+    final title = record.planTitle?.trim();
+    const radius = BorderRadius.all(Radius.circular(16));
+    return ClipRRect(
+      borderRadius: radius,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (cover == null)
+            Image.asset(
+              'assets/today/cover.webp',
+              fit: BoxFit.cover,
+              excludeFromSemantics: true,
+            )
+          else
+            ExercisePhoto(
+              cover,
+              alignment: const Alignment(0, -.32),
+              cacheWidth: 960,
+            ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0x40000000),
+                  Color(0x30000000),
+                  Color(0xEE000000),
+                  Colors.black,
+                ],
+                stops: [0, .2, .8, 1],
               ),
             ),
           ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        record.planTitle?.trim().isNotEmpty == true
-                            ? record.planTitle!
-                            : '训练记录',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: c.text,
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w800,
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () => _openRecord(record),
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final large = MediaQuery.textScalerOf(context).scale(14) > 18;
+                  final compact = box.maxHeight < (large ? 270 : 210);
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 12, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            if (isCentered)
+                              Container(
+                                width: 32,
+                                height: 4,
+                                color: context.colors.accent,
+                              ),
+                            const Spacer(),
+                            IconButton(
+                              tooltip: '删除记录',
+                              style: IconButton.styleFrom(
+                                backgroundColor: Colors.black54,
+                              ),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 19,
+                                color: Colors.white,
+                              ),
+                              onPressed: () => _confirmAndDelete(record),
+                            ),
+                          ],
                         ),
-                      ),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.bottomLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.bottomLeft,
+                              child: SizedBox(
+                                width: box.maxWidth - 28,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      title?.isNotEmpty == true
+                                          ? title!
+                                          : '训练记录',
+                                      maxLines: compact ? 1 : 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 23,
+                                        fontWeight: FontWeight.w900,
+                                        color: Colors.white,
+                                        height: 1.2,
+                                        shadows: [
+                                          Shadow(
+                                            color: Colors.black,
+                                            blurRadius: 12,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      '${_durationLabel(record.durationSeconds)}  /  ${record.completedSets} 组',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        fontFeatures: AppTextStyles.tabular,
+                                      ),
+                                    ),
+                                    if (!compact && note != null) ...[
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        note,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    IconButton(
-                      tooltip: '删除记录',
-                      constraints: const BoxConstraints(
-                        minWidth: 36,
-                        minHeight: 36,
-                      ),
-                      padding: EdgeInsets.zero,
-                      icon: Icon(
-                        Icons.delete_outline_rounded,
-                        size: 18,
-                        color: c.muted,
-                      ),
-                      onPressed: () => _confirmAndDelete(record),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    _RecordChip(
-                      label: _durationLabel(record.durationSeconds),
-                      color: c.accent,
-                      bg: c.accentSoft,
-                    ),
-                    _RecordChip(
-                      label: '${record.completedSets} 组',
-                      color: c.text,
-                      bg: c.panelSoft,
-                    ),
-                    if (muscles.isNotEmpty)
-                      _RecordChip(
-                        label: muscles.take(2).join('/'),
-                        color: c.sage,
-                        bg: c.sageSoft,
-                      ),
-                  ],
-                ),
-                const Spacer(),
-                Text(
-                  noteSnippet,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: c.muted, fontSize: 12, height: 1.35),
-                ),
-              ],
+                  );
+                },
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -503,17 +559,38 @@ extension _HistoryScreenCards on _HistoryScreenState {
   Widget _buildListRecordRow(
     BuildContext context,
     WorkoutRecord record,
-    int index,
-  ) {
+    int index, {
+    required bool wide,
+  }) {
     final muscles = record.completedSetsByExercise.keys
         .map(muscleForExercise)
         .where((m) => m != '有氧' && m != '全身')
         .toSet();
+    final c = context.colors;
+    final cover = wide
+        ? record.completedSetsByExercise.keys
+              .map(exerciseCoverAsset)
+              .whereType<String>()
+              .firstOrNull
+        : null;
     final subtitleParts = [
-      _durationLabel(record.durationSeconds),
-      '${record.completedSets} 组',
+      if (wide)
+        MaterialLocalizations.of(context).formatTimeOfDay(
+          TimeOfDay.fromDateTime(record.completedAt),
+          alwaysUse24HourFormat: true,
+        )
+      else ...[
+        _durationLabel(record.durationSeconds),
+        '${record.completedSets} 组',
+      ],
       if (muscles.isNotEmpty) muscles.take(3).join('/'),
     ];
+    final metricStyle = TextStyle(
+      fontSize: 15,
+      fontWeight: FontWeight.w700,
+      color: c.text,
+      fontFeatures: AppTextStyles.tabular,
+    );
 
     final onDanger = AppColors.contrastingOn(context.colors.danger);
 
@@ -547,15 +624,7 @@ extension _HistoryScreenCards on _HistoryScreenState {
         child: TactilePress(
           haptic: true,
           child: InkWell(
-            onTap: () => Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => SummaryScreen.fromRecord(
-                  record,
-                  store: _store,
-                  apiClient: widget.apiClient,
-                ),
-              ),
-            ),
+            onTap: () => _openRecord(record),
             child: Container(
               padding: const EdgeInsets.symmetric(vertical: 14),
               decoration: BoxDecoration(
@@ -564,17 +633,20 @@ extension _HistoryScreenCards on _HistoryScreenState {
               child: Row(
                 children: [
                   SizedBox(
-                    width: 44,
+                    width: (MediaQuery.textScalerOf(
+                      context,
+                    ).scale(36)).clamp(44.0, 76.0),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Text(
-                          '${record.completedAt.day}',
+                          record.completedAt.day.toString().padLeft(2, '0'),
                           style: TextStyle(
                             color: context.colors.text,
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 23,
+                            fontWeight: FontWeight.w900,
+                            fontStyle: FontStyle.italic,
                             height: 1.05,
                             fontFeatures: AppTextStyles.tabular,
                           ),
@@ -591,6 +663,23 @@ extension _HistoryScreenCards on _HistoryScreenState {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  if (wide) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(9),
+                      child: SizedBox(
+                        width: 76,
+                        height: 56,
+                        child: cover != null
+                            ? ExercisePhoto(cover, cacheWidth: 240)
+                            : Image.asset(
+                                'assets/today/panorama.webp',
+                                fit: BoxFit.cover,
+                                excludeFromSemantics: true,
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                  ],
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -609,7 +698,7 @@ extension _HistoryScreenCards on _HistoryScreenState {
                         Text(
                           subtitleParts.join(' · '),
                           style: TextStyle(
-                            color: context.colors.muted,
+                            color: context.colors.textSecondary,
                             fontSize: 12,
                             fontFeatures: AppTextStyles.tabular,
                           ),
@@ -617,6 +706,25 @@ extension _HistoryScreenCards on _HistoryScreenState {
                       ],
                     ),
                   ),
+                  if (wide) ...[
+                    SizedBox(
+                      width: 120,
+                      child: Text(
+                        _durationLabel(record.durationSeconds),
+                        textAlign: TextAlign.end,
+                        style: metricStyle,
+                      ),
+                    ),
+                    SizedBox(
+                      width: 90,
+                      child: Text(
+                        '${record.completedSets} 组',
+                        textAlign: TextAlign.end,
+                        style: metricStyle,
+                      ),
+                    ),
+                    const SizedBox(width: 24),
+                  ],
                   IconButton(
                     tooltip: '删除记录',
                     icon: Icon(
@@ -636,488 +744,40 @@ extension _HistoryScreenCards on _HistoryScreenState {
   }
 }
 
-class _RecordChip extends StatelessWidget {
-  const _RecordChip({
-    required this.label,
-    required this.color,
-    required this.bg,
-  });
-
-  final String label;
-  final Color color;
-  final Color bg;
+class _HistoryEmpty extends StatelessWidget {
+  const _HistoryEmpty(this.message);
+  final String message;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-    decoration: BoxDecoration(
-      color: bg,
-      borderRadius: BorderRadius.circular(5),
-    ),
-    child: Text(
-      label,
-      style: TextStyle(
-        color: color,
-        fontSize: 11,
-        fontWeight: FontWeight.w700,
-        fontFeatures: AppTextStyles.tabular,
+  Widget build(BuildContext context) => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Image.asset(
+                'assets/today/panorama.webp',
+                excludeFromSemantics: true,
+                fit: BoxFit.cover,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              message,
+              style: TextStyle(
+                color: context.colors.textSecondary,
+                fontSize: 14,
+                height: 1.5,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
       ),
     ),
   );
-}
-
-class _HistoryTelemetryDashboard extends StatefulWidget {
-  const _HistoryTelemetryDashboard({required this.records});
-
-  final List<WorkoutRecord> records;
-
-  @override
-  State<_HistoryTelemetryDashboard> createState() =>
-      _HistoryTelemetryDashboardState();
-}
-
-class _HistoryTelemetryDashboardState
-    extends State<_HistoryTelemetryDashboard> {
-  int _selectedMuscleIndex = 0;
-  DateTime? _selectedDay;
-  bool _showMatrix = false;
-
-  static DateTime _dayOnly(DateTime d) => DateTime(d.year, d.month, d.day);
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final now = DateTime.now();
-    final today = _dayOnly(now);
-
-    // Map day -> latest WorkoutRecord on that day.
-    final byDay = <DateTime, WorkoutRecord>{};
-    for (final rec in widget.records) {
-      final d = _dayOnly(rec.completedAt);
-      byDay.putIfAbsent(d, () => rec);
-    }
-
-    // Compute consecutive active weeks streak.
-    var weekStreak = 0;
-    final thisMonday = today.subtract(Duration(days: today.weekday - 1));
-    for (var w = 0; w < 52; w++) {
-      final start = thisMonday.subtract(Duration(days: w * 7));
-      final end = start.add(const Duration(days: 6));
-      final hasInWeek = byDay.keys.any(
-        (d) => !d.isBefore(start) && !d.isAfter(end),
-      );
-      if (hasInWeek) {
-        weekStreak++;
-      } else if (w > 0) {
-        break;
-      }
-    }
-
-    // This week M..S trained flags.
-    final weekFlags = List<bool>.generate(7, (i) {
-      final day = thisMonday.add(Duration(days: i));
-      return byDay.containsKey(day);
-    });
-    final weekCount = weekFlags.where((v) => v).length;
-
-    // 12-week (84 days) activity matrix ending on Sunday of current week.
-    final matrixStart = thisMonday.subtract(const Duration(days: 11 * 7));
-    final selectedRec = _selectedDay != null ? byDay[_selectedDay!] : null;
-
-    // 6-channel calibrated VU muscle recovery mixer (computed from recency).
-    final muscles = const [
-      (label: '胸', key: '胸部', recoveryHours: 48),
-      (label: '肩', key: '肩部', recoveryHours: 48),
-      (label: '背', key: '背部', recoveryHours: 48),
-      (label: '腿', key: '腿部', recoveryHours: 72),
-      (label: '臂', key: '手臂', recoveryHours: 36),
-      (label: '核心', key: '核心', recoveryHours: 24),
-    ];
-
-    final muscleStats = muscles.map((m) {
-      DateTime? lastHit;
-      for (final rec in widget.records) {
-        final hit = rec.completedSetsByExercise.keys.any((slug) {
-          final entry = catalogEntryForSlug(slug);
-          final name = entry?.muscle ?? '';
-          if (m.key == '手臂') {
-            return name == '二头' || name == '三头' || name == '前臂';
-          }
-          return name == m.key;
-        });
-        if (hit && (lastHit == null || rec.completedAt.isAfter(lastHit))) {
-          lastHit = rec.completedAt;
-        }
-      }
-      if (lastHit == null) {
-        return (label: m.label, pct: 100, note: '近期未刺激 · 随时可练');
-      }
-      final hours = now.difference(lastHit).inHours.clamp(0, 240);
-      final pct = ((hours / m.recoveryHours) * 100).round().clamp(20, 100);
-      final note = pct >= 85
-          ? '${hours}h 前训练 · 可推进重量'
-          : '${hours}h 前训练 · 恢复中';
-      return (label: m.label, pct: pct, note: note);
-    }).toList();
-
-    final selectedMuscle =
-        muscleStats[_selectedMuscleIndex.clamp(0, muscleStats.length - 1)];
-
-    return Column(
-      key: const ValueKey('history_telemetry_dashboard'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Module 1: Streak + This Week 7-LED strip
-        InstrumentModule(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  DotMatrixText(
-                    weekStreak.toString().padLeft(2, '0'),
-                    dotSize: 5.5,
-                    gap: 2.0,
-                    litColor: c.accent,
-                    animatePop: false,
-                  ),
-                  const SizedBox(width: 10),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'WEEK',
-                        style: TextStyle(
-                          color: c.muted,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.0,
-                        ),
-                      ),
-                      Text(
-                        'STREAK',
-                        style: TextStyle(
-                          color: c.text,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.8,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    'THIS WEEK · $weekCount',
-                    style: TextStyle(
-                      color: c.muted,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.8,
-                      fontFeatures: AppTextStyles.tabular,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      for (var i = 0; i < 7; i++) ...[
-                        if (i > 0) const SizedBox(width: 5),
-                        Column(
-                          children: [
-                            Container(
-                              width: 11,
-                              height: 11,
-                              decoration: BoxDecoration(
-                                color: weekFlags[i]
-                                    ? (i == today.weekday - 1
-                                          ? c.accent
-                                          : c.text)
-                                    : (c.isDark
-                                          ? const Color(0xFF181818)
-                                          : c.panelSoft),
-                                borderRadius: BorderRadius.circular(2.5),
-                                border: i == today.weekday - 1 && !weekFlags[i]
-                                    ? Border.all(color: c.accent, width: 1.2)
-                                    : null,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              const ['M', 'T', 'W', 'T', 'F', 'S', 'S'][i],
-                              style: TextStyle(
-                                color: i == today.weekday - 1
-                                    ? c.accent
-                                    : c.muted,
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-
-        // Module 2: Collapsible 12-Week Micro-LED Activity Matrix (keeps records visible above fold)
-        InstrumentModule(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              GestureDetector(
-                onTap: () {
-                  AppHaptics.selection();
-                  setState(() => _showMatrix = !_showMatrix);
-                },
-                behavior: HitTestBehavior.opaque,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'ACTIVITY · 12W',
-                      style: TextStyle(
-                        color: c.muted,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.0,
-                      ),
-                    ),
-                    Flexible(
-                      child: Text(
-                        selectedRec != null
-                            ? '${selectedRec.completedAt.month}.${selectedRec.completedAt.day} ${selectedRec.planTitle ?? '训练'}'
-                            : _showMatrix
-                            ? '收起热力图 ▴'
-                            : '${widget.records.length} 场 · 展开热力图 ▾',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: selectedRec != null
-                              ? c.accent
-                              : c.textSecondary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (_showMatrix) ...[
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    for (var w = 0; w < 12; w++) ...[
-                      if (w > 0) const SizedBox(width: 4),
-                      Expanded(
-                        child: Column(
-                          children: [
-                            for (var d = 0; d < 7; d++) ...[
-                              if (d > 0) const SizedBox(height: 4),
-                              Builder(
-                                builder: (_) {
-                                  final date = matrixStart.add(
-                                    Duration(days: w * 7 + d),
-                                  );
-                                  final isFuture = date.isAfter(today);
-                                  final isToday = date == today;
-                                  final trained = byDay.containsKey(date);
-                                  final selected = _selectedDay == date;
-                                  return GestureDetector(
-                                    onTap: trained
-                                        ? () {
-                                            AppHaptics.selection();
-                                            setState(() => _selectedDay = date);
-                                          }
-                                        : null,
-                                    child: AspectRatio(
-                                      aspectRatio: 1,
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: isFuture
-                                              ? Colors.transparent
-                                              : isToday && trained
-                                              ? c.accent
-                                              : trained
-                                              ? c.text.withValues(alpha: 0.82)
-                                              : (c.isDark
-                                                    ? const Color(0xFF181818)
-                                                    : c.panelSoft),
-                                          borderRadius: BorderRadius.circular(
-                                            2.5,
-                                          ),
-                                          border: selected
-                                              ? Border.all(
-                                                  color: c.accent,
-                                                  width: 1.5,
-                                                )
-                                              : isToday
-                                              ? Border.all(
-                                                  color: c.accent,
-                                                  width: 1.2,
-                                                )
-                                              : null,
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-
-        // Module 3: 6-Channel Calibrated VU Muscle Recovery Mixer
-        InstrumentModule(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'RECOVERY MIXER',
-                    style: TextStyle(
-                      color: c.muted,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.0,
-                    ),
-                  ),
-                  Text(
-                    '6 CH · %',
-                    style: TextStyle(
-                      color: c.muted,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  for (var i = 0; i < muscleStats.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 6),
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () {
-                          AppHaptics.selection();
-                          setState(() => _selectedMuscleIndex = i);
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            vertical: 4,
-                            horizontal: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: i == _selectedMuscleIndex
-                                ? c.panelSoft
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Column(
-                            children: [
-                              for (var seg = 9; seg >= 0; seg--) ...[
-                                Container(
-                                  height: 3.5,
-                                  margin: const EdgeInsets.only(bottom: 2.5),
-                                  decoration: BoxDecoration(
-                                    color: muscleStats[i].pct >= (seg + 1) * 10
-                                        ? (muscleStats[i].pct <= 55
-                                              ? c.accent
-                                              : c.text)
-                                        : (c.isDark
-                                              ? const Color(0xFF171717)
-                                              : c.line),
-                                    borderRadius: BorderRadius.circular(1),
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 4),
-                              Text(
-                                muscleStats[i].label,
-                                style: TextStyle(
-                                  color: i == _selectedMuscleIndex
-                                      ? c.text
-                                      : c.muted,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              Text(
-                                '${muscleStats[i].pct}',
-                                style: TextStyle(
-                                  color: muscleStats[i].pct <= 55 ||
-                                          i == _selectedMuscleIndex
-                                      ? c.accent
-                                      : c.muted,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  fontFeatures: AppTextStyles.tabular,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 8),
-              Divider(height: 1, color: c.line),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Text(
-                    'CH-0${_selectedMuscleIndex + 1} ',
-                    style: TextStyle(
-                      color: c.accent,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      fontFeatures: AppTextStyles.tabular,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      '${selectedMuscle.label} · ${selectedMuscle.note}',
-                      style: TextStyle(
-                        color: c.textSecondary,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
 }

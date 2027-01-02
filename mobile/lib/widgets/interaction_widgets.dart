@@ -870,11 +870,10 @@ class _StackedCardDeckState extends State<StackedCardDeck>
 }
 
 // ---------------------------------------------------------------------------
-// 4. 吸附卡加画线 (SnapTimelineCards)
+// 4. 训练时间线 (SnapTimelineCards)
 // ---------------------------------------------------------------------------
 
-/// Vertical snapping card deck paired with a left timeline gutter that draws
-/// itself segment-by-segment each time a card settles in the center.
+/// Vertical photos with a fixed date gutter tracking the settled page.
 class SnapTimelineCards extends StatefulWidget {
   const SnapTimelineCards({
     super.key,
@@ -900,40 +899,13 @@ class SnapTimelineCards extends StatefulWidget {
   State<SnapTimelineCards> createState() => _SnapTimelineCardsState();
 }
 
-class _SnapTimelineCardsState extends State<SnapTimelineCards>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _drawController;
+class _SnapTimelineCardsState extends State<SnapTimelineCards> {
   PageController? _pageController;
   double _currentViewportFraction = 0.56;
   late int _settledIndex = widget.itemCount == 0
       ? 0
       : widget.initialIndex.clamp(0, widget.itemCount - 1);
-  double _pageOffset = 0.0;
-  bool _initialDrawDone = false;
-
-  @override
-  void initState() {
-    super.initState();
-    // Initialize eagerly so empty timelines never create a ticker in dispose().
-    _drawController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 520),
-    );
-    _pageOffset = _settledIndex.toDouble();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!_initialDrawDone && widget.itemCount > 0) {
-      _initialDrawDone = true;
-      if (MediaQuery.disableAnimationsOf(context)) {
-        _drawController.value = 1.0;
-      } else {
-        _drawController.forward(from: 0.0);
-      }
-    }
-  }
+  late double _pageOffset = _settledIndex.toDouble();
 
   @override
   void didUpdateWidget(covariant SnapTimelineCards oldWidget) {
@@ -949,11 +921,6 @@ class _SnapTimelineCardsState extends State<SnapTimelineCards>
     } else if (oldWidget.itemCount == 0 && widget.itemCount > 0) {
       _settledIndex = 0;
       _pageOffset = 0.0;
-      if (MediaQuery.disableAnimationsOf(context)) {
-        _drawController.value = 1.0;
-      } else {
-        _drawController.forward(from: 0.0);
-      }
     }
   }
 
@@ -979,16 +946,7 @@ class _SnapTimelineCardsState extends State<SnapTimelineCards>
   @override
   void dispose() {
     _pageController?.dispose();
-    _drawController.dispose();
     super.dispose();
-  }
-
-  void _triggerLineDraw() {
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _drawController.value = 1.0;
-    } else {
-      _drawController.forward(from: 0.0);
-    }
   }
 
   @override
@@ -1002,7 +960,7 @@ class _SnapTimelineCardsState extends State<SnapTimelineCards>
             ? constraints.maxHeight
             : widget.cardHeight * 2.2;
         final fraction = ((widget.cardHeight + 16) / maxHeight)
-            .clamp(0.36, 0.72)
+            .clamp(0.36, 1.0)
             .toDouble();
         final controller = _ensureController(fraction);
         final primaryText = widget.nodePrimaryLabel(_settledIndex);
@@ -1013,19 +971,50 @@ class _SnapTimelineCardsState extends State<SnapTimelineCards>
             SizedBox(
               width: 58,
               height: maxHeight,
-              child: AnimatedBuilder(
-                animation: _drawController,
-                builder: (context, _) => CustomPaint(
-                  painter: _SnapTimelinePainter(
-                    progress: _drawController.value,
-                    hasPrev: _settledIndex > 0,
-                    hasNext: _settledIndex < widget.itemCount - 1,
-                    primaryLabel: primaryText,
-                    secondaryLabel: secondaryText,
-                    palette: c,
-                    fontFamily: DefaultTextStyle.of(context).style.fontFamily,
+              child: Column(
+                children: [
+                  Expanded(
+                    child: VerticalDivider(width: 1, color: c.lineStrong),
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  AnimatedSwitcher(
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : AppMotion.short,
+                    child: FittedBox(
+                      key: ValueKey(_settledIndex),
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        children: [
+                          Text(
+                            primaryText,
+                            style: TextStyle(
+                              color: c.text,
+                              fontSize: 25,
+                              height: 1.1,
+                              fontWeight: FontWeight.w900,
+                              fontStyle: FontStyle.italic,
+                              fontFeatures: AppTextStyles.tabular,
+                            ),
+                          ),
+                          if (secondaryText != null)
+                            Text(
+                              secondaryText,
+                              style: TextStyle(
+                                color: c.textSecondary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: VerticalDivider(width: 1, color: c.lineStrong),
+                  ),
+                ],
               ),
             ),
             Expanded(
@@ -1051,7 +1040,6 @@ class _SnapTimelineCardsState extends State<SnapTimelineCards>
                       HapticFeedback.selectionClick();
                       widget.onSettledIndexChanged?.call(settled);
                     }
-                    _triggerLineDraw();
                   }
                   return false;
                 },
@@ -1102,214 +1090,6 @@ class _SnapTimelineCardsState extends State<SnapTimelineCards>
       },
     );
   }
-}
-
-class _SnapTimelinePainter extends CustomPainter {
-  const _SnapTimelinePainter({
-    required this.progress,
-    required this.hasPrev,
-    required this.hasNext,
-    required this.primaryLabel,
-    required this.secondaryLabel,
-    required this.palette,
-    this.fontFamily,
-  });
-
-  final double progress;
-  final bool hasPrev;
-  final bool hasNext;
-  final String primaryLabel;
-  final String? secondaryLabel;
-  final AppPalette palette;
-  final String? fontFamily;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final axisX = size.width * 0.48;
-    final centerY = size.height / 2;
-    const nodeRadius = 21.0;
-
-    // 1. Subtle background rail spanning the gutter.
-    final railPaint = Paint()
-      ..color = palette.lineStrong.withValues(alpha: 0.45)
-      ..strokeWidth = 1.6
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(
-      Offset(axisX, 16),
-      Offset(axisX, size.height - 16),
-      railPaint,
-    );
-
-    if (hasPrev) {
-      canvas.drawCircle(
-        Offset(axisX, 24),
-        3.5,
-        Paint()..color = palette.lineStrong,
-      );
-    }
-    if (hasNext) {
-      final dotLit = _interval(progress, 0.72, 1.0, Curves.easeOut);
-      canvas.drawCircle(
-        Offset(axisX, size.height - 24),
-        3.5 + dotLit * 0.8,
-        Paint()
-          ..color = Color.lerp(palette.lineStrong, palette.accent, dotLit)!,
-      );
-    }
-
-    // 2. Segment 1 (0.00 -> 0.42): vertical accent stroke grows into center node.
-    final seg1 = _interval(progress, 0.00, 0.42, Curves.easeOutCubic);
-    final accentStroke = Paint()
-      ..color = palette.accent
-      ..strokeWidth = 2.4
-      ..strokeCap = StrokeCap.round;
-    final topStart = hasPrev ? 24.0 : math.max(16.0, centerY - 82);
-    final lineEndY = topStart + (centerY - nodeRadius - topStart) * seg1;
-    if (seg1 > 0.0 && lineEndY > topStart) {
-      canvas.drawLine(
-        Offset(axisX, topStart),
-        Offset(axisX, lineEndY),
-        accentStroke,
-      );
-      // Small rhythm tick notches along the drawn segment.
-      final span = centerY - nodeRadius - topStart;
-      for (final frac in const [0.33, 0.66]) {
-        if (seg1 >= frac) {
-          final ty = topStart + span * frac;
-          canvas.drawLine(
-            Offset(axisX - 3.5, ty),
-            Offset(axisX + 3.5, ty),
-            Paint()
-              ..color = palette.accent.withValues(alpha: 0.55)
-              ..strokeWidth = 1.4
-              ..strokeCap = StrokeCap.round,
-          );
-        }
-      }
-    }
-
-    // 3. Segment 2 (0.34 -> 0.72): center milestone ring sweeps 0 -> 2π.
-    final seg2 = _interval(progress, 0.34, 0.72, Curves.easeOutCubic);
-    final center = Offset(axisX, centerY);
-
-    // Filled disc behind node label.
-    canvas.drawCircle(center, nodeRadius, Paint()..color = palette.panel);
-    canvas.drawCircle(
-      center,
-      nodeRadius,
-      Paint()
-        ..color = palette.line
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5,
-    );
-
-    if (seg2 > 0.0) {
-      // Brief outer ripple pulse as node completes.
-      if (seg2 < 1.0) {
-        final haloAlpha = (1.0 - seg2) * 0.28;
-        canvas.drawCircle(
-          center,
-          nodeRadius + 2 + seg2 * 8,
-          Paint()
-            ..color = palette.accent.withValues(alpha: haloAlpha)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.8,
-        );
-      }
-      canvas.drawArc(
-        Rect.fromCircle(center: center, radius: nodeRadius),
-        -math.pi / 2,
-        seg2 * 2 * math.pi,
-        false,
-        Paint()
-          ..color = palette.accent
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.4
-          ..strokeCap = StrokeCap.round,
-      );
-    }
-
-    // Primary + optional secondary node text.
-    final primaryTp = TextPainter(
-      text: TextSpan(
-        text: primaryLabel,
-        style: TextStyle(
-          fontFamily: fontFamily,
-          color: palette.text,
-          fontSize: secondaryLabel != null ? 13 : 12,
-          fontWeight: FontWeight.w800,
-          height: 1.05,
-          fontFeatures: AppTextStyles.tabular,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    if (secondaryLabel != null && secondaryLabel!.isNotEmpty) {
-      final secondaryTp = TextPainter(
-        text: TextSpan(
-          text: secondaryLabel,
-          style: TextStyle(
-            fontFamily: fontFamily,
-            color: palette.muted,
-            fontSize: 9,
-            fontWeight: FontWeight.w600,
-            height: 1.0,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      primaryTp.paint(
-        canvas,
-        Offset(
-          center.dx - primaryTp.width / 2,
-          center.dy - (primaryTp.height + secondaryTp.height) / 2,
-        ),
-      );
-      secondaryTp.paint(
-        canvas,
-        Offset(
-          center.dx - secondaryTp.width / 2,
-          center.dy + (primaryTp.height - secondaryTp.height) / 2 + 1,
-        ),
-      );
-    } else {
-      primaryTp.paint(
-        canvas,
-        Offset(
-          center.dx - primaryTp.width / 2,
-          center.dy - primaryTp.height / 2,
-        ),
-      );
-    }
-
-    // 4. Segment 3 (0.64 -> 1.00): horizontal leader line connects to card edge.
-    final seg3 = _interval(progress, 0.64, 1.00, Curves.easeOutCubic);
-    if (seg3 > 0.0) {
-      final startX = axisX + nodeRadius;
-      final endX = size.width;
-      final currentX = startX + (endX - startX) * seg3;
-      canvas.drawLine(
-        Offset(startX, centerY),
-        Offset(currentX, centerY),
-        accentStroke,
-      );
-      canvas.drawCircle(
-        Offset(currentX, centerY),
-        2.8,
-        Paint()..color = palette.accent,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _SnapTimelinePainter oldDelegate) =>
-      oldDelegate.progress != progress ||
-      oldDelegate.hasPrev != hasPrev ||
-      oldDelegate.hasNext != hasNext ||
-      oldDelegate.primaryLabel != primaryLabel ||
-      oldDelegate.secondaryLabel != secondaryLabel ||
-      oldDelegate.palette != palette ||
-      oldDelegate.fontFamily != fontFamily;
 }
 
 // ---------------------------------------------------------------------------

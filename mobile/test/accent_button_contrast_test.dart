@@ -5,6 +5,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:suilian_ai/features/course_packs/course_packs_screen.dart';
 import 'package:suilian_ai/features/home/main_tab_shell.dart';
+import 'package:suilian_ai/models/course_pack.dart';
 import 'package:suilian_ai/models/workout_plan.dart';
 import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/active_workout_coordinator.dart';
@@ -21,9 +22,16 @@ void main() {
     'dark': (theme: AppTheme.dark, palette: AppPalette.dark),
   }.entries) {
     testWidgets(
-      'course pack start button uses onAccent foreground in ${entry.key} theme',
+      'saved and template start pills keep contrasting text in ${entry.key} theme',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
+        final store = FitRelayStore();
+        await store.saveCoursePack(
+          buildStarterCoursePacks().first.copyWith(
+            id: 'saved',
+            isBuiltIn: false,
+          ),
+        );
         await tester.pumpWidget(
           MaterialApp(
             theme: entry.value.theme,
@@ -31,7 +39,7 @@ void main() {
               data: MediaQuery.of(context).copyWith(disableAnimations: true),
               child: child!,
             ),
-            home: CoursePacksScreen(store: FitRelayStore()),
+            home: CoursePacksScreen(store: store),
           ),
         );
         await tester.pump();
@@ -49,6 +57,27 @@ void main() {
           entry.value.palette.onAccent,
         );
 
+        final template = tester.widget<FilledButton>(buttonFinder.at(1));
+        expect(
+          template.style?.backgroundColor?.resolve({}),
+          entry.value.palette.panelSoft,
+        );
+        expect(
+          template.style?.foregroundColor?.resolve({}),
+          entry.value.palette.text,
+        );
+        for (final finder in [buttonFinder.first, buttonFinder.at(1)]) {
+          final style = tester.widget<FilledButton>(finder).style!;
+          expect(style.shape?.resolve({}), isA<StadiumBorder>());
+          expect(tester.getSize(finder).height, greaterThanOrEqualTo(48));
+          expect(
+            find.descendant(
+              of: finder,
+              matching: find.byIcon(Icons.play_arrow_rounded),
+            ),
+            findsOneWidget,
+          );
+        }
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
       },

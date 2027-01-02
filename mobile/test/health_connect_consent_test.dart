@@ -16,6 +16,8 @@ import 'package:suilian_ai/services/health_connect_service.dart';
 import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/theme/app_theme.dart';
 
+import 'helpers/account_navigation.dart';
+
 class _FakeEnvironmentService implements EnvironmentService {
   @override
   Future<EnvironmentSnapshot?> cached() async => null;
@@ -751,6 +753,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
 
       // Must show clear pending-confirmation state, never ambiguous '未授权', and never read data.
       expect(find.text('待当前账号确认'), findsOneWidget);
@@ -974,6 +977,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
 
       expect(find.text('未授权'), findsOneWidget);
       expect(find.text('授权读取健康数据'), findsOneWidget);
@@ -1080,6 +1084,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
 
       await tester.ensureVisible(find.text('允许当前账号读取'));
       await tester.tap(find.text('允许当前账号读取'));
@@ -1244,6 +1249,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
       expect(
         tester
             .widget<SwitchListTile>(
@@ -1367,6 +1373,7 @@ void main() {
 
       await tester.pumpWidget(app(AppTheme.dark, const ValueKey('dark')));
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
       expectContrast(tester.widget<SwitchListTile>(sw), AppPalette.dark);
       expect(tester.widget<SwitchListTile>(sw).value, isFalse);
       expect(
@@ -1394,6 +1401,7 @@ void main() {
       expect(await service.confirmCurrentAccountConsent(), isTrue);
       await tester.pumpWidget(app(AppTheme.light, const ValueKey('light')));
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
       expectContrast(tester.widget<SwitchListTile>(sw), AppPalette.light);
       expect(tester.widget<SwitchListTile>(sw).value, isTrue);
       expect(
@@ -1595,6 +1603,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openHealthAndWeather(tester);
 
       expect(find.text('部分授权'), findsOneWidget);
       expect(find.textContaining('睡眠 7 小时'), findsOneWidget);

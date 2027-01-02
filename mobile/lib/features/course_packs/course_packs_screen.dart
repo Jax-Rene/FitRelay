@@ -1389,43 +1389,15 @@ class _CoursePackRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          children: [
-            Flexible(
-              child: Text(
-                pack.name,
-                maxLines: (cardLayout || stackedRow) ? 2 : 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w800,
-                  color: c.text,
-                ),
-              ),
-            ),
-            if (pack.isBuiltIn) ...[
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 5,
-                  vertical: 1.5,
-                ),
-                decoration: BoxDecoration(
-                  color: c.accentSoft,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  '模板',
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: c.accent,
-                  ),
-                ),
-              ),
-            ],
-          ],
+        Text(
+          pack.name,
+          maxLines: (cardLayout || stackedRow) ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+            color: c.text,
+          ),
         ),
         const SizedBox(height: 3),
         Wrap(
@@ -1455,22 +1427,44 @@ class _CoursePackRow extends StatelessWidget {
       ],
     );
 
+    // Keep the full tap target even though the visible pill is slimmer.
+    // Only saved packs use the solid brand colour in a list of templates.
+    final template = pack.isBuiltIn;
     final startButton = TactilePress(
+      enabled: onStart != null,
       haptic: true,
+      pressedScale: .94,
       child: FilledButton(
         onPressed: onStart,
         style: FilledButton.styleFrom(
-          backgroundColor: c.accent,
-          foregroundColor: c.onAccent,
-          minimumSize: const Size(48, 40),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          backgroundColor: template ? c.panelSoft : c.accent,
+          foregroundColor: template ? c.text : c.onAccent,
+          shape: const StadiumBorder(),
+          side: template ? BorderSide(color: c.lineStrong, width: .8) : null,
+          minimumSize: const Size(68, 34),
+          padding: const EdgeInsets.fromLTRB(9, 5, 13, 5),
+          visualDensity: VisualDensity.standard,
           tapTargetSize: MaterialTapTargetSize.padded,
           textStyle: const TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w700,
+            fontSize: 13,
+            fontWeight: FontWeight.w800,
+            height: 1.15,
           ),
         ),
-        child: const Text('开练'),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.play_arrow_rounded,
+              size: MediaQuery.textScalerOf(
+                context,
+              ).scale(19).clamp(19.0, 28.0),
+              color: template && onStart != null ? c.accent : null,
+            ),
+            const SizedBox(width: 2),
+            Text('开练', semanticsLabel: '开练 ${pack.name}'),
+          ],
+        ),
       ),
     );
 
@@ -1493,37 +1487,41 @@ class _CoursePackRow extends StatelessWidget {
     );
 
     if (cardLayout) {
-      final radius = BorderRadius.circular(AppRadius.sm);
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: c.panel,
+      final radius = BorderRadius.circular(AppRadius.md);
+      return Material(
+        color: c.panel,
+        shape: RoundedRectangleBorder(
           borderRadius: radius,
-          border: Border.all(color: c.cardBorder, width: 0.75),
+          side: BorderSide(color: c.cardBorder, width: .75),
         ),
-        child: Material(
-          color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
           borderRadius: radius,
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: radius,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 14, 10, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [cover, const SizedBox(height: 12), infoColumn],
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Row(
-                      children: [startButton, const Spacer(), moreButton],
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Stack(
+                  alignment: Alignment.bottomRight,
+                  children: [
+                    cover,
+                    Padding(
+                      padding: const EdgeInsets.only(right: 10, bottom: 3),
+                      child: startButton,
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(width: 4),
+                    Expanded(child: infoColumn),
+                    moreButton,
+                  ],
+                ),
+              ],
             ),
           ),
         ),
