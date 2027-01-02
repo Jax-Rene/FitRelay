@@ -119,31 +119,33 @@ void main() {
   tearDown(() => ActiveWorkoutCoordinator.instance.resetForTest());
 
   testWidgets(
-    'left swipe can be reversed, confirmed once and leaves courses intact',
+    'saved today plan shows on start button, cancels cleanly, and leaves courses intact',
     (tester) async {
       final store = FitRelayStore();
       final today = DateTime(2027, 1, 1, 14);
+      final plan = fallbackPlan(40);
       await store.saveCoursePack(
         buildStarterCoursePacks().first.copyWith(id: 'mine', isBuiltIn: false),
       );
-      await store.saveTodayCachedPlan(fallbackPlan(40), now: today);
+      await store.saveTodayCachedPlan(plan, now: today);
       await _home(tester);
-      final banner = _key('cached_today_plan_banner');
-      await tester.ensureVisible(banner);
-      await tester.pumpAndSettle();
-      await tester.drag(banner, const Offset(240, 0));
-      await tester.pumpAndSettle();
-      expect(_key('confirm_cancel_today_plan'), findsNothing);
-      await tester.drag(banner, const Offset(-220, 0));
+      expect(find.text('继续今日计划'), findsOneWidget);
+      expect(find.text(plan.title), findsOneWidget);
+      final cancel = _key('cancel_today_plan_button');
+      expect(cancel, findsOneWidget);
+      await tester.tap(cancel);
       await tester.pumpAndSettle();
       await tester.tap(find.text('保留计划'));
       await tester.pumpAndSettle();
       expect(await store.loadTodayCachedPlan(now: today), isNotNull);
-      await tester.drag(banner, const Offset(-210, 0));
+      expect(find.text('继续今日计划'), findsOneWidget);
+      await tester.tap(cancel);
       await tester.pumpAndSettle();
       await tester.tap(_key('confirm_cancel_today_plan'));
       await tester.pumpAndSettle();
-      expect(banner, findsNothing);
+      expect(cancel, findsNothing);
+      expect(find.text('继续今日计划'), findsNothing);
+      expect(find.text('开始训练'), findsOneWidget);
       expect(await store.loadTodayCachedPlan(now: today), isNull);
       expect((await store.loadCoursePacks()).single.id, 'mine');
       expect(_key('home_direct_start').hitTestable(), findsOneWidget);

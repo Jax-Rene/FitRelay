@@ -196,10 +196,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('cached_today_plan_banner')),
-        findsOneWidget,
-      );
+      expect(find.text('继续今日计划'), findsOneWidget);
+      expect(find.text(cached.title), findsOneWidget);
     },
   );
 

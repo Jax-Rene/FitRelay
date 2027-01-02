@@ -1849,6 +1849,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             lastSelfNote: latest?.selfNote,
           );
       final limitation = planning.profile.limitation;
+      final recencyLabel = daysSince == null
+          ? '首次训练'
+          : daysSince == 0
+          ? '今日已练'
+          : '距上次训练 $daysSince 天';
+      final envSummary = _environment == null
+          ? ''
+          : <String>[
+              _environment!.locationLabel.trim(),
+              _environment!.weatherLabel.trim(),
+            ].where((part) => part.isNotEmpty).join(' ');
+      final healthBrief = authorizedHealth?.sleep != null
+          ? '睡眠 ${authorizedHealth!.sleep!.formattedDuration}'
+          : authorizedHealth?.stepsToday != null
+          ? '今日 ${authorizedHealth!.stepsToday} 步'
+          : authorizedHealth?.restingHeartRateBpm != null
+          ? '静息心率 ${authorizedHealth!.restingHeartRateBpm} bpm'
+          : '';
+      final coverMeta = <String>[
+        recencyLabel,
+        if (envSummary.isNotEmpty) envSummary,
+        if (healthBrief.isNotEmpty) healthBrief,
+      ];
+      final showHealthConnect =
+          _healthStatus != null &&
+          _healthStatus!.isAvailable &&
+          !_healthStatus!.granted;
+      final healthActionParts = showHealthConnect
+          ? (_isHealthPendingAccountConsent
+                ? const ['本设备已授权健康数据', '确认当前账号读取']
+                : const ['连接 Android 健康'])
+          : _isHealthPartial
+          ? const ['已开启部分健康权限', '补充授权']
+          : const <String>[];
+      final hasLimitation = limitation.isNotEmpty && limitation != '暂无';
+      final hasInfoHeader =
+          healthActionParts.isNotEmpty ||
+          !widget.embeddedInShell ||
+          hasLimitation;
       return TodayBoard(
         key: ValueKey(_accountEpoch),
         planning: planning,
@@ -1857,12 +1896,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         store: _store,
         voice: _voiceInputService,
         date: today,
+        meta: coverMeta,
         // A single margin for the banner, posters and both lower columns.
         panels: panels?.inset(width < 640 ? 10 : 16),
         busy: _loading,
         onStart: _startPreview,
         onGenerate: _generate,
         onOpenPlan: _openPlan,
+        onCancelSaved: _cancelTodayPlan,
         onCalendar: () {
           if (widget.onSwitchTab != null) {
             widget.onSwitchTab!(2);
@@ -1886,18 +1927,67 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         information: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (_todayCachedPlan case final saved?) ...[
-              _savedPlanBanner(c, saved, split),
-              if (split) const SizedBox(height: 16),
-            ],
-            status,
-            if (limitation.isNotEmpty && limitation != '暂无')
+            if (!widget.embeddedInShell)
+              Align(
+                alignment: Alignment.centerRight,
+                child: IconButton(
+                  tooltip: '个人中心',
+                  onPressed: () async {
+                    await Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => AccountScreen(
+                          onLogout: widget.onLogout ?? () async {},
+                          healthService: _healthService,
+                          updateService: _updateService,
+                          store: _store,
+                          apiClient: _apiClient,
+                        ),
+                      ),
+                    );
+                    if (mounted) {
+                      unawaited(_loadHealthData());
+                    }
+                  },
+                  icon: const Icon(Icons.person_outline_rounded, size: 22),
+                ),
+              ),
+            if (healthActionParts.isNotEmpty)
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final style = TextStyle(
+                    color: c.accent,
+                    fontSize: 11.5,
+                    height: 1.35,
+                    fontWeight: FontWeight.w600,
+                  );
+                  return Semantics(
+                    button: true,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _connectHealth,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Text(
+                          AppTextStyles.groupedLines(
+                            context,
+                            healthActionParts,
+                            style,
+                            constraints.maxWidth,
+                          ),
+                          style: style,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            if (hasLimitation)
               Text(
                 '需留意的部位：$limitation。',
                 style: TextStyle(color: c.textSecondary),
               ),
             if (companion.greeting.isNotEmpty) ...[
-              const SizedBox(height: 12),
+              if (hasInfoHeader) const SizedBox(height: 12),
               if (companion.tag.isNotEmpty) ...[
                 Text(
                   companion.tag,
@@ -2455,83 +2545,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ],
     );
   }
-
-  Widget _savedPlanBanner(
-    AppPalette c,
-    WorkoutPlan cachedPlan,
-    bool split,
-  ) => Padding(
-    padding: EdgeInsets.only(top: split ? 0 : 14),
-    child: _CancelSwipe(
-      key: ValueKey('cancel_plan_${cachedPlan.id}'),
-      label: '取消今日计划',
-      onCancel: () => _cancelTodayPlan(cachedPlan),
-      child: TactilePress(
-        haptic: true,
-        child: InkWell(
-          key: const ValueKey('cached_today_plan_banner'),
-          onTap: () => _openPlan(cachedPlan),
-          borderRadius: BorderRadius.circular(AppRadius.lg),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: c.panel,
-              borderRadius: BorderRadius.circular(AppRadius.lg),
-              border: Border.all(color: c.accent.withValues(alpha: 0.45)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.bolt_rounded, color: c.accent, size: 20),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          final titleStyle = TextStyle(
-                            color: c.text,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          );
-                          final label = AppTextStyles.groupedLines(
-                            context,
-                            ['继续今日计划', cachedPlan.title],
-                            titleStyle,
-                            constraints.maxWidth,
-                          );
-                          return Text(
-                            label,
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: titleStyle,
-                          );
-                        },
-                      ),
-                      Text(
-                        '${cachedPlan.estimatedMinutes} 分钟 · ${cachedPlan.exercises.length} 个动作',
-                        style: TextStyle(
-                          color: c.muted,
-                          fontSize: 12,
-                          fontFeatures: AppTextStyles.tabular,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: '取消今日计划',
-                  icon: const Icon(Icons.close_rounded, size: 19),
-                  color: c.muted,
-                  onPressed: () => _cancelTodayPlan(cachedPlan),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
 }
 
 /// Only the backing action slides into view. Mutating the account store

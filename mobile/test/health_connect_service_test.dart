@@ -194,7 +194,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('连接 Android 健康'), findsNothing);
-      expect(find.textContaining('6200'), findsOneWidget);
+      expect(find.textContaining('睡眠 7 小时 30 分'), findsOneWidget);
     },
   );
 

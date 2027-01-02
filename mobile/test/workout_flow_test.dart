@@ -394,10 +394,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('cached_today_plan_banner')),
-      );
-      await tester.tap(find.byKey(const ValueKey('cached_today_plan_banner')));
+      await tester.ensureVisible(find.text('查看与编辑完整计划'));
+      await tester.tap(find.text('查看与编辑完整计划'));
       await tester.pumpAndSettle();
       final planScreen = tester.widget<PlanScreen>(find.byType(PlanScreen));
       expect(planScreen.apiClient, same(customApi));

@@ -7,9 +7,16 @@ import '../theme/app_theme.dart';
 /// A single, stationary target. A pointer that turns into a scroll or slide
 /// can never arm a workout.
 class StartTrainingButton extends StatefulWidget {
-  const StartTrainingButton({super.key, required this.onStart});
+  const StartTrainingButton({
+    super.key,
+    required this.onStart,
+    this.label = '开始训练',
+    this.subtitle,
+  });
 
   final VoidCallback? onStart;
+  final String label;
+  final String? subtitle;
 
   bool get enabled => onStart != null;
 
@@ -44,10 +51,15 @@ class _StartTrainingButtonState extends State<StartTrainingButton> {
     final reduced = MediaQuery.disableAnimationsOf(context);
     final down = enabled && _pressed;
     final ink = enabled ? _ink : c.muted;
+    final subtitle = widget.subtitle?.trim();
+    final hasSubtitle = subtitle != null && subtitle.isNotEmpty;
+    final semanticLabel = hasSubtitle
+        ? '${widget.label}，$subtitle'
+        : widget.label;
     return Semantics(
       button: true,
       enabled: enabled,
-      label: '开始训练',
+      label: semanticLabel,
       excludeSemantics: true,
       onTap: enabled ? _start : null,
       child: AnimatedScale(
@@ -108,27 +120,59 @@ class _StartTrainingButtonState extends State<StartTrainingButton> {
                 painter: enabled ? const _StartSurface() : null,
                 child: Center(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 36,
-                      vertical: 6,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: hasSubtitle ? 20 : 36,
+                      vertical: hasSubtitle ? 5 : 6,
                     ),
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.play_arrow_rounded, size: 27, color: ink),
-                          const SizedBox(width: 5),
-                          Text(
-                            '开始训练',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: .8,
-                              color: ink,
-                              height: 1.1,
-                            ),
+                          Icon(
+                            Icons.play_arrow_rounded,
+                            size: hasSubtitle ? 25 : 27,
+                            color: ink,
                           ),
+                          const SizedBox(width: 5),
+                          if (hasSubtitle)
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.label,
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: .5,
+                                    color: ink,
+                                    height: 1.1,
+                                  ),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  subtitle,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: ink.withValues(alpha: .78),
+                                    height: 1.15,
+                                  ),
+                                ),
+                              ],
+                            )
+                          else
+                            Text(
+                              widget.label,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: .8,
+                                color: ink,
+                                height: 1.1,
+                              ),
+                            ),
                         ],
                       ),
                     ),

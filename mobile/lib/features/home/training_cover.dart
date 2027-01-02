@@ -53,6 +53,7 @@ class TrainingCover extends StatelessWidget {
     required this.onCalendar,
     required this.onAdjust,
     required this.ruler,
+    this.meta = const [],
     this.panels,
   });
   final DateTime date;
@@ -64,6 +65,7 @@ class TrainingCover extends StatelessWidget {
   final VoidCallback onCalendar;
   final VoidCallback onAdjust;
   final Widget ruler;
+  final List<String> meta;
   final TrainingPanels? panels;
 
   @override
@@ -262,6 +264,37 @@ class TrainingCover extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (meta.isNotEmpty)
+                    AnimatedOpacity(
+                      duration: fade,
+                      opacity: !wide && scrubbing ? .13 : 1,
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          right: wide ? (right ?? 0) + gap : 0,
+                        ),
+                        child: SizedBox(
+                          height: wide ? 18 : (compact ? 18 : 20),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                meta.join(' · '),
+                                key: const ValueKey('home_top_meta'),
+                                maxLines: 1,
+                                style: white.copyWith(
+                                  color: Colors.white.withValues(alpha: .78),
+                                  fontSize: wide ? 12 : 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.25,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   const Spacer(),
                   Padding(
                     padding: EdgeInsets.only(right: (right ?? 0) + gap),
@@ -326,7 +359,7 @@ class TrainingCover extends StatelessWidget {
                             key: ValueKey(heading.headline),
                             title: heading.headline,
                             maxHeight: wide
-                                ? height * .20
+                                ? height * .18
                                 : height - top < 235
                                 ? 39
                                 : compact

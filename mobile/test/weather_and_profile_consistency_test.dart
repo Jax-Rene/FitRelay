@@ -93,7 +93,8 @@ void main() {
         tester.getRect(coach).top,
         greaterThan(tester.getRect(date).bottom),
       );
-      expect(find.textContaining('继续今日计划\n'), findsOneWidget);
+      expect(find.text('继续今日计划'), findsOneWidget);
+      expect(find.text(fallbackPlan(40).title), findsOneWidget);
       expect(find.textContaining('确认当前账号读取'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(
@@ -384,8 +385,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('继续今日计划'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('cached_today_plan_banner')),
+        find.byKey(const ValueKey('cancel_today_plan_button')),
         findsOneWidget,
       );
 
@@ -393,16 +395,14 @@ void main() {
       await store.saveProfile(UserProfile(weightKg: 74, limitation: '暂无'));
       await tester.pumpAndSettle();
       expect(FitRelayStore.revision.value, greaterThan(revBefore));
-      expect(
-        find.byKey(const ValueKey('cached_today_plan_banner')),
-        findsOneWidget,
-      );
+      expect(find.text('继续今日计划'), findsOneWidget);
 
       await store.saveProfile(UserProfile(weightKg: 74, limitation: '膝盖'));
       await tester.pumpAndSettle();
       expect(await store.loadTodayCachedPlan(now: today), isNull);
+      expect(find.text('继续今日计划'), findsNothing);
       expect(
-        find.byKey(const ValueKey('cached_today_plan_banner')),
+        find.byKey(const ValueKey('cancel_today_plan_button')),
         findsNothing,
       );
       expect(find.textContaining('需留意的部位：膝盖。'), findsOneWidget);

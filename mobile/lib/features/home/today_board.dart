@@ -42,6 +42,8 @@ class TodayBoard extends StatefulWidget {
     required this.utilities,
     required this.panels,
     required this.information,
+    this.meta = const [],
+    this.onCancelSaved,
     this.banner,
   });
 
@@ -59,6 +61,8 @@ class TodayBoard extends StatefulWidget {
   final Widget utilities;
   final TrainingPanels? panels;
   final Widget information;
+  final List<String> meta;
+  final ValueChanged<WorkoutPlan>? onCancelSaved;
   final Widget? banner;
 
   @override
@@ -642,6 +646,7 @@ class _TodayBoardState extends State<TodayBoard> {
       scrubbing: _beforeDrag != null,
       onCalendar: widget.onCalendar,
       onAdjust: _adjust,
+      meta: widget.meta,
       ruler: MinuteRuler(
         minutes: input.availableMinutes,
         onAdjust: _adjust,
@@ -665,7 +670,7 @@ class _TodayBoardState extends State<TodayBoard> {
     // Keep the dose on each poster above the start button, even inside
     // the four-tab shell on a 320 × 640 screen.
     final compact = box.maxHeight - top < 570;
-    final minCover = top + (compact ? 213 : 235);
+    final minCover = top + (compact ? 222 : 244);
     final rows = compact ? 68 + 48 + 22 : 75 + 55 + 36;
     final room = box.maxHeight - rows - 5 + 26;
     final cardHeight = math
@@ -790,22 +795,63 @@ class _TodayBoardState extends State<TodayBoard> {
   }
 
   Widget _start() {
+    final c = context.colors;
     final plan = _preview.plan;
-    return plan == null
-        ? FilledButton(onPressed: _adjust, child: const Text('调整训练'))
-        : IgnorePointer(
-            ignoring: _beforeDrag != null,
-            child: StartTrainingButton(
-              key: const ValueKey('home_direct_start'),
-              onStart: widget.busy
-                  ? null
-                  : () {
-                      if (_enabled && _beforeDrag == null) {
-                        widget.onStart(plan, _preview.checkIn);
-                      }
-                    },
+    if (plan == null) {
+      return FilledButton(onPressed: _adjust, child: const Text('调整训练'));
+    }
+    final saved = widget.saved != null && _preview.draft.useSaved
+        ? widget.saved
+        : null;
+    final savedTitle = saved?.title.trim();
+    final button = IgnorePointer(
+      ignoring: _beforeDrag != null,
+      child: StartTrainingButton(
+        key: const ValueKey('home_direct_start'),
+        label: saved != null ? '继续今日计划' : '开始训练',
+        subtitle: saved == null
+            ? null
+            : (savedTitle != null && savedTitle.isNotEmpty
+                  ? savedTitle
+                  : '今日训练'),
+        onStart: widget.busy
+            ? null
+            : () {
+                if (_enabled && _beforeDrag == null) {
+                  widget.onStart(plan, _preview.checkIn);
+                }
+              },
+      ),
+    );
+    if (saved == null || widget.onCancelSaved == null) {
+      return button;
+    }
+    return Row(
+      children: [
+        Expanded(child: button),
+        const SizedBox(width: 8),
+        Tooltip(
+          message: '取消今日计划',
+          child: Material(
+            color: c.panel,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(color: c.line),
             ),
-          );
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const ValueKey('cancel_today_plan_button'),
+              onTap: widget.busy ? null : () => widget.onCancelSaved!(saved),
+              child: SizedBox(
+                width: 52,
+                height: 56,
+                child: Icon(Icons.close_rounded, size: 20, color: c.muted),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _spread(
@@ -820,7 +866,7 @@ class _TodayBoardState extends State<TodayBoard> {
     // distribution rows above the pinned coach and start action.
     final height = math
         .min(panels.width * .265, box.maxHeight * .29)
-        .clamp(176.0, 240.0);
+        .clamp(196.0, 240.0);
     final cardHeight = math
         .min(panels.width * .24, box.maxHeight - height - 170)
         .clamp(150.0, 240.0);
