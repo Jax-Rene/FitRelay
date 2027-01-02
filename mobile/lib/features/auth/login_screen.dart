@@ -116,11 +116,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: Column(
                       children: [
                         const Center(
-                          child: BrandMark(
-                            size: 68,
-                            showTile: true,
-                            animateEntrance: true,
-                          ),
+                          child: BrandMark(size: 68, animateEntrance: true),
                         ),
                         const SizedBox(height: 20),
                         Text(

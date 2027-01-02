@@ -67,7 +67,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       final icon = tester.widget<Image>(
-        find.byKey(const ValueKey('account_app_icon')),
+        find.descendant(
+          of: find.byKey(const ValueKey('account_app_icon')),
+          matching: find.byType(Image),
+        ),
       );
       expect(
         (icon.image as AssetImage).assetName,

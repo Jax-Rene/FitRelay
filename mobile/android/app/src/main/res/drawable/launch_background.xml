@@ -5,5 +5,5 @@
         android:width="96dp"
         android:height="96dp"
         android:gravity="center"
-        android:drawable="@drawable/ic_launch_mark" />
+        android:drawable="@drawable/ic_launcher_foreground" />
 </layer-list>

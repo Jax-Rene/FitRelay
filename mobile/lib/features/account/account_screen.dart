@@ -16,6 +16,7 @@ import '../../services/local_store.dart';
 import '../../services/update_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/adaptive_layout.dart';
+import '../../widgets/brand_mark.dart';
 import '../../widgets/motion_widgets.dart';
 import '../../widgets/update_dialog.dart';
 import '../course_packs/course_packs_screen.dart';
@@ -1592,15 +1593,9 @@ class AccountProfileHeader extends StatelessWidget {
         );
         final row = Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(compact ? 9 : 12),
-              child: Image.asset(
-                'assets/branding/fitrelay.png',
-                key: const ValueKey('account_app_icon'),
-                width: compact ? 32 : 42,
-                height: compact ? 32 : 42,
-                excludeFromSemantics: true,
-              ),
+            BrandMark(
+              key: const ValueKey('account_app_icon'),
+              size: compact ? 32 : 42,
             ),
             SizedBox(width: compact ? 8 : 14),
             Expanded(

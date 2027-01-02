@@ -4639,7 +4639,6 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // 228dp Giant Circular Progress Ring (Direction B4!)
                     SizedBox(
                       width: 228,
                       height: 228,
@@ -4664,44 +4663,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            TweenAnimationBuilder<double>(
-                              key: ValueKey(
-                                isFinal ? _restRemainingSeconds : 0,
-                              ),
-                              duration: disableAnimations
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 340),
-                              tween: Tween(
-                                begin: isFinal && !disableAnimations
-                                    ? 1.07
-                                    : 1.0,
-                                end: 1.0,
-                              ),
-                              curve: Curves.easeOutCubic,
-                              builder: (context, scale, child) =>
-                                  Transform.scale(scale: scale, child: child),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  DotMatrixText(
-                                    _formatClock(_restRemainingSeconds),
-                                    dotSize: 5.5,
-                                    gap: 1.8,
-                                    litColor: isFinal ? c.accent : c.text,
-                                    animatePop: isFinal,
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    _formatClock(_restRemainingSeconds),
-                                    style: TextStyle(
-                                      color: isFinal ? c.accent : c.muted,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                      fontFeatures: AppTextStyles.tabular,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                            RestCountdownText(
+                              _formatClock(_restRemainingSeconds),
+                              isFinal: isFinal,
                             ),
                             const SizedBox(height: 8),
                             Text(

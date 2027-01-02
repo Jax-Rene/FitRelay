@@ -215,7 +215,7 @@ class _PlanThinkingSheetState extends State<_PlanThinkingSheet>
                   },
                   child: _completed
                       ? Icon(Icons.check_rounded, color: c.sage, size: 26)
-                      : const BrandMark(size: 24, showTile: false),
+                      : const BrandMark(size: 30),
                 ),
                 const SizedBox(width: 14),
                 Expanded(

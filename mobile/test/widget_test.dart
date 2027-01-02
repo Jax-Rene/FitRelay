@@ -52,6 +52,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('api_key_input')), findsOneWidget);
     expect(find.text('进入'), findsOneWidget);
+    const appIcon = AssetImage('assets/branding/fitrelay.png');
+    expect(find.image(appIcon), findsOneWidget);
 
     // Invalid key shows normalized inline error, clears while typing, and stays on login.
     await tester.enterText(find.byKey(const Key('api_key_input')), 'BAD-KEY');
@@ -73,6 +75,7 @@ void main() {
     await tester.tap(find.byKey(const Key('login_submit')));
     await tester.pumpAndSettle();
     expect(find.text('欢迎来到 Fitrelay'), findsOneWidget);
+    expect(find.image(appIcon), findsOneWidget);
     expect(find.text('不用坚持打卡，\n每次来都能练。'), findsOneWidget);
 
     await tester.tap(find.text('开始设置  →'));

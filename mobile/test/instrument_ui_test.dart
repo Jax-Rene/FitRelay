@@ -48,18 +48,39 @@ void main() {
     ExerciseVisualMode.darkMode.value = true;
   });
 
-  testWidgets('DotMatrixText renders and updates cleanly in dark theme', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark,
-        home: const Scaffold(body: Center(child: DotMatrixText('40:15'))),
-      ),
-    );
-    expect(find.byType(DotMatrixText), findsOneWidget);
-    expect(find.bySemanticsLabel('40:15'), findsOneWidget);
-  });
+  testWidgets(
+    'Rest countdown exposes a single changing time and honors reduced motion',
+    (tester) async {
+      for (final reduced in [false, true]) {
+        Widget clock(String time, bool isFinal) => MaterialApp(
+          theme: AppTheme.dark,
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: reduced),
+            child: Scaffold(
+              body: Center(child: RestCountdownText(time, isFinal: isFinal)),
+            ),
+          ),
+        );
+        await tester.pumpWidget(clock('1:30', false));
+        expect(find.bySemanticsLabel('1:30'), findsOneWidget);
+        await tester.pumpWidget(clock('0:03', true));
+        expect(find.bySemanticsLabel('0:03'), findsOneWidget);
+        expect(find.text('1:30'), findsNothing);
+        final time = tester.widget<Text>(find.text('0:03'));
+        expect(time.style!.fontFeatures, AppTextStyles.tabular);
+        expect(time.style!.fontSize, greaterThan(44));
+        final transform = find.descendant(
+          of: find.byType(RestCountdownText),
+          matching: find.byType(Transform),
+        );
+        double scale() =>
+            tester.widget<Transform>(transform).transform.entry(0, 0);
+        expect(scale(), reduced ? 1 : greaterThan(1));
+        await tester.pumpAndSettle();
+        expect(scale(), 1);
+      }
+    },
+  );
 
   testWidgets('InstrumentRotaryDial emits detent step deltas on circular drag', (
     tester,
@@ -234,7 +255,7 @@ void main() {
       expect(find.text('近 12 周'), findsOneWidget);
       expect(find.text('肌群恢复'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNWidgets(6));
-      expect(find.byType(DotMatrixText), findsNothing);
+      expect(find.byType(RestCountdownText), findsNothing);
       expect(find.byType(InstrumentModule), findsNothing);
       expect(find.byType(InstrumentLedBar), findsNothing);
     },

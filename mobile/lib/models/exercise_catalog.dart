@@ -568,7 +568,7 @@ String? exerciseCoverAsset(String slug) =>
     catalogEntryForSlug(catalogSlugForExercise(slug))?.coverAsset;
 
 String exerciseImageAsset(String slug) => slug.startsWith('custom_')
-    ? 'assets/branding/logo.png'
+    ? 'assets/branding/fitrelay.png'
     : exerciseAssets[slug] ??
           catalogEntryForSlug(slug)?.images.first ??
           exerciseAssets['leg_press']!;

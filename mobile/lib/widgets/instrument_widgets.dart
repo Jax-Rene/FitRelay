@@ -14,164 +14,38 @@ abstract final class ExerciseVisualMode {
   static final ValueNotifier<bool> darkMode = ValueNotifier<bool>(true);
 }
 
-/// 5x7 LED dot-matrix display for numeric readouts (duration, load, streak,
-/// countdown) inspired by hardware instruments (Teenage Engineering / Nothing).
-class DotMatrixText extends StatefulWidget {
-  const DotMatrixText(
-    this.text, {
-    super.key,
-    this.dotSize = 7.0,
-    this.gap = 2.5,
-    this.litColor,
-    this.unlitColor,
-    this.animatePop = true,
-  });
+/// A single clock for both visual and screen-reader output in the rest ring.
+class RestCountdownText extends StatelessWidget {
+  const RestCountdownText(this.time, {super.key, required this.isFinal});
 
-  final String text;
-  final double dotSize;
-  final double gap;
-  final Color? litColor;
-  final Color? unlitColor;
-  final bool animatePop;
-
-  @override
-  State<DotMatrixText> createState() => _DotMatrixTextState();
-}
-
-class _DotMatrixTextState extends State<DotMatrixText>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pop = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 190),
-  );
-
-  @override
-  void didUpdateWidget(covariant DotMatrixText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.animatePop &&
-        oldWidget.text != widget.text &&
-        !MediaQuery.disableAnimationsOf(context)) {
-      _pop.forward(from: 0.0);
-    }
-  }
-
-  @override
-  void dispose() {
-    _pop.dispose();
-    super.dispose();
-  }
-
-  static const _glyphs = <String, List<String>>{
-    '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
-    '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
-    '2': ['01110', '10001', '00001', '00010', '00100', '01000', '11111'],
-    '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
-    '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
-    '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
-    '6': ['00110', '01000', '10000', '11110', '10001', '10001', '01110'],
-    '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
-    '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
-    '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
-    '.': ['00', '00', '00', '00', '00', '11', '11'],
-    ':': ['00', '11', '11', '00', '11', '11', '00'],
-    '-': ['0000', '0000', '0000', '1111', '0000', '0000', '0000'],
-    ' ': ['00', '00', '00', '00', '00', '00', '00'],
-  };
+  final String time;
+  final bool isFinal;
 
   @override
   Widget build(BuildContext context) {
-    final c = context.colors;
-    final lit = widget.litColor ?? c.accent;
-    final unlit =
-        widget.unlitColor ??
-        (c.isDark ? const Color(0xFF1A1A1A) : c.line.withValues(alpha: 0.9));
-    final pitch = widget.dotSize + widget.gap;
-    final chars = widget.text.split('');
-    var cols = 0;
-    for (var i = 0; i < chars.length; i++) {
-      final g = _glyphs[chars[i]] ?? _glyphs[' ']!;
-      cols += g[0].length + (i < chars.length - 1 ? 1 : 0);
-    }
-    final width = math.max(1.0, cols * pitch - widget.gap);
-    final height = math.max(1.0, 7 * pitch - widget.gap);
-
-    return Semantics(
-      label: widget.text,
-      excludeSemantics: true,
-      child: AnimatedBuilder(
-        animation: _pop,
-        builder: (context, child) {
-          final scale = _pop.isAnimating
-              ? 1.0 + 0.055 * math.sin(_pop.value * math.pi)
-              : 1.0;
-          return Transform.scale(scale: scale, child: child);
-        },
-        child: CustomPaint(
-          size: Size(width, height),
-          painter: _DotMatrixPainter(
-            chars: chars,
-            dotSize: widget.dotSize,
-            gap: widget.gap,
-            litColor: lit,
-            unlitColor: unlit,
-          ),
+    final pulse = isFinal && !MediaQuery.disableAnimationsOf(context);
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(pulse ? time : ''),
+      duration: pulse ? const Duration(milliseconds: 340) : Duration.zero,
+      tween: Tween(begin: pulse ? 1.07 : 1.0, end: 1.0),
+      curve: Curves.easeOutCubic,
+      builder: (context, scale, child) =>
+          Transform.scale(scale: scale, child: child),
+      child: Text(
+        time,
+        maxLines: 1,
+        style: TextStyle(
+          color: isFinal ? context.colors.accent : context.colors.text,
+          fontSize: 68,
+          fontWeight: FontWeight.w900,
+          fontStyle: FontStyle.italic,
+          fontFeatures: AppTextStyles.tabular,
+          letterSpacing: -2,
+          height: 1.06,
         ),
       ),
     );
   }
-}
-
-class _DotMatrixPainter extends CustomPainter {
-  const _DotMatrixPainter({
-    required this.chars,
-    required this.dotSize,
-    required this.gap,
-    required this.litColor,
-    required this.unlitColor,
-  });
-
-  final List<String> chars;
-  final double dotSize;
-  final double gap;
-  final Color litColor;
-  final Color unlitColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final pitch = dotSize + gap;
-    final radius = dotSize / 2;
-    final litPaint = Paint()..color = litColor;
-    final unlitPaint = Paint()..color = unlitColor;
-
-    var x0 = 0;
-    for (final ch in chars) {
-      final g = _DotMatrixTextState._glyphs[ch] ??
-          _DotMatrixTextState._glyphs[' ']!;
-      for (var r = 0; r < 7; r++) {
-        final row = g[r];
-        for (var col = 0; col < row.length; col++) {
-          final center = Offset(
-            (x0 + col) * pitch + radius,
-            r * pitch + radius,
-          );
-          canvas.drawCircle(
-            center,
-            radius,
-            row.codeUnitAt(col) == 49 ? litPaint : unlitPaint,
-          );
-        }
-      }
-      x0 += g[0].length + 1;
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DotMatrixPainter old) =>
-      old.chars.join() != chars.join() ||
-      old.dotSize != dotSize ||
-      old.gap != gap ||
-      old.litColor != litColor ||
-      old.unlitColor != unlitColor;
 }
 
 /// Recessed instrument module container with crisp hairline border and subtle

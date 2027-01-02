@@ -338,11 +338,7 @@ class _WelcomePage extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const BrandMark(
-                      size: 62,
-                      showTile: true,
-                      animateEntrance: true,
-                    ),
+                    const BrandMark(size: 62, animateEntrance: true),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

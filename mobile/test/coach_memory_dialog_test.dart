@@ -318,7 +318,11 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 1));
 
-      expect(find.byType(BrandMark), findsNothing);
+      expect(find.byType(BrandMark), findsOneWidget);
+      expect(
+        find.image(const AssetImage('assets/branding/fitrelay.png')),
+        findsOneWidget,
+      );
       final brandRect = tester.getRect(
         find.byKey(const ValueKey('account_app_icon')),
       );
@@ -363,7 +367,11 @@ void main() {
     );
     await tester.pump(const Duration(seconds: 1));
 
-    expect(find.byType(BrandMark), findsNothing);
+    expect(find.byType(BrandMark), findsOneWidget);
+    expect(
+      find.image(const AssetImage('assets/branding/fitrelay.png')),
+      findsOneWidget,
+    );
     final brandRect = tester.getRect(
       find.byKey(const ValueKey('account_app_icon')),
     );
