@@ -7,6 +7,8 @@ import 'package:suilian_ai/features/history/history_overview.dart';
 import 'package:suilian_ai/features/history/history_screen.dart';
 import 'package:suilian_ai/features/summary/summary_screen.dart';
 import 'package:suilian_ai/models/coach_memory.dart';
+import 'package:suilian_ai/models/course_pack.dart';
+import 'package:suilian_ai/models/exercise_catalog.dart';
 import 'package:suilian_ai/models/workout_record.dart';
 import 'package:suilian_ai/services/local_store.dart';
 import 'package:suilian_ai/services/update_service.dart';
@@ -96,6 +98,171 @@ void main() {
         await tester.pageBack();
         await tester.pumpAndSettle();
       }
+    },
+  );
+
+  test(
+    'Preferences follow either ID without changing saved workout IDs',
+    () async {
+      final store = FitRelayStore();
+      const legacy = 'leg_press';
+      const catalog = 'ex_sled_45_leg_press';
+      final today = DateTime.now();
+      WorkoutRecord session(String id) => WorkoutRecord(
+        id: id,
+        completedAt: today,
+        durationSeconds: 120,
+        completedSets: 2,
+        completedSetsByExercise: const {legacy: 1, catalog: 1},
+      );
+      await store.saveWorkoutAndDeriveStats(session('first'));
+      var prefs = await store.loadExercisePreferences();
+      expect(prefs.frequentCount, 1);
+      expect(prefs.usageCount(legacy), 1);
+      expect(prefs.usageCount(catalog), 1);
+      prefs = await store.toggleFrequentExercise(legacy);
+      expect(prefs.isFrequent(catalog), isFalse);
+      prefs = await store.recordExerciseChoice(catalog);
+      expect(prefs.usageCount(legacy), 2);
+      expect(prefs.frequentCount, 1);
+      await store.toggleFrequentExercise(catalog);
+      await store.saveWorkoutAndDeriveStats(session('next'));
+      prefs = await store.loadExercisePreferences();
+      expect(prefs.isFrequent(legacy), isTrue);
+      expect(prefs.usageCount(catalog), 3);
+      expect((await store.loadRecords()).first.completedSetsByExercise, {
+        legacy: 1,
+        catalog: 1,
+      });
+      await store.toggleDislikedExercise(catalog);
+      prefs = await store.toggleFrequentExercise(legacy);
+      expect(prefs.isDisliked(catalog), isFalse);
+      expect(prefs.isFrequent(catalog), isTrue);
+      prefs = await store.toggleDislikedExercise(catalog);
+      expect(prefs.pinnedFrequentSlugs, isEmpty);
+      expect(prefs.isDisliked(legacy), isTrue);
+      prefs = await store.toggleDislikedExercise(legacy);
+      expect(prefs.dislikedCount, 0);
+
+      // Unknown and custom plan entries stay in history but have no library row.
+      await store.recordExerciseChoice('custom_movement');
+      await store.toggleDislikedExercise('removed_id');
+      await store.toggleFrequentExercise('elliptical');
+      prefs = await store.loadExercisePreferences();
+      expect(prefs.isFrequent('ex_walk_elliptical_cross_trainer'), isTrue);
+      expect(prefs.isFrequent('custom_movement'), isTrue);
+      expect(prefs.isDisliked('removed_id'), isTrue);
+      expect(prefs.frequentCount, 2);
+      expect(prefs.dislikedCount, 0);
+    },
+  );
+
+  testWidgets(
+    'Profile counts match the library for all nine starter moves and update on return',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FitRelayStore();
+      final moves = {
+        for (final pack in buildStarterCoursePacks())
+          for (final exercise in pack.exercises) exercise.slug: 1,
+      };
+      expect(moves, hasLength(9));
+      await store.saveWorkoutAndDeriveStats(
+        WorkoutRecord(
+          id: 'starters',
+          completedAt: DateTime.now(),
+          durationSeconds: 1200,
+          completedSets: moves.length,
+          completedSetsByExercise: moves,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: AccountScreen(store: store, onLogout: () async {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('常做动作，9 个'), findsOneWidget);
+      await _tap(tester, find.text('常做动作'));
+      expect(find.text('常做 (9)'), findsOneWidget);
+      expect(find.text('找到 9 个动作'), findsOneWidget);
+      await store.setDislikedExercise('leg_press', true);
+      await tester.pumpAndSettle();
+      expect(find.text('找到 8 个动作'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('常做动作，8 个'), findsOneWidget);
+      expect(find.bySemanticsLabel('不喜欢的动作，1 个'), findsOneWidget);
+      await _tap(tester, find.text('不喜欢的动作'));
+      expect(find.text('找到 1 个动作'), findsOneWidget);
+      final entry = catalogEntryForSlug('ex_sled_45_leg_press')!;
+      await _tap(tester, find.text('45° 倒蹬腿举'));
+      expect(
+        tester
+            .widget<ExerciseDetailScreen>(find.byType(ExerciseDetailScreen))
+            .entry,
+        same(entry),
+      );
+      await _tap(tester, find.text('已屏蔽 · 不再规划'));
+      expect(find.text('常做 · 1 次'), findsOneWidget);
+      expect((await store.loadExercisePreferences()).dislikedSlugs, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'A historical capability opens the matching catalog demo with the saved weight',
+    (tester) async {
+      final store = FitRelayStore();
+      final today = DateTime.now();
+      for (final (slug, load, date) in [
+        (
+          'ex_cable_lat_pulldown_full_range_of_motion',
+          30.0,
+          today.subtract(const Duration(days: 1)),
+        ),
+        ('lat_pulldown', 42.5, today),
+      ]) {
+        await store.saveWorkoutAndDeriveStats(
+          WorkoutRecord(
+            id: slug,
+            completedAt: date,
+            durationSeconds: 240,
+            completedSets: 1,
+            completedSetsByExercise: {slug: 1},
+            setLogs: [
+              CompletedSetLog(
+                exerciseSlug: slug,
+                exerciseName: '高位下拉',
+                setIndex: 1,
+                loadKg: load,
+                reps: 8,
+                completedAtMs: date.millisecondsSinceEpoch,
+              ),
+            ],
+          ),
+        );
+      }
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: HistoryScreen(store: store),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('动作能力'));
+      expect(find.textContaining('30 kg ×'), findsNothing);
+      await _tap(tester, find.textContaining('42.5 kg × 8 次'));
+      final detail = tester.widget<ExerciseDetailScreen>(
+        find.byType(ExerciseDetailScreen),
+      );
+      expect(detail.entry.sourceId, '2330');
+      expect(find.text('常做 · 2 次'), findsOneWidget);
+      expect(find.textContaining('42.5 kg ·'), findsOneWidget);
+      await _tap(tester, find.text('返回记录'));
+      expect(find.textContaining('42.5 kg × 8 次'), findsOneWidget);
+      expect((await store.loadCapabilities()).length, 2);
     },
   );
 

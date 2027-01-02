@@ -1,3 +1,5 @@
+import 'exercise_catalog.dart';
+
 class ExercisePreferences {
   const ExercisePreferences({
     this.dislikedSlugs = const {},
@@ -13,26 +15,36 @@ class ExercisePreferences {
   final Map<String, int> manualChoiceCounts;
   final Map<String, int> completedWorkoutCounts;
 
-  int usageCount(String slug) =>
+  int _countFor(String slug) =>
       (completedWorkoutCounts[slug] ?? 0) + (manualChoiceCounts[slug] ?? 0);
 
-  bool isDisliked(String slug) => dislikedSlugs.contains(slug);
+  int usageCount(String slug) {
+    final alias = alternateExerciseSlug(slug);
+    return _countFor(slug) + (alias == null ? 0 : _countFor(alias));
+  }
+
+  bool isDisliked(String slug) => containsExerciseSlug(dislikedSlugs, slug);
 
   bool isFrequent(String slug) =>
       !isDisliked(slug) &&
-      (pinnedFrequentSlugs.contains(slug) ||
-          (usageCount(slug) > 0 && !unmarkedFrequentSlugs.contains(slug)));
+      (containsExerciseSlug(pinnedFrequentSlugs, slug) ||
+          (usageCount(slug) > 0 &&
+              !containsExerciseSlug(unmarkedFrequentSlugs, slug)));
+
+  int frequentRank(String slug) =>
+      (containsExerciseSlug(pinnedFrequentSlugs, slug) ? 1000 : 0) +
+      usageCount(slug);
+
+  Iterable<String> get _frequentCandidates => <String>{
+    ...pinnedFrequentSlugs,
+    ...manualChoiceCounts.keys,
+    ...completedWorkoutCounts.keys,
+  }.where(isFrequent);
 
   List<String> get frequentSlugsOrdered {
-    final candidates = <String>{
-      ...pinnedFrequentSlugs,
-      ...manualChoiceCounts.keys,
-      ...completedWorkoutCounts.keys,
-    }.where(isFrequent).toList();
+    final candidates = _frequentCandidates.toList();
     candidates.sort((a, b) {
-      final scoreA = (pinnedFrequentSlugs.contains(a) ? 1000 : 0) + usageCount(a);
-      final scoreB = (pinnedFrequentSlugs.contains(b) ? 1000 : 0) + usageCount(b);
-      final cmp = scoreB.compareTo(scoreA);
+      final cmp = frequentRank(b).compareTo(frequentRank(a));
       if (cmp != 0) return cmp;
       return a.compareTo(b);
     });
@@ -41,9 +53,16 @@ class ExercisePreferences {
 
   Set<String> get frequentSlugs => frequentSlugsOrdered.toSet();
 
-  int get frequentCount => frequentSlugsOrdered.length;
+  // The profile opens a filtered catalog. Only count entries it can display.
+  int _libraryCount(Iterable<String> slugs) => slugs
+      .map(catalogSlugForExercise)
+      .where((slug) => catalogEntryForSlug(slug) != null)
+      .toSet()
+      .length;
 
-  int get dislikedCount => dislikedSlugs.length;
+  int get frequentCount => _libraryCount(_frequentCandidates);
+
+  int get dislikedCount => _libraryCount(dislikedSlugs);
 
   ExercisePreferences copyWith({
     Set<String>? dislikedSlugs,

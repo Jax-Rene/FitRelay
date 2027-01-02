@@ -1521,18 +1521,16 @@ class FitRelayStore {
 
   Future<ExercisePreferences> toggleFrequentExercise(String slug) async {
     final current = await loadExercisePreferences();
-    final pinned = {...current.pinnedFrequentSlugs};
-    final unmarked = {...current.unmarkedFrequentSlugs};
-    final disliked = {...current.dislikedSlugs};
+    final variants = exerciseSlugVariants(slug);
+    final pinned = {...current.pinnedFrequentSlugs}..removeAll(variants);
+    final unmarked = {...current.unmarkedFrequentSlugs}..removeAll(variants);
+    final disliked = {...current.dislikedSlugs}..removeAll(variants);
 
     if (current.isFrequent(slug)) {
-      pinned.remove(slug);
       if (current.usageCount(slug) > 0) {
         unmarked.add(slug);
       }
     } else {
-      disliked.remove(slug);
-      unmarked.remove(slug);
       pinned.add(slug);
     }
 
@@ -1555,13 +1553,12 @@ class FitRelayStore {
     bool disliked,
   ) async {
     final current = await loadExercisePreferences();
-    final nextDisliked = {...current.dislikedSlugs};
+    final variants = exerciseSlugVariants(slug);
+    final nextDisliked = {...current.dislikedSlugs}..removeAll(variants);
     final pinned = {...current.pinnedFrequentSlugs};
     if (disliked) {
       nextDisliked.add(slug);
-      pinned.remove(slug);
-    } else {
-      nextDisliked.remove(slug);
+      pinned.removeAll(variants);
     }
     final next = current.copyWith(
       dislikedSlugs: nextDisliked,
@@ -1576,8 +1573,9 @@ class FitRelayStore {
     final current = await loadExercisePreferences();
     final manualCounts = {...current.manualChoiceCounts};
     manualCounts[slug] = (manualCounts[slug] ?? 0) + 1;
-    final disliked = {...current.dislikedSlugs}..remove(slug);
-    final unmarked = {...current.unmarkedFrequentSlugs}..remove(slug);
+    final variants = exerciseSlugVariants(slug);
+    final disliked = {...current.dislikedSlugs}..removeAll(variants);
+    final unmarked = {...current.unmarkedFrequentSlugs}..removeAll(variants);
     final next = current.copyWith(
       dislikedSlugs: disliked,
       unmarkedFrequentSlugs: unmarked,
@@ -1599,6 +1597,9 @@ class FitRelayStore {
           if (log.exerciseSlug.trim().isNotEmpty) log.exerciseSlug,
       };
       for (final slug in sessionSlugs) {
+        // A set log and its workout summary can use different IDs for one move.
+        final canonical = catalogSlugForExercise(slug);
+        if (slug != canonical && sessionSlugs.contains(canonical)) continue;
         counts[slug] = (counts[slug] ?? 0) + 1;
       }
     }
@@ -1703,7 +1704,7 @@ class FitRelayStore {
     if (performedSlugs.isNotEmpty) {
       final currentPrefs = await loadExercisePreferences(records: allRecords);
       final nextUnmarked = {...currentPrefs.unmarkedFrequentSlugs}
-        ..removeAll(performedSlugs);
+        ..removeAll(performedSlugs.expand(exerciseSlugVariants));
       if (nextUnmarked.length != currentPrefs.unmarkedFrequentSlugs.length) {
         final nextPrefs = currentPrefs.copyWith(
           unmarkedFrequentSlugs: nextUnmarked,

@@ -118,7 +118,7 @@ class ExerciseCatalogEntry {
 
   // Equipment used for exercise library display, search, and filtering only.
   ExerciseEquipment get libraryEquipment =>
-      _cardioMachineSlugs.contains(_canonicalDetailAliasSlugs[slug] ?? slug)
+      _cardioMachineSlugs.contains(catalogSlugForExercise(slug))
       ? ExerciseEquipment.cardio
       : equipment;
 
@@ -458,17 +458,45 @@ final _alternateSlugs = {
     entry.value: entry.key,
 };
 
+/// Library identity for a saved plan or record. Keep the original ID in storage.
+String catalogSlugForExercise(String slug) =>
+    _canonicalDetailAliasSlugs[slug] ?? slug;
+
+String? alternateExerciseSlug(String slug) => _alternateSlugs[slug];
+
+Iterable<String> exerciseSlugVariants(String slug) sync* {
+  yield slug;
+  final alias = alternateExerciseSlug(slug);
+  if (alias != null) yield alias;
+}
+
+/// Project historical and catalog IDs onto one library row without changing
+/// the stored keys. Each value keeps its own exercise ID for subsequent edits.
+Map<String, T> latestByCatalogSlug<T extends Object>(
+  Map<String, T> entries,
+  int Function(T) timestamp,
+) {
+  final latest = <String, T>{};
+  for (final entry in entries.entries) {
+    final slug = catalogSlugForExercise(entry.key);
+    final previous = latest[slug];
+    if (previous == null || timestamp(entry.value) > timestamp(previous)) {
+      latest[slug] = entry.value;
+    }
+  }
+  return latest;
+}
+
 /// A preference set in the library also applies to a historical plan slug.
 bool containsExerciseSlug(Set<String> slugs, String slug) {
   if (slugs.isEmpty) return false;
-  final alias = _alternateSlugs[slug];
+  final alias = alternateExerciseSlug(slug);
   return slugs.contains(slug) || (alias != null && slugs.contains(alias));
 }
 
 /// Stable identity shared by legacy plan slugs and their catalog aliases.
 String exerciseSourceId(String slug) =>
-    catalogEntryForSlug(_canonicalDetailAliasSlugs[slug] ?? slug)?.sourceId ??
-    slug;
+    catalogEntryForSlug(catalogSlugForExercise(slug))?.sourceId ?? slug;
 
 ExerciseCatalogEntry resolveExerciseDetailEntry(WorkoutExercise exercise) {
   final direct = catalogEntryForSlug(exercise.slug);
@@ -537,7 +565,7 @@ ExerciseCatalogEntry resolveExerciseDetailEntry(WorkoutExercise exercise) {
 }
 
 String? exerciseCoverAsset(String slug) =>
-    catalogEntryForSlug(_canonicalDetailAliasSlugs[slug] ?? slug)?.coverAsset;
+    catalogEntryForSlug(catalogSlugForExercise(slug))?.coverAsset;
 
 String exerciseImageAsset(String slug) => slug.startsWith('custom_')
     ? 'assets/branding/logo.png'
@@ -606,6 +634,8 @@ String? _localizedChineseName(String rawName) {
 // Curated exact-slug Chinese display names for common movements without
 // altering generated catalog data or home-bodyweight eligibility.
 const _curatedExerciseDisplayNames = <String, String>{
+  'ex_sled_45_leg_press': '45° 倒蹬腿举',
+  'ex_walk_elliptical_cross_trainer': '椭圆机有氧',
   'ex_assisted_pull_up': '辅助引体向上',
   'ex_cable_hammer_curl_with_rope': '绳索锤式弯举',
   'ex_cable_straight_arm_pulldown': '直臂下压',

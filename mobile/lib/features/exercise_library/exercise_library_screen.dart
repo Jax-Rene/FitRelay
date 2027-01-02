@@ -136,8 +136,14 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
     if (!mounted || !_isAccountSessionActive) return;
     setState(() {
       _prefs = results[0] as ExercisePreferences;
-      _presets = results[1] as Map<String, ExerciseTrainingPreset>;
-      _capabilities = results[2] as Map<String, ExerciseCapability>;
+      _presets = latestByCatalogSlug(
+        results[1] as Map<String, ExerciseTrainingPreset>,
+        (preset) => preset.updatedAtMs,
+      );
+      _capabilities = latestByCatalogSlug(
+        results[2] as Map<String, ExerciseCapability>,
+        (cap) => cap.lastPerformedAtMs,
+      );
     });
   }
 
@@ -174,12 +180,8 @@ class _ExerciseLibraryScreenState extends State<ExerciseLibraryScreen> {
         final bFreq = _prefs.isFrequent(b.slug) ? 1 : 0;
         if (aFreq != bFreq) return bFreq.compareTo(aFreq);
         if (aFreq == 1) {
-          final aRank =
-              (_prefs.pinnedFrequentSlugs.contains(a.slug) ? 1000 : 0) +
-              _prefs.usageCount(a.slug);
-          final bRank =
-              (_prefs.pinnedFrequentSlugs.contains(b.slug) ? 1000 : 0) +
-              _prefs.usageCount(b.slug);
+          final aRank = _prefs.frequentRank(a.slug);
+          final bRank = _prefs.frequentRank(b.slug);
           final cmp = bRank.compareTo(aRank);
           if (cmp != 0) return cmp;
         }
@@ -620,10 +622,11 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
     if (!mounted || !_isAccountSessionActive) return;
     final presets = results[1] as Map<String, ExerciseTrainingPreset>;
     final caps = results[2] as Map<String, ExerciseCapability>;
+    final slug = catalogSlugForExercise(widget.entry.slug);
     setState(() {
       _prefs = results[0] as ExercisePreferences;
-      _preset = presets[widget.entry.slug];
-      _capability = caps[widget.entry.slug];
+      _preset = latestByCatalogSlug(presets, (p) => p.updatedAtMs)[slug];
+      _capability = latestByCatalogSlug(caps, (c) => c.lastPerformedAtMs)[slug];
     });
   }
 
@@ -765,11 +768,12 @@ class _ExerciseDetailScreenState extends State<ExerciseDetailScreen> {
       ),
     );
     if (!mounted || action == null || !_isAccountSessionActive) return;
+    final presetSlug = existingPreset?.exerciseSlug ?? entry.slug;
     if (action == 'reset') {
-      await _store.clearExercisePreset(entry.slug);
+      await _store.clearExercisePreset(presetSlug);
     } else if (action == 'save') {
       await _store.saveExercisePreset(
-        slug: entry.slug,
+        slug: presetSlug,
         loadKg: load,
         sets: sets,
         restSeconds: restCustomized ? restSeconds : null,

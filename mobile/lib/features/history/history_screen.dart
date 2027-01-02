@@ -200,8 +200,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
   );
 
   Widget _page(BuildContext context, double inset) {
-    final sortedCaps = _capabilities.values.toList()
-      ..sort((a, b) => b.lastPerformedAtMs.compareTo(a.lastPerformedAtMs));
+    final sortedCaps =
+        latestByCatalogSlug(
+            _capabilities,
+            (cap) => cap.lastPerformedAtMs,
+          ).values.toList()
+          ..sort((a, b) => b.lastPerformedAtMs.compareTo(a.lastPerformedAtMs));
 
     return DefaultTabController(
       length: 2,
@@ -292,7 +296,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     separatorBuilder: (_, _) => const SizedBox(height: 1),
                     itemBuilder: (context, index) {
                       final cap = sortedCaps[index];
-                      final cover = exerciseCoverAsset(cap.exerciseSlug);
+                      final entry = catalogEntryForSlug(
+                        catalogSlugForExercise(cap.exerciseSlug),
+                      );
+                      final cover = entry?.coverAsset;
                       final date = DateTime.fromMillisecondsSinceEpoch(
                         cap.lastPerformedAtMs,
                       );
@@ -304,19 +311,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           : '';
 
                       return InkWell(
-                        onTap: () {
-                          final entry = catalogEntryForSlug(cap.exerciseSlug);
-                          if (entry == null) return;
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute(
-                              builder: (_) => ExerciseDetailScreen(
-                                entry: entry,
-                                store: _store,
-                                closeLabel: '返回记录',
+                        onTap: entry == null
+                            ? null
+                            : () => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => ExerciseDetailScreen(
+                                    entry: entry,
+                                    store: _store,
+                                    closeLabel: '返回记录',
+                                  ),
+                                ),
                               ),
-                            ),
-                          );
-                        },
                         child: Container(
                           padding: const EdgeInsets.symmetric(vertical: 14),
                           decoration: BoxDecoration(
@@ -371,12 +376,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
-                              const SizedBox(width: 6),
-                              Icon(
-                                Icons.chevron_right_rounded,
-                                size: 18,
-                                color: context.colors.muted,
-                              ),
+                              if (entry != null) ...[
+                                const SizedBox(width: 6),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 18,
+                                  color: context.colors.muted,
+                                ),
+                              ],
                             ],
                           ),
                         ),
