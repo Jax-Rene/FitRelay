@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/exercise_catalog.dart';
+import '../../models/training_time_zone.dart';
 import '../../models/workout_record.dart';
 import '../../services/api_client.dart';
 import '../../services/local_store.dart';
@@ -33,6 +34,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   late final FitRelayStore _store = widget.store ?? FitRelayStore();
   late List<WorkoutRecord> _records = List.of(widget.records);
   Map<String, ExerciseCapability> _capabilities = const {};
+  TrainingTimeZone _zone = const TrainingTimeZone.system();
+  int _loadSequence = 0;
   bool _timelineView = false;
   int _focusedIndex = 0;
 
@@ -59,12 +62,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Future<void> _reloadFromStore() async {
+    final sequence = ++_loadSequence;
     final results = await Future.wait([
       _store.loadRecords(),
       _store.loadCapabilities(),
+      _store.loadTrainingTimeZone(),
     ]);
-    if (!mounted) return;
+    if (!mounted || sequence != _loadSequence) return;
     setState(() {
+      _zone = results[2] as TrainingTimeZone;
       _records = results[0] as List<WorkoutRecord>;
       if (_focusedIndex >= _records.length) {
         _focusedIndex = _records.isEmpty ? 0 : _records.length - 1;
@@ -74,9 +80,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Future<void> _loadCapabilities() async {
+    final sequence = ++_loadSequence;
     final caps = await _store.loadCapabilities();
-    if (!mounted) return;
-    setState(() => _capabilities = caps);
+    final zone = await _store.loadTrainingTimeZone();
+    if (!mounted || sequence != _loadSequence) return;
+    setState(() {
+      _zone = zone;
+      _capabilities = caps;
+    });
   }
 
   Future<bool> _showDeleteConfirmDialog() async {
@@ -171,9 +182,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 cardHeight: (box.maxHeight * .54).clamp(190.0, 360.0),
                 onSettledIndexChanged: (index) =>
                     setState(() => _focusedIndex = index),
-                nodePrimaryLabel: (i) =>
-                    _records[i].completedAt.day.toString().padLeft(2, '0'),
-                nodeSecondaryLabel: (i) => '${_records[i].completedAt.month}月',
+                nodePrimaryLabel: (i) => _zone
+                    .at(_records[i].completedAt)
+                    .day
+                    .toString()
+                    .padLeft(2, '0'),
+                nodeSecondaryLabel: (i) =>
+                    '${_zone.at(_records[i].completedAt).month}月',
                 cardBuilder: (context, i, centered) => _buildTimelineRecordCard(
                   context,
                   _records[i],
@@ -268,6 +283,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     itemBuilder: (context, index) {
                       if (index == 0) {
                         return HistoryOverview(
+                          zone: _zone,
                           records: _records,
                           onOpen: _openRecord,
                         );
@@ -300,8 +316,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         catalogSlugForExercise(cap.exerciseSlug),
                       );
                       final cover = entry?.coverAsset;
-                      final date = DateTime.fromMillisecondsSinceEpoch(
-                        cap.lastPerformedAtMs,
+                      final date = _zone.at(
+                        DateTime.fromMillisecondsSinceEpoch(
+                          cap.lastPerformedAtMs,
+                        ),
                       );
                       final loadLabel = cap.lastLoadKg % 1 == 0
                           ? cap.lastLoadKg.toStringAsFixed(0)
@@ -569,6 +587,7 @@ extension _HistoryScreenCards on _HistoryScreenState {
     int index, {
     required bool wide,
   }) {
+    final completedAt = _zone.at(record.completedAt);
     final muscles = record.completedSetsByExercise.keys
         .map(muscleForExercise)
         .where((m) => m != '有氧' && m != '全身')
@@ -583,7 +602,7 @@ extension _HistoryScreenCards on _HistoryScreenState {
     final subtitleParts = [
       if (wide)
         MaterialLocalizations.of(context).formatTimeOfDay(
-          TimeOfDay.fromDateTime(record.completedAt),
+          TimeOfDay.fromDateTime(completedAt),
           alwaysUse24HourFormat: true,
         )
       else ...[
@@ -648,7 +667,7 @@ extension _HistoryScreenCards on _HistoryScreenState {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Text(
-                          record.completedAt.day.toString().padLeft(2, '0'),
+                          completedAt.day.toString().padLeft(2, '0'),
                           style: TextStyle(
                             color: context.colors.text,
                             fontSize: 23,
@@ -659,7 +678,7 @@ extension _HistoryScreenCards on _HistoryScreenState {
                           ),
                         ),
                         Text(
-                          '${record.completedAt.month}月',
+                          '${completedAt.month}月',
                           style: TextStyle(
                             color: context.colors.muted,
                             fontSize: 11,

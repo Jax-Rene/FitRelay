@@ -162,13 +162,18 @@ class TrainingPanels {
 
 /// Constrain the form itself, even in split-screen or a resized desktop window.
 class TrainingFormArea extends StatelessWidget {
-  const TrainingFormArea({super.key, required this.child});
+  const TrainingFormArea({
+    super.key,
+    required this.child,
+    this.maxHeight = double.infinity,
+  });
   final Widget child;
+  final double maxHeight;
 
   @override
   Widget build(BuildContext context) => SafeArea(
     child: Center(
-      child: SizedBox(width: 618, height: double.infinity, child: child),
+      child: SizedBox(width: 618, height: maxHeight, child: child),
     ),
   );
 }

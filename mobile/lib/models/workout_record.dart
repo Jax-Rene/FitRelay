@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../services/account_preferences.dart';
 import 'set_timer.dart';
+import 'training_time_zone.dart';
 import 'workout_plan.dart';
 
 enum SetEffort {
@@ -443,16 +444,11 @@ class WorkoutRecord {
   final String? coachComment;
   final List<CompletedSetLog> setLogs;
 
-  /// Count local calendar days, including a midnight crossed in under 24h.
-  /// Comparing UTC dates made from local components avoids DST hour shifts.
-  int daysSinceCompletion(DateTime now) {
-    DateTime date(DateTime value) {
-      final local = value.toLocal();
-      return DateTime.utc(local.year, local.month, local.day);
-    }
-
-    return date(now).difference(date(completedAt)).inDays.clamp(0, 365);
-  }
+  /// Crossing midnight counts even on a 23- or 25-hour training day.
+  int daysSinceCompletion(
+    DateTime now, {
+    TrainingTimeZone zone = const TrainingTimeZone.system(),
+  }) => zone.daysSince(completedAt, now).clamp(0, 365);
 
   WorkoutRecord copyWith({
     String? planTitle,

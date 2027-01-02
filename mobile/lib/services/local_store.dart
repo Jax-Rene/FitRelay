@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,12 +13,14 @@ import '../models/exercise_catalog.dart';
 import '../models/exercise_preferences.dart';
 import '../models/exercise_preset.dart';
 import '../models/training_intent.dart';
+import '../models/training_time_zone.dart';
 import '../models/user_profile.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_record.dart';
 import 'account_preferences.dart';
 import 'coach_learning.dart';
 import 'training_remote_sync.dart';
+import 'training_time_zone_service.dart';
 
 class FitRelayStore {
   FitRelayStore({this._remoteSync});
@@ -248,7 +251,11 @@ class FitRelayStore {
         _loadChatMessagesFrom(prefs),
         _loadMemoriesFrom(prefs),
       ),
-      ...trainingInsights(records, now: now ?? DateTime.now()),
+      ...trainingInsights(
+        records,
+        now: now ?? clock.now(),
+        zone: prefs.trainingTimeZone,
+      ),
     ];
     return CoachInsights(
       items: observations.where((item) => !hidden.contains(item.id)).toList(),
@@ -753,15 +760,39 @@ class FitRelayStore {
     revision.value++;
   }
 
-  static String _dayStamp(DateTime d) =>
-      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  Future<TrainingTimeZone> loadTrainingTimeZone() async =>
+      (await AccountPreferences.resolve()).trainingTimeZone;
+
+  Future<bool> saveTrainingTimeZone(
+    TrainingTimeZone zone, {
+    int? expectedEpoch,
+  }) async {
+    final epoch = expectedEpoch ?? AccountPreferences.currentEpoch;
+    final prefs = await AccountPreferences.resolve();
+    if (epoch != AccountPreferences.currentEpoch ||
+        !prefs.canWrite ||
+        !prefs.isStillActive()) {
+      return false;
+    }
+    final id = zone.id;
+    const key = AccountPreferences.trainingTimeZoneKey;
+    if (prefs.getString(key) == id) return true;
+    final saved = id == null
+        ? await prefs.remove(key)
+        : await prefs.setString(key, id);
+    if (!saved || !prefs.isStillActive()) return false;
+    await prefs.remove(_coachGreetingCacheKey);
+    if (!prefs.isStillActive()) return false;
+    revision.value++;
+    return true;
+  }
 
   Future<void> saveTodayCachedPlan(WorkoutPlan plan, {DateTime? now}) async {
     final epoch = AccountPreferences.currentEpoch;
     final prefs = await AccountPreferences.resolve();
     if (epoch != AccountPreferences.currentEpoch) return;
     if (!prefs.canWrite || !prefs.isStillActive()) return;
-    final day = _dayStamp(now ?? DateTime.now());
+    final day = prefs.trainingTimeZone.stamp(now ?? clock.now());
     final limit = _normalizeLimitation(prefs.getString('profile_limitation'));
     final env = _normalizeEnvironment(prefs.getString('profile_environment'));
     final constraintKey = _constraintCacheKey(prefs);
@@ -790,7 +821,7 @@ class FitRelayStore {
       final raw = prefs.getString(_todayCachedPlanKey);
       if (raw == null || raw.isEmpty) return null;
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      final expectedDay = _dayStamp(now ?? DateTime.now());
+      final expectedDay = prefs.trainingTimeZone.stamp(now ?? clock.now());
       if (map['day'] != expectedDay) return null;
       final limit = _normalizeLimitation(prefs.getString('profile_limitation'));
       final cached = map['limitation'];
@@ -2002,6 +2033,7 @@ class FitRelayStore {
     final payload = {
       'schema_version': 2,
       'exported_at': DateTime.now().toIso8601String(),
+      'training_time_zone': (await loadTrainingTimeZone()).id ?? 'system',
       'profile': profile.toJson(),
       'memories': memories.map((m) => m.toJson()).toList(),
       'last_intent': lastIntent?.toJson(),
@@ -2046,6 +2078,7 @@ class FitRelayStore {
     if (!prefs.isStillActive(rawPrefs)) return;
     await prefs.remove(_memoriesKey);
     await prefs.remove(_hiddenInsightsKey);
+    await prefs.remove(AccountPreferences.trainingTimeZoneKey);
     await prefs.remove(_chatMessagesKey);
     await prefs.remove(_dirtyMemoriesKey);
     await prefs.remove(_deletedMemoriesKey);

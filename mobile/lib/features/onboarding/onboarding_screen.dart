@@ -10,6 +10,7 @@ import '../../widgets/adaptive_layout.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/editorial_widgets.dart';
 import '../../widgets/motion_widgets.dart';
+import '../../widgets/training_time_zone_picker.dart';
 import '../../widgets/voice_record_sheet.dart';
 
 class OnboardingScreen extends StatefulWidget {
@@ -110,6 +111,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: TrainingFormArea(
+        maxHeight: MediaQuery.sizeOf(context).width >= 600
+            ? 820
+            : double.infinity,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 16, 24, 22),
           child: Column(
@@ -168,7 +172,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   physics: const NeverScrollableScrollPhysics(),
                   onPageChanged: (value) => setState(() => _page = value),
                   children: [
-                    _WelcomePage(onNext: _next),
+                    _WelcomePage(onNext: _next, store: _store),
                     _QuestionPage(
                       title: '你的性别是？',
                       description: '用于估算基础消耗和推荐强度，不影响你选择任何训练内容。',
@@ -320,7 +324,8 @@ class _SegmentedStepBar extends StatelessWidget {
 }
 
 class _WelcomePage extends StatelessWidget {
-  const _WelcomePage({required this.onNext});
+  const _WelcomePage({required this.onNext, required this.store});
+  final FitRelayStore store;
   final VoidCallback onNext;
 
   @override
@@ -336,7 +341,7 @@ class _WelcomePage extends StatelessWidget {
                 constraints: BoxConstraints(minHeight: constraints.maxHeight),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
                     const BrandMark(size: 62, animateEntrance: true),
                     Column(
@@ -422,7 +427,8 @@ class _WelcomePage extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 18),
+        TrainingTimeZoneSetting(store: store),
+        const SizedBox(height: 8),
         TactilePress(
           haptic: true,
           child: FilledButton(

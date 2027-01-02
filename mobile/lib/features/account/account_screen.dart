@@ -20,6 +20,7 @@ import '../../widgets/adaptive_layout.dart';
 import '../../widgets/brand_mark.dart';
 import '../../widgets/coach_notebook.dart';
 import '../../widgets/motion_widgets.dart';
+import '../../widgets/training_time_zone_picker.dart';
 import '../../widgets/update_dialog.dart';
 import '../course_packs/course_packs_screen.dart';
 import '../exercise_library/exercise_library_screen.dart';
@@ -807,6 +808,8 @@ class _AccountScreenState extends State<AccountScreen>
                 child: Column(
                   children: [
                     const _AppearancePicker(),
+                    divider,
+                    TrainingTimeZoneSetting(store: _store),
                     divider,
                     _SettingsRow(
                       icon: Icons.system_update_alt_rounded,

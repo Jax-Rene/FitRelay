@@ -44,7 +44,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -120,6 +119,25 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        MethodChannel(messenger, "ai.suilian.suilian_ai/time_zone").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "identifier" -> result.success(ZoneId.systemDefault().id)
+                "cityNames" -> {
+                    val ids = call.arguments<List<String>>().orEmpty()
+                    uiScope.launch {
+                        val labels = withContext(Dispatchers.Default) {
+                            val names = android.icu.text.TimeZoneNames.getInstance(java.util.Locale.SIMPLIFIED_CHINESE)
+                            ids.mapNotNull { id ->
+                                names.getExemplarLocationName(id)?.let { id to it }
+                            }.toMap()
+                        }
+                        result.success(labels)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         MethodChannel(
             messenger,
@@ -296,7 +314,9 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "getStatus" -> handleHealthGetStatus(result)
                 "requestPermissions" -> handleHealthRequestPermissions(result)
-                "readRecentSummary" -> handleHealthReadRecentSummary(result)
+                "readRecentSummary" -> handleHealthReadRecentSummary(
+                    call.argument<Number>("day_start_ms")?.toLong(), result,
+                )
                 "openSettings" -> handleHealthOpenSettings(result)
                 else -> result.notImplemented()
             }
@@ -537,7 +557,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun handleHealthReadRecentSummary(result: MethodChannel.Result) {
+    private fun handleHealthReadRecentSummary(dayStartMs: Long?, result: MethodChannel.Result) {
         uiScope.launch {
             try {
                 val summary = withContext(Dispatchers.IO) {
@@ -552,8 +572,14 @@ class MainActivity : FlutterActivity() {
                     }
 
                     val now = Instant.now()
-                    val zone = ZoneId.systemDefault()
-                    val startOfToday = LocalDate.now(zone).atStartOfDay(zone).toInstant()
+                    val startOfToday = if (dayStartMs == null) {
+                        val zone = ZoneId.systemDefault()
+                        now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant()
+                    } else {
+                        Instant.ofEpochMilli(dayStartMs).takeIf {
+                            !it.isAfter(now) && it.isAfter(now.minus(Duration.ofHours(26)))
+                        } ?: return@withContext null
+                    }
                     val sleepStart = now.minus(Duration.ofHours(36))
                     val sevenDaysAgo = now.minus(Duration.ofDays(7))
 

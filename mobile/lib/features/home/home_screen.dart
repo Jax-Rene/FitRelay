@@ -8,6 +8,7 @@ import '../../models/course_pack.dart';
 import '../../models/exercise_catalog.dart';
 import '../../models/exercise_preset.dart';
 import '../../models/training_intent.dart';
+import '../../models/training_time_zone.dart';
 import '../../models/user_profile.dart';
 import '../../models/workout_plan.dart';
 import '../../models/workout_record.dart';
@@ -80,6 +81,29 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  TrainingTimeZone _zone = const TrainingTimeZone.system();
+  DateTime get _today => _zone.at(widget.date ?? clock.now());
+  Timer? _midnightTimer;
+  int? _dayStartMs;
+  Duration? _dayOffset;
+
+  bool _calendarChanged(TrainingTimeZone zone) =>
+      _dayStartMs != null &&
+      (zone != _zone ||
+          zone.todayStartMs != _dayStartMs ||
+          zone.now().timeZoneOffset != _dayOffset);
+
+  void _watchDayBoundary() {
+    _midnightTimer?.cancel();
+    if (widget.date != null) return;
+    final now = clock.now();
+    // The next regional midnight may be less or more than 24 hours away.
+    final delay = _zone.midnight(now, addDays: 1).difference(now);
+    _midnightTimer = Timer(delay, () {
+      if (mounted) FitRelayStore.revision.value++;
+    });
+  }
+
   bool _loading = false;
   WorkoutPlanningContext? _planning;
   List<WorkoutRecord> _records = const [];
@@ -178,7 +202,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) {
       _wasPaused = true;
     } else if (state == AppLifecycleState.resumed) {
-      _loadHealthData();
+      if (_calendarChanged(_zone)) {
+        FitRelayStore.revision.value++;
+      } else {
+        _watchDayBoundary();
+        unawaited(_loadHealthData().then((_) => _refreshCoachGreeting()));
+      }
       unawaited(_syncEnvironmentForState(recheckPermission: true));
       if (widget.autoCheckUpdate && _wasPaused) {
         _wasPaused = false;
@@ -208,6 +237,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _coordinatorHadLiveWorkout =
         ActiveWorkoutCoordinator.instance.hasLiveWorkout;
     void clearVisibleState() {
+      _zone = const TrainingTimeZone.system();
+      _dayStartMs = null;
+      _midnightTimer?.cancel();
       _coachGreeting = null;
       _environment = null;
       _records = const [];
@@ -289,6 +321,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _midnightTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     FitRelayStore.revision.removeListener(_onStoreChanged);
     ActiveWorkoutCoordinator.instance.removeListener(_onCoordinatorChanged);
@@ -345,7 +378,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (AccountPreferences.isTransitioning) return;
     final epoch = AccountPreferences.currentEpoch;
     final requestSeq = ++_localStateSeq;
-    final today = widget.date ?? DateTime.now();
+    final now = widget.date ?? clock.now();
     final results = await Future.wait([
       _store.loadRecords(),
       _store.loadActiveSession(),
@@ -353,10 +386,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _store.loadCoursePacks(),
       _store.loadProfile(),
       _store.loadMuscleStates(),
-      _store.loadTodayCachedPlan(now: today),
+      _store.loadTodayCachedPlan(now: now),
       _store.loadMemories(),
       _store.loadCapabilities(),
       _store.loadExercisePresets(),
+      _store.loadTrainingTimeZone(),
     ]);
     if (!mounted ||
         AccountPreferences.isTransitioning ||
@@ -387,7 +421,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         requestSeq != _localStateSeq) {
       return;
     }
+    final zone = results[10] as TrainingTimeZone;
+    final calendarChanged = _calendarChanged(zone);
     setState(() {
+      if (calendarChanged) {
+        _greetingSeq++;
+        _coachGreeting = null;
+        _lastGreetingCacheKey = null;
+        _greetingFetching = false;
+        _healthSnapshot = widget.initialHealthSnapshot;
+      }
+      _zone = zone;
+      _dayStartMs = zone.todayStartMs;
+      _dayOffset = zone.now().timeZoneOffset;
       _records = records;
       _activeSession = validSession;
       _coursePacks = results[3] as List<WorkoutCoursePack>;
@@ -399,7 +445,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           minutes: loadedIntent?.availableMinutes ?? 40,
           energy: loadedIntent?.energyLevel ?? 3,
         ).checkIn,
-        daysSinceLastWorkout: records.firstOrNull?.daysSinceCompletion(today),
+        daysSinceLastWorkout: records.firstOrNull?.daysSinceCompletion(
+          now,
+          zone: zone,
+        ),
         memories: memories.where((m) => m.status == 'confirmed').toList(),
         capabilities: results[8] as Map<String, ExerciseCapability>,
         exercisePresets: results[9] as Map<String, ExerciseTrainingPreset>,
@@ -409,6 +458,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     });
 
+    _watchDayBoundary();
+    if (calendarChanged) await _loadHealthData();
     unawaited(_refreshCoachGreeting());
   }
 
@@ -785,16 +836,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     if (AccountPreferences.isTransitioning) return;
     final epoch = AccountPreferences.currentEpoch;
-    final today = widget.date ?? DateTime.now();
+    final zone = _zone;
+    final today = _today;
     final latest = _records.firstOrNull;
-    final hasToday = latest != null && _isSameDay(latest.completedAt, today);
+    final hasToday =
+        latest != null &&
+        DateUtils.isSameDay(_zone.at(latest.completedAt), today);
     final bucket = today.hour ~/ 4;
     final health = _authorizedHealthSnapshot;
     final cloudHealthEnabled = await _store.loadHealthCloudSharingEnabled();
     final weatherEnabled = await _store.loadWeatherSyncEnabled();
     if (!mounted ||
         AccountPreferences.isTransitioning ||
-        epoch != AccountPreferences.currentEpoch) {
+        epoch != AccountPreferences.currentEpoch ||
+        zone != _zone) {
       return;
     }
     final healthSig = _healthSnapshotSignature(health);
@@ -837,7 +892,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!_store.hasRemoteSync && widget.apiClient == null) return;
     _greetingFetching = true;
     try {
-      final daysSince = latest?.daysSinceCompletion(today);
+      final daysSince = latest?.daysSinceCompletion(today, zone: _zone);
       final top = _topLiftFromRecord(latest);
       final healthCtx = health?.toApiContext();
       final lastWorkout = latest == null
@@ -972,10 +1027,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final muscleStates = await _store.loadMuscleStates();
     final records = await _store.loadRecords();
     final prefs = await _store.loadExercisePreferences(records: records);
-    final now = widget.date ?? DateTime.now();
-    final daysSince = records.isEmpty
-        ? null
-        : records.first.daysSinceCompletion(now);
+    final daysSince = records.firstOrNull?.daysSinceCompletion(
+      _today,
+      zone: _zone,
+    );
     return const LocalWorkoutPlanner().generate(
       WorkoutPlanningContext(
         profile: profile,
@@ -1312,9 +1367,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _page(BuildContext context, double viewportWidth) {
     final c = context.colors;
-    final today = widget.date ?? DateTime.now();
+    final today = _today;
     final latest = _records.firstOrNull;
-    final todayRecord = latest != null && _isSameDay(latest.completedAt, today)
+    final todayRecord =
+        latest != null &&
+            DateUtils.isSameDay(_zone.at(latest.completedAt), today)
         ? latest
         : null;
     final hasTodayRecord = todayRecord != null;
@@ -1325,7 +1382,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? null
         : _activeSessionStatus(c, activeSession);
 
-    final daysSince = latest?.daysSinceCompletion(today);
+    final daysSince = latest?.daysSinceCompletion(today, zone: _zone);
     const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
     final weekday = weekdays[today.weekday - 1];
     final topMeta = isMinimizedActive
@@ -1579,7 +1636,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ],
         ),
         const SizedBox(height: 6),
-        _RecentSessionTile(record: latest, onTap: () => _openRecord(latest)),
+        _RecentSessionTile(
+          record: latest,
+          date: _zone.at(latest.completedAt),
+          onTap: () => _openRecord(latest),
+        ),
       ],
     ];
 
@@ -2839,7 +2900,13 @@ class _CompactPackTile extends StatelessWidget {
 }
 
 class _RecentSessionTile extends StatelessWidget {
-  const _RecentSessionTile({required this.record, required this.onTap});
+  const _RecentSessionTile({
+    required this.record,
+    required this.date,
+    required this.onTap,
+  });
+
+  final DateTime date;
 
   final WorkoutRecord record;
   final VoidCallback onTap;
@@ -2863,7 +2930,7 @@ class _RecentSessionTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${record.completedAt.month}/${record.completedAt.day}',
+                  '${date.month}/${date.day}',
                   style: TextStyle(
                     color: c.accent,
                     fontSize: 13,
@@ -2911,9 +2978,6 @@ String homeDateLabel(DateTime date) {
   const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   return '${date.month}月${date.day}日 · ${weekdays[date.weekday - 1]}';
 }
-
-bool _isSameDay(DateTime a, DateTime b) =>
-    DateUtils.isSameDay(a.toLocal(), b.toLocal());
 
 String _durationLabel(int seconds) {
   if (seconds < 60) return '$seconds 秒';

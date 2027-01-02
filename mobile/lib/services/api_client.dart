@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -26,6 +27,7 @@ import 'live_adjustment.dart';
 import 'local_planner.dart';
 import 'local_store.dart';
 import 'training_remote_sync.dart';
+import 'training_time_zone_service.dart';
 
 class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
   static const productionBaseUrl =
@@ -493,7 +495,17 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       );
     }
 
-    final now = DateTime.now();
+    final now = clock.now();
+    // Resolving the first local preference may migrate an older login.
+    final zone = await _store.loadTrainingTimeZone();
+    final epoch = AccountPreferences.currentEpoch;
+    void checkAccount() {
+      if (AccountPreferences.isTransitioning ||
+          epoch != AccountPreferences.currentEpoch) {
+        throw const ApiException('登录状态已变更，请重试', 409);
+      }
+    }
+
     final profileModel = await _store.loadProfile();
     final memories = await _store.confirmedMemories();
     final history = await _store.loadRecords();
@@ -503,7 +515,10 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
     final exercisePrefs = await _store.loadExercisePreferences(
       records: history,
     );
-    final daysSinceLast = _daysSinceLastWorkout(history, now);
+    final daysSinceLast = history.firstOrNull?.daysSinceCompletion(
+      now,
+      zone: zone,
+    );
 
     final profileContext = _profileContext(profileModel, memories);
     final homeOnly = isHomeTrainingEnvironment(profileModel.defaultEnvironment);
@@ -633,12 +648,15 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
           fallbackNotice: notice,
         );
 
+    checkAccount();
     if (style != null && !hasCoreMovement(candidateSlugs)) {
       return _localPlanner.generate(buildPlanningContext('当前限制下没有匹配的深层核心动作。'));
     }
+    final timeZoneId = await TrainingTimeZoneService.identifier(zone);
     var serverResponded = false;
     try {
       final response = await _sendAuthed((token) {
+        checkAccount();
         final health = healthGate.cloud?.call();
         return _client
             .post(
@@ -651,7 +669,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
               body: jsonEncode({
                 'request_id': 'req_${DateTime.now().microsecondsSinceEpoch}',
                 'locale': 'zh-CN',
-                'timezone': 'Asia/Shanghai',
+                'timezone': timeZoneId,
                 'catalog_version': 2,
                 'profile': profileContext,
                 'checkin': {
@@ -685,6 +703,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       if (response.statusCode == 401) {
         throw const ApiException('登录凭证已失效，请重新登录', 401);
       }
+      checkAccount();
       if (response.statusCode != 200) {
         throw ApiException('计划生成失败', response.statusCode);
       }
@@ -763,6 +782,7 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
       if (serverResponded && error is ApiException && error.statusCode == 401) {
         rethrow;
       }
+      checkAccount();
       onFallback?.call(error);
       final kind =
           !serverResponded && error is ApiException && error.statusCode == 401
@@ -1908,11 +1928,6 @@ class ApiClient implements TrainingRemoteSync, CoachRemoteSync {
             : '原方案预计用时超出本次可用时长，已按本地规则重新安排。',
       _ => isAdjust ? '当前由本地规则按你的要求完成本次调整。' : '当前由本地规则结合你的训练记录与偏好生成今日安排。',
     };
-  }
-
-  static int? _daysSinceLastWorkout(List<WorkoutRecord> history, DateTime now) {
-    if (history.isEmpty) return null;
-    return history.first.daysSinceCompletion(now);
   }
 }
 

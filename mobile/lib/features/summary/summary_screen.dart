@@ -107,6 +107,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
   int _commentSeq = 0;
   String? _recordId;
   bool _savedAsPack = false;
+  DateTime? _reviewDate;
   List<CoachMemory> _memoryCandidates = const [];
   List<({String name, double loadKg, String effort, double diffKg})>
   _prHighlights = const [];
@@ -119,6 +120,16 @@ class _SummaryScreenState extends State<SummaryScreen> {
     super.initState();
     _sessionEpoch = AccountPreferences.currentEpoch;
     _recordId = widget.recordId;
+    final completedAt = widget.completedAt;
+    if (widget.reviewOnly && completedAt != null) {
+      unawaited(
+        _store.loadTrainingTimeZone().then((zone) {
+          if (mounted && !_isStaleSession) {
+            setState(() => _reviewDate = zone.at(completedAt));
+          }
+        }),
+      );
+    }
     _selectedMoodTag = widget.savedMoodTag;
     _selfNote = widget.savedSelfNote;
     _headline = widget.savedHeadline?.trim().isNotEmpty == true
@@ -544,7 +555,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final date = widget.completedAt?.toLocal();
+    final date = _reviewDate;
     final hasCompletedWork = widget.completedSets > 0;
     final muscleSets = _muscleSets(widget.completedSetsByExercise);
     final performedSlugs = _performedExerciseSlugs(

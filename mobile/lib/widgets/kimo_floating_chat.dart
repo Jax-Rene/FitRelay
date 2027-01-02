@@ -434,6 +434,7 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
     final profile = await widget.store.loadProfile();
     final records = await widget.store.loadRecords();
     final insights = await widget.store.loadCoachInsights();
+    final zone = await widget.store.loadTrainingTimeZone();
     final recent = records.take(3).map((r) {
       return {
         'title': r.planTitle ?? '训练',
@@ -444,7 +445,7 @@ class _KimoChatSheetState extends State<_KimoChatSheet> {
       };
     }).toList();
     return {
-      'local_hour': DateTime.now().hour,
+      'local_hour': zone.now().hour,
       'experience': profile.experience,
       'limitation': profile.limitation,
       'environment': profile.defaultEnvironment,

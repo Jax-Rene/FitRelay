@@ -81,6 +81,9 @@ class _ProgramScreenState extends State<ProgramScreen> {
       setState(() => pending = null);
       return;
     }
+    final zone = await widget.store.loadTrainingTimeZone();
+    if (!mounted) return;
+    data['date'] = zone.stamp(zone.now());
     final old = book.progress[plan.id] ?? 0;
     final next = run.nextStage(data['effort'], old);
     setState(() => busy = true);
@@ -257,7 +260,7 @@ class _ReviewState extends State<_Review> {
           Navigator.pop(context, <String, dynamic>{
             'id': r.plan.id, 'stage': r.stage, 'done': r.completed,
             'total': r.total, 'full': r.successful, 'effort': effort,
-            'metrics': metrics, 'date': DateTime.now().toIso8601String().split('T').first,
+            'metrics': metrics,
           });
         }, child: const Text('保存记录')),
       ],

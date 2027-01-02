@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../models/exercise_catalog.dart';
+import '../../models/training_time_zone.dart';
 import '../../models/workout_record.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/editorial_widgets.dart';
@@ -19,22 +20,24 @@ bool historyUsesColumns(BuildContext context, double contentWidth) =>
 class HistoryOverview extends StatelessWidget {
   const HistoryOverview({
     super.key,
+    this.zone = const TrainingTimeZone.system(),
     required this.records,
     required this.onOpen,
   });
 
   final List<WorkoutRecord> records;
+  final TrainingTimeZone zone;
   final ValueChanged<WorkoutRecord> onOpen;
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
+    final now = zone.now();
     final today = _day(now);
     final monday = _monday(today);
     final byWeek = <DateTime, List<WorkoutRecord>>{};
     final lastHit = <String, DateTime>{};
     for (final record in records) {
-      final date = record.completedAt.toLocal();
+      final date = zone.at(record.completedAt);
       (byWeek[_monday(date)] ??= []).add(record);
       for (final slug in record.completedSetsByExercise.keys) {
         final muscle = switch (muscleForExercise(slug)) {
@@ -57,17 +60,23 @@ class HistoryOverview extends StatelessWidget {
     final weeks = List.generate(12, (i) => monday.subtract(week * (11 - i)));
     final currentDays = <DateTime, List<WorkoutRecord>>{};
     for (final record in byWeek[monday] ?? const <WorkoutRecord>[]) {
-      (currentDays[_day(record.completedAt.toLocal())] ??= []).add(record);
+      (currentDays[_day(zone.at(record.completedAt))] ??= []).add(record);
     }
 
     final cover = _WeekCover(
+      zone: zone,
       today: today,
       days: currentDays,
       streak: streak,
       onOpen: onOpen,
     );
     final recovery = _RecoveryStrip(now: now, lastHit: lastHit);
-    final trend = _WeeklyTrend(weeks: weeks, records: byWeek, onOpen: onOpen);
+    final trend = _WeeklyTrend(
+      zone: zone,
+      weeks: weeks,
+      records: byWeek,
+      onOpen: onOpen,
+    );
     return LayoutBuilder(
       builder: (context, box) {
         final wide = historyUsesColumns(context, box.maxWidth);
@@ -104,6 +113,7 @@ class HistoryOverview extends StatelessWidget {
 
 class _WeekCover extends StatelessWidget {
   const _WeekCover({
+    required this.zone,
     required this.today,
     required this.days,
     required this.streak,
@@ -112,6 +122,7 @@ class _WeekCover extends StatelessWidget {
   final DateTime today;
   final Map<DateTime, List<WorkoutRecord>> days;
   final int streak;
+  final TrainingTimeZone zone;
   final ValueChanged<WorkoutRecord> onOpen;
 
   @override
@@ -256,7 +267,9 @@ class _WeekCover extends StatelessWidget {
             final item = sessions[index];
             return ListTile(
               leading: Text(
-                TimeOfDay.fromDateTime(item.completedAt).format(context),
+                TimeOfDay.fromDateTime(
+                  zone.at(item.completedAt),
+                ).format(context),
               ),
               title: Text(item.planTitle ?? '训练记录'),
               trailing: const Icon(Icons.arrow_outward_rounded, size: 18),
@@ -333,12 +346,14 @@ class _WeekCover extends StatelessWidget {
 
 class _WeeklyTrend extends StatefulWidget {
   const _WeeklyTrend({
+    required this.zone,
     required this.weeks,
     required this.records,
     required this.onOpen,
   });
   final List<DateTime> weeks;
   final Map<DateTime, List<WorkoutRecord>> records;
+  final TrainingTimeZone zone;
   final ValueChanged<WorkoutRecord> onOpen;
 
   @override
@@ -508,7 +523,7 @@ class _WeeklyTrendState extends State<_WeeklyTrend> {
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: Text(
-                          _date(record.completedAt),
+                          _date(widget.zone.at(record.completedAt)),
                           style: TextStyle(
                             color: c.textSecondary,
                             fontFeatures: AppTextStyles.tabular,

@@ -80,6 +80,8 @@ class AccountPreferences {
   static const String _stateSignedOut = 'signed_out';
   static const String signedOutState = _stateSignedOut;
 
+  static const trainingTimeZoneKey = 'training_time_zone_v1';
+
   /// All SharedPreferences keys belonging to a user account rather than the
   /// device/app as a whole.
   static const List<String> accountScopedKeys = [
@@ -95,6 +97,7 @@ class AccountPreferences {
     'profile_environment',
     'profile_coaching_tone',
     'profile_note',
+    trainingTimeZoneKey,
     // Workout history & legacy stats
     'workout_records_v1',
     'last_completed_sets',

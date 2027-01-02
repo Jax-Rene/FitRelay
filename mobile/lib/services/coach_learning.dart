@@ -1,6 +1,7 @@
 import '../models/coach_chat.dart';
 import '../models/coach_memory.dart';
 import '../models/exercise_catalog.dart';
+import '../models/training_time_zone.dart';
 import '../models/workout_record.dart';
 
 /// Observations are recomputed from the signed-in account's evidence. They
@@ -33,6 +34,7 @@ class CoachInsights {
 List<CoachInsight> trainingInsights(
   Iterable<WorkoutRecord> records, {
   required DateTime now,
+  TrainingTimeZone zone = const TrainingTimeZone.system(),
 }) {
   final seen = <String>{};
   final recent =
@@ -43,7 +45,7 @@ List<CoachInsight> trainingInsights(
                     r.completedSets > 0 &&
                     r.durationSeconds > 0 &&
                     !r.completedAt.isAfter(now) &&
-                    r.daysSinceCompletion(now) < 42 &&
+                    r.daysSinceCompletion(now, zone: zone) < 42 &&
                     seen.add(r.id),
               )
               .toList()
@@ -51,7 +53,8 @@ List<CoachInsight> trainingInsights(
           .take(8)
           .toList();
   // Several short sessions on a single day do not establish a habit.
-  if (recent.map((r) => r.daysSinceCompletion(now)).toSet().length < 3) {
+  if (recent.map((r) => r.daysSinceCompletion(now, zone: zone)).toSet().length <
+      3) {
     return const [];
   }
   final n = recent.length;
@@ -61,7 +64,7 @@ List<CoachInsight> trainingInsights(
   final movements = <String, int>{};
   final names = <String, String>{};
   for (final r in recent) {
-    final hour = r.completedAt.toLocal().hour;
+    final hour = zone.at(r.completedAt).hour;
     final time = switch (hour) {
       < 5 => '凌晨',
       < 11 => '上午',

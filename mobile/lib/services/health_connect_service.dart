@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_preferences.dart';
+import 'training_time_zone_service.dart';
 
 enum HealthConnectAvailability { available, updateRequired, unavailable }
 
@@ -436,6 +437,7 @@ class MethodChannelHealthConnectService implements AccountHealthConsentService {
   static const _cacheKey = 'health_connect_summary_v1';
   static const _consentKey = 'health_connect_consent_v1';
   static const String consentKey = _consentKey;
+  static const _cacheDayStartField = '_training_day_start_ms';
   static const _cacheGrantScopeField = '_cache_grant_scope';
 
   /// Checks live OS Health Connect status; returns null if plugin absent.
@@ -800,10 +802,15 @@ class MethodChannelHealthConnectService implements AccountHealthConsentService {
         return null;
       }
 
+      final zone = accountPrefs.trainingTimeZone;
+      final dayStart = zone.todayStartMs;
       final Map<String, dynamic>? result;
       try {
         result = await _channel.invokeMapMethod<String, dynamic>(
           'readRecentSummary',
+          // Send the same instant used for the cache. A device may ship
+          // older timezone rules or lack a newly introduced region.
+          {'day_start_ms': dayStart},
         );
       } on PlatformException {
         if (accountPrefs.isStillActive(prefs)) {
@@ -815,6 +822,10 @@ class MethodChannelHealthConnectService implements AccountHealthConsentService {
       if (!accountPrefs.isStillActive(prefs)) return null;
       if (accountPrefs.isScoped && !_hasConsent(accountPrefs)) return null;
 
+      if (zone != accountPrefs.trainingTimeZone ||
+          dayStart != zone.todayStartMs) {
+        return null;
+      }
       if (result == null) {
         await accountPrefs.remove(_cacheKey);
         return null;
@@ -826,6 +837,7 @@ class MethodChannelHealthConnectService implements AccountHealthConsentService {
       final payload = <String, dynamic>{
         ...snapshot.toJson(),
         _cacheGrantScopeField: ?grantScope,
+        _cacheDayStartField: dayStart,
       };
       await accountPrefs.setString(_cacheKey, jsonEncode(payload));
       return snapshot;
@@ -876,6 +888,12 @@ class MethodChannelHealthConnectService implements AccountHealthConsentService {
         return null;
       }
 
+      // A daily total from another midnight would misrepresent today's activity.
+      final zone = accountPrefs.trainingTimeZone;
+      final start = map[_cacheDayStartField];
+      if (start == null ? !zone.followsSystem : start != zone.todayStartMs) {
+        return null;
+      }
       return HealthSnapshot.fromJson(map);
     } catch (_) {
       return null;
